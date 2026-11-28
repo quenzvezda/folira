@@ -80,7 +80,7 @@ public static class Verification
         var finalX = SHA256.HashData(await File.ReadAllBytesAsync(xlsx));
         var finalW = SHA256.HashData(await File.ReadAllBytesAsync(docx));
         Check(originalX.SequenceEqual(finalX) && originalW.SequenceEqual(finalW), "source hashes unchanged after direct/native reads");
-        Console.WriteLine("Selftest complete; Office absence was simulated, not a separate Office-free machine.");
+        Console.WriteLine(office ? "Selftest complete; installed Office exercised with synthetic fixtures; no clean-host claim." : "Selftest complete; Office absence was simulated, not a separate Office-free machine.");
     }
 
     static long Uncompressed(string path)

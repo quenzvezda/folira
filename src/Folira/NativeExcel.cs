@@ -1,0 +1,351 @@
+using System.Xml.Linq;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+
+namespace Folira;
+
+// Identity includes process creation time and executable, never PID alone. Retaining a
+// Process handle also prevents a PID-reuse race between validation and termination.
+public sealed record OwnedIdentity(int Pid, long StartedUtcTicks, string Executable)
+{
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool TerminateProcess(Microsoft.Win32.SafeHandles.SafeProcessHandle process, uint exitCode);
+    public static OwnedIdentity From(Process p) => new(p.Id, p.StartTime.ToUniversalTime().Ticks, p.MainModule!.FileName!);
+    public Process? Open()
+    {
+        try
+        {
+            var p = Process.GetProcessById(Pid);
+            _ = p.SafeHandle; // Bind identity checks and Kill to this opened process object.
+            if (p.StartTime.ToUniversalTime().Ticks == StartedUtcTicks && string.Equals(p.MainModule!.FileName, Executable, StringComparison.OrdinalIgnoreCase)) return p;
+            p.Dispose();
+        }
+        catch (ArgumentException) { }
+        return null;
+    }
+    public bool Stop()
+    {
+        using var p = Open();
+        if (p is null) return false;
+        if (!TerminateProcess(p.SafeHandle, 70) && !p.HasExited) return false;
+        return p.WaitForExit(10000);
+    }
+    public bool Exited() { using var p = Open(); return p is null || p.HasExited; }
+}
+
+public sealed class NativeExcel : IDisposable
+{
+    sealed record Snapshot(string Source, string Revision, ArtifactLease Artifacts, string Path);
+    readonly FilePolicy policy;
+    readonly List<Snapshot> snapshots = [];
+    readonly Timer timer;
+    readonly TimeSpan idle;
+    readonly TimeSpan timeout;
+    readonly string? fake;
+    Process? worker;
+    OwnedIdentity? office;
+    Task? stderr;
+    long lastUse;
+    bool disposed, quarantined;
+    string? lastCleanup;
+    // Strongly retain snapshots if application ownership cannot be confirmed.
+    static readonly List<object> uncertain = [];
+    public NativeExcel(FilePolicy policy, TimeSpan? idle = null, TimeSpan? timeout = null, string? fake = null)
+    {
+        this.policy = policy;
+        this.idle = idle ?? TimeSpan.FromSeconds(30);
+        this.timeout = timeout ?? TimeSpan.FromSeconds(90);
+        this.fake = fake;
+        timer = new Timer(_ => Sweep(), null, 250, 250);
+    }
+    internal Func<CancellationToken, Task>? BeforePublication { get; set; }
+    internal int? WorkerPid => worker?.Id;
+    public object State => new { running = worker is not null, quarantined, cachedWorkbooks = snapshots.Count, maxCachedWorkbooks = 2, idleSeconds = idle.TotalSeconds, sourceLocksBetweenCalls = false, lastCleanup };
+    static FoliraException Error(string code, string message) => new(code, message, "Inspect capabilities; close the native cache or retry after recovery. Sources are unchanged; after failed writes inspect the requested outputPath before retrying.");
+    void Sweep()
+    {
+        if (!Office.Lane.Wait(0)) return;
+        try
+        {
+            if (worker is not null && Stopwatch.GetElapsedTime(lastUse) >= idle) CloseCoreAsync().GetAwaiter().GetResult();
+        }
+        catch { Console.Error.WriteLine("{\"level\":\"warning\",\"code\":\"native_idle_cleanup_failed\"}"); }
+        finally { Office.Lane.Release(); }
+    }
+    async Task<JsonElement> LineAsync()
+    {
+        // ReadLine has a bounded trusted producer (our child); the response cap is checked
+        // before deserialization and no document payload is logged.
+        string? line = await worker!.StandardOutput.ReadLineAsync();
+        if (line is null || line.Length > Contract.MaxJsonBytes) throw Error("worker_protocol_failed", "Native worker exited or exceeded its protocol limit.");
+        return JsonDocument.Parse(line).RootElement.Clone();
+    }
+    async Task StartAsync()
+    {
+        if (quarantined || Office.NativeQuarantined) throw Error("cleanup_unknown", "Native cache is unavailable because prior ownership/cleanup is unconfirmed.");
+        if (worker is not null) return;
+        if (fake is null && (Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1" || Type.GetTypeFromProgID("Excel.Application") is null))
+            throw Error("backend_unavailable", "Native Excel is disabled or unavailable.");
+        using var parent = Process.GetCurrentProcess();
+        var pi = Office.StartInfo("native-excel-worker", parent.Id.ToString(), parent.StartTime.ToUniversalTime().Ticks.ToString(), fake ?? "real");
+        pi.RedirectStandardInput = true;
+        var earliest = DateTime.UtcNow;
+        var before = fake is null ? Process.GetProcessesByName("EXCEL").Select(p => { using (p) return OwnedIdentity.From(p); }).ToArray() : [];
+        worker = Process.Start(pi)!;
+        stderr = DrainAsync(worker.StandardError);
+        JsonElement hello = await LineAsync();
+        if (!hello.TryGetProperty("ready", out var ready) || !ready.GetBoolean()) throw Error("activation_failed", "Native Excel activation/ownership checks failed.");
+        var candidate = hello.GetProperty("identity").Deserialize<OwnedIdentity>();
+        if (candidate is null || (fake is null && !Path.GetFileName(candidate.Executable).Equals("EXCEL.EXE", StringComparison.OrdinalIgnoreCase))) throw Error("ownership_mismatch", "Native Excel identity is invalid.");
+        using var owned = candidate.Open();
+        if (owned is null) throw Error("ownership_mismatch", "Native Excel identity no longer matches a running process.");
+        if (fake is null && (candidate.StartedUtcTicks < earliest.AddSeconds(-2).Ticks || before.Any(p => p.Pid == candidate.Pid && p.StartedUtcTicks == candidate.StartedUtcTicks))) throw Error("ownership_mismatch", "Excel process was not newly created for this worker.");
+        office = candidate;
+    }
+    static async Task DrainAsync(StreamReader reader) { char[] b = new char[4096]; while (await reader.ReadAsync(b) != 0) { } }
+    async Task<JsonElement> SendAsync(object request)
+    {
+        string commandId = Guid.NewGuid().ToString("N");
+        var payload = JsonSerializer.SerializeToNode(request)!.AsObject();
+        payload["commandId"] = commandId;
+        await worker!.StandardInput.WriteLineAsync(payload.ToJsonString());
+        await worker.StandardInput.FlushAsync();
+        JsonElement result = await LineAsync();
+        if (!result.TryGetProperty("commandId", out var echoed) || echoed.GetString() != commandId) throw Error("worker_protocol_failed", "Native worker response command identity did not match.");
+        if (!result.GetProperty("success").GetBoolean()) throw Error(result.GetProperty("code").GetString()!, "Native operation failed; the worker will be discarded. Stage: " + (result.TryGetProperty("stage", out var stage) ? stage.GetString() : "unknown") + " HRESULT: " + (result.TryGetProperty("hresult", out var hr) ? hr.ToString() : "unknown"));
+        return result;
+    }
+    async Task<bool> RecoverAsync()
+    {
+        bool known = worker is null || office is not null;
+        try
+        {
+            if (office is not null && !office.Exited()) { if (!office.Stop()) known = false; }
+            if (worker is not null)
+            {
+                if (!worker.HasExited) worker.Kill(false);
+                await worker.WaitForExitAsync();
+                if (stderr is not null) await stderr;
+                worker.Dispose();
+            }
+        }
+        catch { known = false; }
+        worker = null; office = null;
+        lastCleanup = known ? "recovered" : "unknown";
+        if (known) { foreach (var s in snapshots) s.Artifacts.Dispose(); snapshots.Clear(); }
+        else { quarantined = true; Office.NativeQuarantined = true; lock (uncertain) { uncertain.AddRange(snapshots); } snapshots.Clear(); }
+        return known;
+    }
+    async Task CloseCoreAsync()
+    {
+        if (worker is null) return;
+        try
+        {
+            await SendAsync(new { operation = "close" }).WaitAsync(TimeSpan.FromSeconds(10));
+            await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            if (office is null || !office.Exited()) throw Error("cleanup_unknown", "Owned Excel exit was not confirmed.");
+            await stderr!;
+            worker.Dispose(); worker = null; office = null;
+            lastCleanup = "graceful";
+            foreach (var s in snapshots) s.Artifacts.Dispose();
+            snapshots.Clear();
+        }
+        catch { await RecoverAsync(); }
+    }
+    public async Task<object> CloseAsync(CancellationToken ct = default)
+    {
+        if (!await Office.Lane.WaitAsync(0, ct)) throw Error("native_busy", "Another native operation is running.");
+        try { await CloseCoreAsync(); if (quarantined || Office.NativeQuarantined) throw Error("cleanup_unknown", "Owned Excel cleanup is unconfirmed; native cache is quarantined."); return State; }
+        finally { Office.Lane.Release(); }
+    }
+    public async Task<object> ReadAsync(string path, string sheet, string range, bool appearance, string? expected, CancellationToken ct = default, string? outputPath = null)
+    {
+        ReadingPackage.Kind(path, ".xlsx");
+        var rect = ReadingPackage.Rectangle(range);
+        if ((long)(rect.C2 - rect.C1 + 1) * (rect.R2 - rect.R1 + 1) > 200 || sheet.Length is < 1 or > 128) throw new ArgumentException("Native selection max 200 cells");
+        string? destination = outputPath is null ? null : policy.Authorize(outputPath);
+        if (destination is not null && (!Path.GetExtension(destination).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) || destination.Equals(policy.Authorize(path), StringComparison.OrdinalIgnoreCase))) throw new ArgumentException("Output must be a different .xlsx path");
+        if (!await Office.Lane.WaitAsync(0, ct)) throw Error("native_busy", "Another native operation is running.");
+        try
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            using var source = policy.OpenSource(path, expected);
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using var outputGuard = destination is null ? null : PathGuard.Open(Path.GetDirectoryName(destination)!, true);
+            if (destination is not null && File.Exists(destination)) throw Error("output_exists", "Output already exists; overwriting is not supported.");
+            int saveCalculation = Preflight(source.Path, destination is not null);
+            budget.Token.ThrowIfCancellationRequested();
+            // Source lock persists through validation/publication only, never across calls.
+            async Task<object> Operation()
+            {
+                await StartAsync();
+                foreach (var stale in snapshots.Where(s => s.Source.Equals(source.Path, StringComparison.OrdinalIgnoreCase) && s.Revision != source.Revision).ToArray())
+                {
+                    await SendAsync(new { operation = "evict", path = stale.Path });
+                    snapshots.Remove(stale); stale.Artifacts.Dispose();
+                }
+                Snapshot? snapshot = snapshots.FirstOrDefault(s => s.Source.Equals(source.Path, StringComparison.OrdinalIgnoreCase) && s.Revision == source.Revision);
+                bool reused = snapshot is not null && destination is null;
+                if (snapshot is not null) { snapshots.Remove(snapshot); snapshots.Add(snapshot); }
+                if (snapshot is null || destination is not null)
+                {
+                    if (snapshots.Count >= 2)
+                    {
+                        var old = snapshots[0];
+                        await SendAsync(new { operation = "evict", path = old.Path });
+                        snapshots.RemoveAt(0); old.Artifacts.Dispose();
+                    }
+                    var artifacts = new ArtifactLease(policy, destination is null ? null : Path.GetDirectoryName(destination));
+                    snapshot = new(source.Path, source.Revision, artifacts, Path.Combine(artifacts.DirectoryPath, "working-" + artifacts.Id + ".xlsx"));
+                    snapshots.Add(snapshot);
+                    using var copy = new FileStream(snapshot.Path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    source.Stream.Position = 0; await source.Stream.CopyToAsync(copy); await copy.FlushAsync();
+                }
+                JsonElement result = await SendAsync(new { operation = destination is null ? "read" : "recalculate", path = snapshot.Path, sheet, range, appearance, saveCalculation });
+                source.Verify();
+                object? output = null;
+                if (destination is not null)
+                {
+                    if (BeforePublication is not null) await BeforePublication(budget.Token);
+                    // Worker closes the recalculated copy before publication. Verify its
+                    // package/revision and publish without replacement on the same volume.
+                    using (var verified = new SourceLease(snapshot.Path, null))
+                    {
+                        using var package = ReadingPackage.Open(snapshot.Path);
+                        _ = ReadingPackage.Load(package, "xl/workbook.xml");
+                        output = new { path = destination, revision = verified.Revision, calculation = "fresh native CalculateFullRebuild; external cached values were not refreshed" };
+                    }
+                    budget.Token.ThrowIfCancellationRequested();
+                    File.Move(snapshot.Path, destination, false);
+                    snapshots.Remove(snapshot); snapshot.Artifacts.Dispose();
+                }
+                Capabilities.Record("excel", true);
+                return new { source = new { path = source.Path, revision = source.Revision }, output, native = result, cache = new { reused, cachedWorkbooks = snapshots.Count, maxCachedWorkbooks = 2, idleSeconds = idle.TotalSeconds, sourceLocksBetweenCalls = false }, semantics = destination is null ? "native Value2 from manual-calculation snapshot; formulas may be stale; direct raw XML and stored caches remain available through read_ranges" : "fresh internal formula calculation; external links/data are not refreshed", externalValues = "potentially stale; UpdateLinks=0, no explicit refresh; relative references may be unresolved in native read snapshots; macros/connections/XLM refused; Office is not a network sandbox", publication = "no overwrite; output path is returned only after verified successful save and atomic move" };
+            }
+            // Keep leases until actual recovery: do not abandon the in-flight Task on timeout.
+            Task<object> task = Operation();
+            try { return await task.WaitAsync(timeout, ct); }
+            catch (Exception e)
+            {
+                budget.Cancel();
+                bool recovered = await RecoverAsync();
+                try { await task; } catch { }
+                Capabilities.Record("excel", false);
+                string code = e is TimeoutException ? "native_timeout" : e is OperationCanceledException ? "native_cancelled" : e is FoliraException f ? f.Code : "native_failed";
+                throw Error(code, (e is FoliraException ? e.Message + " " : "Native request failed. ") + "Recovery " + (recovered ? "confirmed owned process exit." : "could not confirm cleanup; native cache quarantined.") + (destination is null ? "" : " Working-copy save/publication outcome is indeterminate; inspect the requested outputPath before retrying."));
+            }
+        }
+        finally { lastUse = Stopwatch.GetTimestamp(); Office.Lane.Release(); }
+    }
+    static bool HasPathSensitiveCall(string formula)
+    {
+        // Mask Excel double-quoted strings and single-quoted sheet/workbook names.
+        // This is a conservative token check, not a general formula evaluator.
+        char[] text = formula.ToCharArray();
+        char quote = '\0';
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (quote != '\0')
+            {
+                text[i] = ' ';
+                if (c == quote)
+                {
+                    if (i + 1 < text.Length && text[i + 1] == quote) text[++i] = ' ';
+                    else quote = '\0';
+                }
+            }
+            else if (c is '"' or '\'') { quote = c; text[i] = ' '; }
+        }
+        return System.Text.RegularExpressions.Regex.IsMatch(new string(text), @"(?<![A-Z0-9_.])(?:(?:_xlfn|_xlws)\.)*(?:CELL|INFO)\s*\(", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    }
+    static void CheckPathSensitiveFormulas(System.IO.Compression.ZipArchive zip)
+    {
+        foreach (var part in zip.Entries.Where(e => e.FullName.StartsWith("xl/", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)))
+        {
+            using var reader = ReadingPackage.Reader(part.Open());
+            char[] buffer = new char[4096];
+            while (reader.Read())
+            {
+                if (reader.NodeType != System.Xml.XmlNodeType.Element || reader.NamespaceURI != ReadingPackage.S.NamespaceName || reader.LocalName is not ("f" or "definedName" or "calculatedColumnFormula" or "totalsRowFormula")) continue;
+                using var element = reader.ReadSubtree();
+                var text = new System.Text.StringBuilder();
+                while (element.Read())
+                {
+                    if (element.NodeType is not (System.Xml.XmlNodeType.Text or System.Xml.XmlNodeType.CDATA)) continue;
+                    int count;
+                    while ((count = element.ReadValueChunk(buffer, 0, buffer.Length)) > 0)
+                    {
+                        if (text.Length + count > 64000) throw Error("item_limit", "A formula exceeds the native preflight limit.");
+                        text.Append(buffer, 0, count);
+                    }
+                }
+                if (HasPathSensitiveCall(text.ToString())) throw Error("unsupported_path_formula", "Recalculation refuses CELL/INFO calls, including dynamic arguments, because staging changes workbook path identity.");
+            }
+        }
+    }
+    static int Preflight(string path, bool recalculate)
+    {
+        using var z = ReadingPackage.Open(path);
+        // Connections may refresh on open independently of UpdateLinks. Refuse these
+        // packages instead of changing the document or trusting application defaults.
+        if (z.Entries.Any(e => e.FullName.StartsWith("xl/macrosheets/", StringComparison.OrdinalIgnoreCase) || e.FullName.Equals("xl/connections.xml", StringComparison.OrdinalIgnoreCase) || e.FullName.StartsWith("xl/queryTables/", StringComparison.OrdinalIgnoreCase) || e.FullName.Contains("vbaProject", StringComparison.OrdinalIgnoreCase)))
+            throw Error("unsupported_native_content", "Native cache refuses macros and data connections/query tables (including refresh-on-open).");
+        if (recalculate) CheckPathSensitiveFormulas(z);
+        if (recalculate)
+            foreach (var part in z.Entries.Where(e => e.FullName.StartsWith("xl/externalLinks/_rels/", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)))
+            {
+                var rels = ReadingPackage.Load(z, part.FullName);
+                foreach (var rel in rels.Root!.Elements(ReadingPackage.P + "Relationship"))
+                {
+                    string? target = (string?)rel.Attribute("Target");
+                    if (((string?)rel.Attribute("Type"))?.EndsWith("/externalLinkPath", StringComparison.OrdinalIgnoreCase) == true && (target is null || !Uri.TryCreate(target, UriKind.Absolute, out _))) throw Error("unsupported_relative_link", "Recalculation refuses relative external workbook links because a working copy changes their base directory.");
+                }
+            }
+        var types = ReadingPackage.Load(z, "[Content_Types].xml");
+        var relations = ReadingPackage.Relationships(z, "xl/workbook.xml");
+        if (types.Descendants().Attributes("ContentType").Any(a => a.Value.Contains("macroEnabled", StringComparison.OrdinalIgnoreCase) || a.Value.Contains("macrosheet", StringComparison.OrdinalIgnoreCase)) || relations.Any(r => ((string?)r.Attribute("Type"))?.Contains("xlMacrosheet", StringComparison.OrdinalIgnoreCase) == true || ((string?)r.Attribute("Type"))?.Contains("xlIntlMacrosheet", StringComparison.OrdinalIgnoreCase) == true)) throw Error("unsupported_native_content", "Macro-enabled and Excel 4 macro sheet packages are refused.");
+        var workbook = ReadingPackage.Load(z, "xl/workbook.xml");
+        string? mode = (string?)workbook.Root?.Element(ReadingPackage.S + "calcPr")?.Attribute("calcMode");
+        return mode == "manual" ? -4135 : mode == "autoNoTable" ? 2 : -4105;
+    }
+    public void Dispose()
+    {
+        if (disposed) return;
+        timer.Dispose();
+        if (!Office.Lane.Wait(TimeSpan.FromSeconds(1))) { disposed = true; quarantined = true; lock (uncertain) uncertain.Add(this); return; }
+        try { disposed = true; CloseCoreAsync().GetAwaiter().GetResult(); }
+        finally { Office.Lane.Release(); }
+    }
+}
+
+public partial class Tools
+{
+    readonly NativeExcel nativeExcel = new(policy);
+    [McpServerTool(Name = "read_native_range"), Description("Optional Excel native Value2/display inspection; starts owned Excel only on demand. Manual-calculation immutable snapshots, at most 2 cached source workbooks, 30-second idle shutdown; source rehashed on each call, no source locks between calls. Max 200 cells. appearance adds displayed text/effective format/merge/view. Formula results may be stale; use recalculate_workbook for fresh internal calculation.")]
+    public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        try { return Contract.Result(id, await nativeExcel.ReadAsync(path, sheet, range, appearance, expectedRevision, cancellationToken)); }
+        catch (Exception e) { return Contract.Result(id, error: e); }
+    }
+    [McpServerTool(Name = "recalculate_workbook"), Description("Recalculate a new explicit .xlsx working copy with native Excel CalculateFullRebuild, save/close/verify, then publish to outputPath inside configured roots. Source unchanged; output must differ and must not exist. UpdateLinks=0; no explicit refresh; macros/connections refused; external caches may remain stale. Returns formula-error cell locations (max 200, explicit truncation) and selected fresh values (max 200 cells).")]
+    public async Task<CallToolResult> RecalculateWorkbook(string path, string outputPath, string sheet, string range, string? expectedRevision = null, CancellationToken cancellationToken = default)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        try { return Contract.Result(id, await nativeExcel.ReadAsync(path, sheet, range, false, expectedRevision, cancellationToken, outputPath)); }
+        catch (Exception e) { return Contract.Result(id, error: e); }
+    }
+    [McpServerTool(Name = "close_native_session"), Description("Close cached Excel workbooks and the Folira-owned Excel application. Releases snapshots; never attaches to user-owned Office. Separate from M2 direct read sessions.")]
+    public async Task<CallToolResult> CloseNativeSession(CancellationToken cancellationToken = default)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        try { return Contract.Result(id, await nativeExcel.CloseAsync(cancellationToken)); }
+        catch (Exception e) { return Contract.Result(id, error: e); }
+    }
+}

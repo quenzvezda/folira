@@ -26,10 +26,11 @@ public static class Office
         return p;
     }
 
-    static readonly SemaphoreSlim lane = new(1, 1);
+    internal static readonly SemaphoreSlim Lane = new(1, 1);
     // An uncertain native termination is a lifetime latch: retain leases and refuse reuse.
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Action> uncertainLeases = new();
-    public static bool Busy => lane.CurrentCount == 0;
+    internal static volatile bool NativeQuarantined;
+    public static bool Busy => Lane.CurrentCount == 0 || NativeQuarantined;
     public static async Task<string> RunAsync(string kind, string input, string output, string range, bool benchmark = false,
         string? requestId = null, CancellationToken cancellationToken = default, Action? onLateCompletion = null,
         TimeSpan? timeoutOverride = null, bool testWorker = false, bool testUnknown = false)
@@ -40,14 +41,17 @@ public static class Office
         {
             return Failure("backend_unavailable");
         }
+        if (NativeQuarantined) return Failure("cleanup_unknown", true);
         cancellationToken.ThrowIfCancellationRequested();
-        if (!await lane.WaitAsync(0, cancellationToken)) return Failure("native_busy");
+        if (!await Lane.WaitAsync(0, cancellationToken)) return Failure("native_busy");
+        // Quarantine can change between the first check and acquiring the shared lane.
+        if (NativeQuarantined) { Lane.Release(); return Failure("cleanup_unknown", true); }
         Process? process = null;
         try
         {
             process = Process.Start(testWorker ? StartInfo("test-worker", input) : StartInfo("office-worker", kind, input, output, range, benchmark ? "benchmark" : "render", requestId))!;
         }
-        catch { lane.Release(); throw; }
+        catch { Lane.Release(); throw; }
         int workerPid = process.Id;
         bool cleanupUnknown = false;
         string Unknown()
@@ -98,7 +102,7 @@ public static class Office
                 catch { return testWorker && !testUnknown ? Failure("worker_protocol_failed") : Unknown(); }
             }
             catch { return testWorker && !testUnknown ? Failure("worker_failed") : Unknown(); }
-            finally { process.Dispose(); if (!cleanupUnknown) lane.Release(); }
+            finally { process.Dispose(); if (!cleanupUnknown) Lane.Release(); }
         }
         Task<string> completion = CompleteAsync();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

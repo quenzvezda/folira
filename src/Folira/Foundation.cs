@@ -193,9 +193,9 @@ public sealed class ArtifactLease : IDisposable
     public string Id { get; } = Guid.NewGuid().ToString("N");
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool CreateDirectory(string path, IntPtr security);
-    public ArtifactLease(FilePolicy policy)
+    public ArtifactLease(FilePolicy policy, string? parentPath = null)
     {
-        string parent = policy.Authorize(policy.Roots[0]);
+        string parent = policy.Authorize(parentPath ?? policy.Roots[0]);
         guard = PathGuard.Open(parent, true);
         DirectoryPath = Path.Combine(parent, ".folira-" + Id);
         try
@@ -210,7 +210,7 @@ public sealed class ArtifactLease : IDisposable
         try
         {
             // Delete only our known outputs, never enumerate or recursively follow a tree.
-            foreach (string name in new[] { "preview.pdf", "preview.png" }) File.Delete(Path.Combine(DirectoryPath, name));
+            foreach (string name in new[] { "preview.pdf", "preview.png", "working.xlsx", "working-" + Id + ".xlsx" }) File.Delete(Path.Combine(DirectoryPath, name));
             directoryGuard.Dispose();
             System.IO.Directory.Delete(DirectoryPath, false);
         }

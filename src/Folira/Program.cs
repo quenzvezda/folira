@@ -61,6 +61,9 @@ public static class Program
                     }
                     Console.WriteLine(JsonSerializer.Serialize(Capabilities.Report(), Json));
                     return ok ? 0 : 1;
+                case "native-test": await NativeVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"), args.Contains("--skip-benchmark"), args.Contains("--skip-long-idle")); return 0;
+                case "native-parent-harness": await NativeVerification.Harness(Path.GetFullPath(args[1])); return 0;
+                case "native-excel-worker": return NativeExcelWorker.Run(args.Skip(1).ToArray());
                 case "office-worker": return Office.Worker(args.Skip(1).ToArray());
                 case "test-worker": if (args[1] == "malformed") { Console.WriteLine("invalid-worker-output"); return 1; } await Task.Delay(int.Parse(args[1])); Console.WriteLine("{\"success\":true}"); return 0;
                 case "fixtures": Fixture.Create(Path.GetFullPath(args[1]), args.Length > 2 ? int.Parse(args[2]) : 100000); return 0;
@@ -69,7 +72,7 @@ public static class Program
                 case "reading-test": await ReadingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--skip-benchmark")); return 0;
                 case "benchmark": await Verification.BenchmarkAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "help":
-                    Console.WriteLine("Folira M2 reading preview: serve --root <directory> | doctor [--test-office] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | benchmark <directory> [--office]");
+                    Console.WriteLine("Folira M3 native preview: serve --root <directory> | doctor [--test-office] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | native-test <directory> [--office] | benchmark <directory> [--office]");
                     return 0;
                 default: throw new ArgumentException("Unknown command");
             }
@@ -88,7 +91,8 @@ public static class Capabilities
     public static void Record(string kind, bool success) => outcomes[kind] = success ? "tested" : "failed";
     public static object Report() => new
     {
-        milestone = "M2",
+        milestone = "M3",
+        scope = "process-local; standalone doctor does not inspect another running MCP server cache",
         runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
         runtimeDirectory = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(),
         processMemory = Memory(),
@@ -99,8 +103,8 @@ public static class Capabilities
         pdfImage = new { state = "available", test = "not-tested in this process", backend = "Windows.Data.Pdf" },
         nativeLane = Office.Busy ? "busy-or-quarantined" : "idle",
         officeDisabled = Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1",
-        limits = new { sourceBytes = Contract.MaxSourceBytes, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, nativeConcurrent = 1, readingPageItems = 200, readingPageJsonBytes = 220000, readSessions = 2, readSessionAbsoluteSeconds = 30 },
-        limitations = new[] { "Windows 10 build 19041+ x64 experimental", "No persistent cache", "Timed-out COM may still run; native lane quarantined until actual exit", "Restart does not prove previous Office work stopped" }
+        limits = new { sourceBytes = Contract.MaxSourceBytes, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, nativeConcurrent = 1, readingPageItems = 200, readingPageJsonBytes = 220000, readSessions = 2, readSessionAbsoluteSeconds = 30, nativeCachedWorkbooks = 2, nativeControllerWorkbooks = 1, nativeIdleSeconds = 30, nativeReadCells = 200, formulaErrorLocations = 200 },
+        limitations = new[] { "Windows 10 build 19041+ x64 experimental", "Native Excel cache max2 source snapshots plus empty controller; idle30s", "M3 Excel recovery requires proven PID/start/executable; unknown cleanup quarantines all native work", "M1 Word/render timeout retains conservative quarantine; restart is not cleanup evidence" }
     };
     static object Memory()
     {
@@ -119,7 +123,12 @@ public static class Capabilities
 public partial class Tools(FilePolicy policy) : IDisposable
 {
     [McpServerTool(Name = "capabilities"), Description("Report registration separately from live backend tests; does not activate Office.")]
-    public object GetCapabilities() => new { success = true, requestId = Guid.NewGuid().ToString("N"), data = Capabilities.Report(), error = (object?)null };
+    public object GetCapabilities()
+    {
+        var report = JsonSerializer.SerializeToNode(Capabilities.Report())!.AsObject();
+        report["nativeExcel"] = JsonSerializer.SerializeToNode(nativeExcel.State);
+        return new { success = true, requestId = Guid.NewGuid().ToString("N"), data = report, error = (object?)null };
+    }
     [McpServerTool(Name = "read_document"), Description("Read bounded stored XLSX cells or DOCX main-body paragraphs from configured local roots. Formula caches are not recalculated. expectedRevision optionally enforces the prior SHA256 revision.")]
     public CallToolResult ReadDocument(string path, string sheet = "Data", int startRow = 1, int rowCount = 20, string? expectedRevision = null, CancellationToken cancellationToken = default)
     {

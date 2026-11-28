@@ -10,6 +10,8 @@ try {
     if ($LASTEXITCODE) { throw 'Foundation tests failed' }
     & $binaryPath reading-test (Join-Path $output 'reading')
     if ($LASTEXITCODE) { throw 'M2 reading tests failed' }
+    & $binaryPath native-test (Join-Path $output "native") @native
+    if ($LASTEXITCODE) { throw "M3 native tests failed" }
     & $binaryPath selftest (Join-Path $output 'smoke') @native
     if ($LASTEXITCODE) { throw 'Smoke test failed' }
     & $binaryPath benchmark (Join-Path $output 'baseline') @native
