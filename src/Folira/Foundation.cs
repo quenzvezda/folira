@@ -1,0 +1,214 @@
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using ModelContextProtocol.Protocol;
+
+namespace Folira;
+
+public sealed class FoliraException(string code, string message, string action) : Exception(message)
+{
+    public string Code { get; } = code;
+    public string Action { get; } = action;
+}
+
+public static class Contract
+{
+    public const int MaxJsonBytes = 512_000;
+    public const long MaxSourceBytes = 128_000_000;
+    public static CallToolResult Result(string requestId, object? data = null, Exception? error = null, ImageContentBlock? image = null)
+    {
+        object? problem = null;
+        if (error is not null)
+        {
+            var f = error as FoliraException;
+            var (code, message, action) = error switch
+            {
+                FileNotFoundException or DirectoryNotFoundException => ("file_not_found", "The requested saved file does not exist.", "Choose an existing file inside a configured root."),
+                UnauthorizedAccessException => ("access_denied", "File access was refused.", "Check root policy and filesystem permissions."),
+                ArgumentException => ("invalid_input", "Input is outside the supported bounds.", "Use .xlsx/.docx, a valid selection, and documented limits."),
+                InvalidDataException or System.Xml.XmlException => ("invalid_document", "The document package is invalid or exceeds supported limits.", "Use a valid supported document or a smaller selection."),
+                IOException => ("file_busy", "The file could not be read consistently.", "Close conflicting writers and retry."),
+                OperationCanceledException => ("cancelled", "Request cancelled before completion.", "Retry when ready."),
+                _ => ("operation_failed", "Operation failed; no successful result is claimed.", "Run doctor and retry with a supported synthetic document.")
+            };
+            problem = new { code = f?.Code ?? code, message = f?.Message ?? message, action = f?.Action ?? action };
+            Console.Error.WriteLine(JsonSerializer.Serialize(new { level = "warning", requestId, code = f?.Code ?? code }));
+        }
+        string json = JsonSerializer.Serialize(new { success = error is null, requestId, data, error = problem });
+        if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxJsonBytes)
+            return Result(requestId, error: new FoliraException("output_limit", "Selected content exceeds the 512 KB JSON response limit.", "Request fewer rows or paragraphs."));
+        return new CallToolResult { IsError = error is not null, Content = image is null ? [new TextContentBlock { Text = json }] : [new TextContentBlock { Text = json }, image] };
+    }
+    public static void Selection(string sheet, int start, int count)
+    {
+        if (string.IsNullOrWhiteSpace(sheet) || sheet.Length > 128 || start is < 1 or > 1_048_576 || count is < 1 or > 100 || (long)start + count - 1 > 1_048_576)
+            throw new ArgumentException("Invalid selection");
+    }
+    public static void Range(string range)
+    {
+        var m = Regex.Match(range ?? "", @"^([A-Z]{1,3})([1-9][0-9]{0,6}):([A-Z]{1,3})([1-9][0-9]{0,6})$");
+        if (!m.Success) throw new ArgumentException("Use A1:D10");
+        int Col(string s) => s.Aggregate(0, (n, c) => n * 26 + c - 'A' + 1);
+        int a = Col(m.Groups[1].Value), b = int.Parse(m.Groups[2].Value), c = Col(m.Groups[3].Value), d = int.Parse(m.Groups[4].Value);
+        // Pagination of deep Excel rows is unbounded even for tiny selections (M0 evidence).
+        if (a > c || b > d || c > 256 || d > 200 || (long)(c - a + 1) * (d - b + 1) > 10000)
+            throw new FoliraException("selection_limit", "Preview is limited to the first 200 rows, 256 columns and 10000 cells.", "Use a small top-of-sheet rectangle; general rendering is M5 work.");
+    }
+}
+
+public sealed class FilePolicy
+{
+    public string[] Roots { get; }
+    public FilePolicy(IEnumerable<string> roots)
+    {
+        Roots = roots.Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (Roots.Length == 0) throw new FoliraException("roots_required", "No file-access roots configured.", "Pass serve --root <absolute-directory> (repeatable), or FOLIRA_ROOTS separated by semicolons.");
+        foreach (string root in Roots) { if (!Directory.Exists(root)) throw new FoliraException("invalid_root", "Configured root directory does not exist.", "Create or choose an existing regular local directory."); using var guard = PathGuard.Open(root, true); }
+    }
+    internal static string Canonical(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Regex.IsMatch(path, @"^[A-Za-z]:[\\/]") || path.Length > 240 || path[2..].Contains(':') || path.Any(c => c < 32) || path.Contains('*') || path.Contains('?'))
+            throw new FoliraException("invalid_path", "Use an absolute local drive path; UNC, device paths and alternate streams are refused.", "Choose a local path inside a configured root.");
+        var parts = path[3..].Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Any(p => p is "." or ".." || p.EndsWith(' ') || p.EndsWith('.') || Regex.IsMatch(p, @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", RegexOptions.IgnoreCase)))
+            throw new FoliraException("invalid_path", "Traversal, ambiguous names and device names are refused.", "Use a canonical absolute path.");
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    }
+    public string Authorize(string path)
+    {
+        path = Canonical(path);
+        if (!Roots.Any(root => path.Equals(root, StringComparison.OrdinalIgnoreCase) || path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+            throw new FoliraException("out_of_root", "The requested path is outside configured roots.", "Choose a file inside a server-authorized root.");
+        return path;
+    }
+    public SourceLease OpenSource(string path, string? expectedRevision = null)
+    {
+        path = Authorize(path);
+        if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx")) throw new ArgumentException("Only .xlsx/.docx supported");
+        return new SourceLease(path, expectedRevision);
+    }
+}
+
+// Each ancestor is opened without delete sharing before checking attributes. This prevents
+// rename/reparse substitution for the lifetime of the source/artifact operation.
+public sealed class PathGuard : IDisposable
+{
+    readonly List<SafeFileHandle> handles = [];
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation info);
+    [StructLayout(LayoutKind.Sequential)]
+    struct FileInformation
+    {
+        public uint Attributes; public System.Runtime.InteropServices.ComTypes.FILETIME Creation, Access, Write;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+    public static PathGuard Open(string path, bool directory)
+    {
+        var guard = new PathGuard();
+        try
+        {
+            string cursor = Path.GetPathRoot(path)!;
+            var components = path[cursor.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+            foreach (var part in new[] { "" }.Concat(components))
+            {
+                if (part.Length != 0) cursor = Path.Combine(cursor, part);
+                bool isLast = cursor.Equals(path, StringComparison.OrdinalIgnoreCase);
+                if (isLast && !directory) break;
+                var h = CreateFile(cursor, 0, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero); // backup semantics + open reparse point
+                if (h.IsInvalid) { int error = Marshal.GetLastWin32Error(); h.Dispose(); throw new IOException("Cannot lock directory", new System.ComponentModel.Win32Exception(error)); }
+                guard.handles.Add(h);
+                if (!GetFileInformationByHandle(h, out var info)) throw new IOException("Cannot inspect directory");
+                if ((info.Attributes & 0x400) != 0) throw new FoliraException("reparse_point", "Reparse points, junctions and symlinks are refused.", "Choose a regular directory and file inside a configured root.");
+            }
+            return guard;
+        }
+        catch { guard.Dispose(); throw; }
+    }
+    public static FileStream OpenRead(string path)
+    {
+        var h = CreateFile(path, 0x80000000, 1, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+        if (h.IsInvalid)
+        {
+            int error = Marshal.GetLastWin32Error(); h.Dispose();
+            if (error is 2 or 3) throw new FileNotFoundException("Source file missing");
+            if (error == 5) throw new UnauthorizedAccessException();
+            throw new IOException("Source cannot be locked");
+        }
+        try
+        {
+            if (!GetFileInformationByHandle(h, out var info)) throw new IOException("Cannot inspect source");
+            if ((info.Attributes & 0x400) != 0) throw new FoliraException("reparse_point", "Reparse source files are refused.", "Use a regular saved file.");
+            return new FileStream(h, FileAccess.Read);
+        }
+        catch { h.Dispose(); throw; }
+    }
+    public void Dispose() { foreach (var h in handles) h.Dispose(); }
+}
+
+public sealed class SourceLease : IDisposable
+{
+    readonly PathGuard guard;
+    public FileStream Stream { get; }
+    public string Path { get; }
+    public string Revision { get; }
+    public SourceLease(string path, string? expected)
+    {
+        Path = path;
+        guard = PathGuard.Open(path, false);
+        try
+        {
+            Stream = PathGuard.OpenRead(path);
+            if (Stream.Length > Contract.MaxSourceBytes) throw new InvalidDataException("Source exceeds 128 MB");
+            Revision = "sha256:" + Convert.ToHexString(SHA256.HashData(Stream)).ToLowerInvariant();
+            Stream.Position = 0;
+            if (expected is not null && expected != Revision) throw new FoliraException("stale_revision", "The document revision changed.", "Read the current document and use its returned revision.");
+        }
+        catch { Stream?.Dispose(); guard.Dispose(); throw; }
+    }
+    public void Verify()
+    {
+        Stream.Position = 0;
+        if (Revision != "sha256:" + Convert.ToHexString(SHA256.HashData(Stream)).ToLowerInvariant()) throw new FoliraException("source_changed", "The source changed during processing.", "Retry with the current saved revision.");
+        Stream.Position = 0;
+    }
+    public void Dispose() { Stream.Dispose(); guard.Dispose(); }
+}
+
+public sealed class ArtifactLease : IDisposable
+{
+    readonly PathGuard guard;
+    readonly PathGuard directoryGuard;
+    public string DirectoryPath { get; }
+    public string Id { get; } = Guid.NewGuid().ToString("N");
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateDirectory(string path, IntPtr security);
+    public ArtifactLease(FilePolicy policy)
+    {
+        string parent = policy.Authorize(policy.Roots[0]);
+        guard = PathGuard.Open(parent, true);
+        DirectoryPath = Path.Combine(parent, ".folira-" + Id);
+        try
+        {
+            if (!CreateDirectory(DirectoryPath, IntPtr.Zero)) throw new IOException("Cannot exclusively create artifact directory");
+            directoryGuard = PathGuard.Open(DirectoryPath, true);
+        }
+        catch { guard.Dispose(); throw; }
+    }
+    public void Dispose()
+    {
+        try
+        {
+            // Delete only our known outputs, never enumerate or recursively follow a tree.
+            foreach (string name in new[] { "preview.pdf", "preview.png" }) File.Delete(Path.Combine(DirectoryPath, name));
+            directoryGuard.Dispose();
+            System.IO.Directory.Delete(DirectoryPath, false);
+        }
+        catch { Console.Error.WriteLine("{\"level\":\"warning\",\"code\":\"artifact_cleanup_failed\"}"); }
+        directoryGuard.Dispose();
+        guard.Dispose();
+    }
+}

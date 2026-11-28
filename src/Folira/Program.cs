@@ -10,61 +10,68 @@ namespace Folira;
 
 public static class Program
 {
-    internal static readonly JsonSerializerOptions Json = new()
-    {
-        WriteIndented = true
-    };
+    internal static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     public static async Task<int> Main(string[] args)
     {
         try
         {
-            string command = args.FirstOrDefault() ?? "help";
-            switch (command)
+            switch (args.FirstOrDefault() ?? "help")
             {
                 case "serve":
+                    var roots = new List<string>();
+                    for (int i = 1; i < args.Length; i++)
+                    {
+                        if (args[i] != "--root" || ++i >= args.Length) throw new ArgumentException("Expected --root <absolute-directory>");
+                        roots.Add(args[i]);
+                    }
+                    if (roots.Count == 0) roots.AddRange((Environment.GetEnvironmentVariable("FOLIRA_ROOTS") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries));
+                    var policy = new FilePolicy(roots);
                     var builder = Host.CreateApplicationBuilder();
+                    // SDK diagnostic payloads may contain document content: keep its logging disabled.
                     builder.Logging.ClearProviders();
-                    builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
+                    builder.Services.AddSingleton(policy);
                     builder.Services.AddMcpServer().WithStdioServerTransport().WithTools<Tools>();
                     await builder.Build().RunAsync();
                     return 0;
                 case "doctor":
-                    Console.WriteLine(JsonSerializer.Serialize(Capabilities.Report(), Json));
-                    if (args.Contains("--test-office"))
+                    bool live = args.Contains("--test-office");
+                    bool ok = true;
+                    if (live)
                     {
-                        var root = Path.Combine(Path.GetTempPath(), "folira-doctor-" + Guid.NewGuid().ToString("N"));
-                        Fixture.Create(root, 10);
-                        string excel = await Office.RunAsync("excel", Path.Combine(root, "synthetic.xlsx"), Path.Combine(root, "excel.pdf"), "A1:D10");
-                        Console.WriteLine(excel);
-                        string word = await Office.RunAsync("word", Path.Combine(root, "synthetic.docx"), Path.Combine(root, "word.pdf"), "");
-                        Console.WriteLine(word);
-                        Console.WriteLine($"Disposable probe artifacts: {root}");
-                        using var ex = JsonDocument.Parse(excel);
-                        using var wo = JsonDocument.Parse(word);
-                        if (!ex.RootElement.GetProperty("success").GetBoolean() || !wo.RootElement.GetProperty("success").GetBoolean())
-                            return 1;
+                        string root = Path.Combine(Path.GetTempPath(), "folira-doctor-" + Guid.NewGuid().ToString("N"));
+                        try
+                        {
+                            Fixture.Create(root, 10);
+                            foreach (string kind in new[] { "excel", "word" })
+                            {
+                                string result = await Office.RunAsync(kind, Path.Combine(root, kind == "excel" ? "synthetic.xlsx" : "synthetic.docx"), Path.Combine(root, kind + ".pdf"), "A1:D10");
+                                using var doc = JsonDocument.Parse(result);
+                                ok &= doc.RootElement.GetProperty("success").GetBoolean();
+                            }
+                        }
+                        finally
+                        {
+                            if (!Office.Busy) Directory.Delete(root, true);
+                            else Console.WriteLine(JsonSerializer.Serialize(new { probeArtifacts = root, retention = "retained: worker may still be running; do not delete until actual completion", workMayStillBeRunning = true }));
+                        }
                     }
-
+                    Console.WriteLine(JsonSerializer.Serialize(Capabilities.Report(), Json));
+                    return ok ? 0 : 1;
+                case "office-worker": return Office.Worker(args.Skip(1).ToArray());
+                case "test-worker": if (args[1] == "malformed") { Console.WriteLine("invalid-worker-output"); return 1; } await Task.Delay(int.Parse(args[1])); Console.WriteLine("{\"success\":true}"); return 0;
+                case "fixtures": Fixture.Create(Path.GetFullPath(args[1]), args.Length > 2 ? int.Parse(args[2]) : 100000); return 0;
+                case "selftest": await Verification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
+                case "foundation-test": await FoundationVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
+                case "benchmark": await Verification.BenchmarkAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
+                case "help":
+                    Console.WriteLine("Folira M1 experimental: serve --root <directory> | doctor [--test-office] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | benchmark <directory> [--office]");
                     return 0;
-                case "office-worker":
-                    return Office.Worker(args.Skip(1).ToArray());
-                case "fixtures":
-                    Fixture.Create(Path.GetFullPath(args[1]), args.Length > 2 ? int.Parse(args[2]) : 100000);
-                    return 0;
-                case "selftest":
-                    await Verification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"));
-                    return 0;
-                case "benchmark":
-                    await Verification.BenchmarkAsync(Path.GetFullPath(args[1]), args.Contains("--office"));
-                    return 0;
-                default:
-                    Console.WriteLine("Folira M0 experimental: serve | doctor [--test-office] | fixtures <directory> [rows] | selftest <directory> [--office] | benchmark <directory> [--office]");
-                    return 0;
+                default: throw new ArgumentException("Unknown command");
             }
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"{e.GetType().Name}: {e.Message}");
+            Console.Error.WriteLine(JsonSerializer.Serialize(new { success = false, code = e is FoliraException f ? f.Code : "command_failed", message = e is FoliraException fe ? fe.Message : "Command failed; check arguments and environment." }));
             return 1;
         }
     }
@@ -72,82 +79,88 @@ public static class Program
 
 public static class Capabilities
 {
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> outcomes = new();
+    public static void Record(string kind, bool success) => outcomes[kind] = success ? "tested" : "failed";
     public static object Report() => new
     {
-        prototype = "M0",
+        milestone = "M1",
         runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
         runtimeDirectory = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(),
         processMemory = Memory(),
-        directXlsx = "available: stored values/formulas; not recalculated",
-        directDocx = "available: main-body paragraphs/tables only",
-        excel = State("Excel.Application"),
-        word = State("Word.Application"),
-        pdfImage = "Windows.Data.Pdf; tested separately by selftest --office",
+        directXlsx = new { state = "available", semantics = "stored values/formulas; not recalculated" },
+        directDocx = new { state = "available", semantics = "main-body paragraphs/tables only" },
+        excel = State("excel", "Excel.Application"),
+        word = State("word", "Word.Application"),
+        pdfImage = new { state = "available", test = "not-tested in this process", backend = "Windows.Data.Pdf" },
+        nativeLane = Office.Busy ? "busy-or-quarantined" : "idle",
         officeDisabled = Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1",
-        limitations = new[]
-        {
-            "No file-root sandbox in M0: use trusted local files only",
-            "No hard recovery of hung Office; timeout never claims cleanup",
-            "No persistent Office cache",
-            "Windows 10 build 19041+ x64 prototype only"
-        }
+        limits = new { sourceBytes = Contract.MaxSourceBytes, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, nativeConcurrent = 1 },
+        limitations = new[] { "Windows 10 build 19041+ x64 experimental", "No persistent cache", "Timed-out COM may still run; native lane quarantined until actual exit", "Restart does not prove previous Office work stopped" }
     };
     static object Memory()
     {
         using var p = System.Diagnostics.Process.GetCurrentProcess();
-        return new
-        {
-            workingSetBytes = p.WorkingSet64,
-            privateBytes = p.PrivateMemorySize64,
-            peakWorkingSetBytes = p.PeakWorkingSet64
-        };
+        return new { workingSetBytes = p.WorkingSet64, privateBytes = p.PrivateMemorySize64, peakWorkingSetBytes = p.PeakWorkingSet64 };
     }
-
-    static object State(string progId) => new
+    static object State(string kind, string progId)
     {
-        registration = Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1" ? "disabled" : Type.GetTypeFromProgID(progId) is null ? "unavailable" : "detected",
-        activation = "not-tested"
-    };
+        bool disabled = Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1";
+        bool detected = !disabled && Type.GetTypeFromProgID(progId) is not null;
+        return new { state = disabled || !detected ? "unavailable" : outcomes.GetValueOrDefault(kind, "detected"), registration = disabled ? "disabled" : detected ? "detected" : "unavailable", activation = outcomes.GetValueOrDefault(kind, "not-tested"), scope = "live results in this process only" };
+    }
 }
 
 [McpServerToolType]
-public class Tools
+public class Tools(FilePolicy policy)
 {
-    [McpServerTool(Name = "capabilities"), Description("Report direct/native availability. Registration does not activate Office. M0 trusted local files only.")]
-    public static object GetCapabilities() => Capabilities.Report();
-    [McpServerTool(Name = "read_document"), Description("Read bounded stored XLSX cells (formula caches are not recalculated) or DOCX main-body text. Local saved trusted files only; no writes.")]
-    public static object ReadDocument(string path, string sheet = "Data", int startRow = 1, int rowCount = 20) => Direct.Read(path, sheet, startRow, rowCount);
-    [McpServerTool(Name = "render_document"), Description("Render first Word page or bounded Excel print range as inline PNG using isolated native Office and Windows PDF. Clipboard is untouched. Requires Office. Source opened read-only; no save.")]
-    public static async Task<CallToolResult> RenderDocument(string path, string range = "A1:D10")
+    [McpServerTool(Name = "capabilities"), Description("Report registration separately from live backend tests; does not activate Office.")]
+    public object GetCapabilities() => new { success = true, requestId = Guid.NewGuid().ToString("N"), data = Capabilities.Report(), error = (object?)null };
+    [McpServerTool(Name = "read_document"), Description("Read bounded stored XLSX cells or DOCX main-body paragraphs from configured local roots. Formula caches are not recalculated. expectedRevision optionally enforces the prior SHA256 revision.")]
+    public CallToolResult ReadDocument(string path, string sheet = "Data", int startRow = 1, int rowCount = 20, string? expectedRevision = null, CancellationToken cancellationToken = default)
     {
-        string output = Path.Combine(Path.GetTempPath(), "folira-artifacts", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(output);
-        string kind = Path.GetExtension(path).ToLowerInvariant() switch
+        string id = Guid.NewGuid().ToString("N");
+        try
         {
-            ".xlsx" => "excel",
-            ".docx" => "word",
-            _ => throw new ArgumentException("Only .xlsx/.docx accepted")
-        };
-        var result = await Office.RunAsync(kind, Path.GetFullPath(path), Path.Combine(output, "preview.pdf"), range);
-        using var native = JsonDocument.Parse(result);
-        if (!native.RootElement.GetProperty("success").GetBoolean())
-            return new CallToolResult
-            {
-                IsError = true,
-                Content = [new TextContentBlock
-                {
-                    Text = result
-                }
-
-                ]
-            };
-        var artifact = await Pdf.RenderAsync(Path.Combine(output, "preview.pdf"), Path.Combine(output, "preview.png"));
-        return new CallToolResult
+            cancellationToken.ThrowIfCancellationRequested();
+            Contract.Selection(sheet, startRow, rowCount);
+            using var source = policy.OpenSource(path, expectedRevision);
+            object result = Direct.Read(source.Path, sheet, startRow, rowCount);
+            source.Verify();
+            cancellationToken.ThrowIfCancellationRequested();
+            return Contract.Result(id, new { source = new { path = source.Path, revision = source.Revision, location = new { sheet = Path.GetExtension(path).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) ? sheet : null, start = startRow, count = rowCount, unit = Path.GetExtension(path).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) ? "row" : "main-body-paragraph" } }, document = result });
+        }
+        catch (Exception e) { return Contract.Result(id, error: e); }
+    }
+    [McpServerTool(Name = "render_document"), Description("Render first Word page or small top-of-sheet Excel rectangle using owned native Office. Root/revision policy enforced; artifacts are ephemeral, inline PNG returned. Timeout may leave work running; native lane then quarantined until exit.")]
+    public async Task<CallToolResult> RenderDocument(string path, string range = "A1:D10", string? expectedRevision = null, CancellationToken cancellationToken = default)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        SourceLease? source = null;
+        ArtifactLease? artifacts = null;
+        try
         {
-            Content = [new TextContentBlock
-            {
-                Text = JsonSerializer.Serialize(new { artifact, native = native.RootElement.Clone(), method = "native print-layout page preview (includes margins/whitespace; not cropped screenshot) → PDF → Windows.Data.Pdf, first page only", cleanup = "temporary artifacts retained; delete output directory after review" })
-            }, ImageContentBlock.FromBytes(await File.ReadAllBytesAsync(artifact.Path), "image/png")]
-        };
+            cancellationToken.ThrowIfCancellationRequested();
+            source = policy.OpenSource(path, expectedRevision);
+            string kind = Path.GetExtension(source.Path).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) ? "excel" : "word";
+            if (kind == "excel") Contract.Range(range);
+            artifacts = new ArtifactLease(policy);
+            string pdf = Path.Combine(artifacts.DirectoryPath, "preview.pdf");
+            // Completion owns leases, including after a timeout response. It releases only after exit/drain.
+            var retainedSource = source; var retainedArtifacts = artifacts;
+            string result = await Office.RunAsync(kind, source.Path, pdf, range, requestId: id, cancellationToken: cancellationToken,
+                onLateCompletion: () => { retainedSource.Dispose(); retainedArtifacts.Dispose(); });
+            using var native = JsonDocument.Parse(result);
+            if (native.RootElement.TryGetProperty("workMayStillBeRunning", out var running) && running.GetBoolean()) { source = null; artifacts = null; }
+            if (!native.RootElement.GetProperty("success").GetBoolean())
+                return Contract.Result(id, new { native = native.RootElement.Clone() }, new FoliraException(native.RootElement.TryGetProperty("code", out var code) ? code.GetString()! : "native_failed", "Native preview did not complete successfully.", "Check capabilities/doctor; if work may still be running, wait for that worker to exit before retrying."));
+            source!.Verify();
+            if (new FileInfo(pdf).Length > 32_000_000) throw new InvalidDataException("PDF exceeds 32 MB");
+            var artifact = await Pdf.RenderAsync(pdf, Path.Combine(artifacts!.DirectoryPath, "preview.png"));
+            source.Verify();
+            cancellationToken.ThrowIfCancellationRequested();
+            return Contract.Result(id, new { source = new { path = source.Path, revision = source.Revision, location = kind == "word" ? "page:1" : "sheet:1!" + range }, artifact = new { id = artifacts.Id, mimeType = "image/png", artifact.Width, artifact.Height, artifact.PageCount, retention = "inline only; temporary files deleted after response construction" }, native = native.RootElement.Clone(), method = "native print-layout first page → PDF → Windows.Data.Pdf" }, image: ImageContentBlock.FromBytes(await File.ReadAllBytesAsync(artifact.Path), "image/png"));
+        }
+        catch (Exception e) { return Contract.Result(id, error: e); }
+        finally { source?.Dispose(); artifacts?.Dispose(); }
     }
 }

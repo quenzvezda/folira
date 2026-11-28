@@ -39,7 +39,7 @@ public static class Verification
         }
 
         Check(bounded, "oversized request rejected");
-        var info = Office.StartInfo("serve");
+        var info = Office.StartInfo("serve", "--root", fixtures);
         var env = new Dictionary<string, string?>
         {
             ["FOLIRA_DISABLE_OFFICE"] = office ? "0" : "1"
@@ -67,7 +67,7 @@ public static class Verification
                 if (Path.GetExtension(path) == ".docx")
                 {
                     using var metadata = JsonDocument.Parse(render.Content.OfType<TextContentBlock>().First().Text);
-                    Check(metadata.RootElement.GetProperty("native").GetProperty("sourcePageCount").GetInt32() >= 2 && metadata.RootElement.GetProperty("artifact").GetProperty("PageCount").GetInt32() == 1, "multipage Word source exported only requested first page");
+                    Check(metadata.RootElement.GetProperty("data").GetProperty("native").GetProperty("sourcePageCount").GetInt32() >= 2 && metadata.RootElement.GetProperty("data").GetProperty("artifact").GetProperty("PageCount").GetInt32() == 1, "multipage Word source exported only requested first page");
                 }
 
                 var image = render.Content.OfType<ImageContentBlock>().Single();
@@ -162,7 +162,7 @@ public static class Verification
 
         samplerCancel.Cancel();
         await sampler;
-        var info = Office.StartInfo("serve");
+        var info = Office.StartInfo("serve", "--root", fixtures);
         await using var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira benchmark", Command = info.FileName, Arguments = info.ArgumentList.ToArray() }));
         await Task.Delay(1000);
         var idleServer = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());

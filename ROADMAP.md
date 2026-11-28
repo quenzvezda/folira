@@ -2,7 +2,7 @@
 
 This roadmap defines the intended first release and the evidence required to ship it. It is not a list of implemented features or a date commitment.
 
-**Current state:** M0 experimental implementation is locally exercised. Official MCP handshake/read/render, direct readers, isolated STA Office workers and baseline measurements pass on the development host. M0 is complete as a locally validated prototype by project decision on 2026-11-28. Actual clean-host validation is deferred to the M6 release gate; M1–M6 are pending. See [M0 evidence](docs/M0-EVIDENCE.md) and [sanitized baseline](docs/m0-baseline.json).
+**Current state:** M0 experimental implementation is locally exercised. Official MCP handshake/read/render, direct readers, isolated STA Office workers and baseline measurements pass on the development host. M0 is complete as a locally validated prototype by project decision on 2026-11-28. Actual clean-host validation is deferred to the M6 release gate. M1 is complete as a locally validated foundation; M2–M6 are pending. See [M1 evidence](docs/M1-EVIDENCE.md) for policy, lifecycle, and diagnostic verification limits. See [M0 evidence](docs/M0-EVIDENCE.md) and [sanitized baseline](docs/m0-baseline.json).
 
 ## Product direction
 
@@ -47,7 +47,7 @@ Acceptance:
 - Baseline measurements and library decisions are recorded with machine and fixture details.
 - Performance targets are chosen from the baseline; no unmeasured speed or memory promises.
 
-## M1 - Server foundation and diagnostics
+## M1 - Server foundation and diagnostics (complete locally)
 
 Work:
 
@@ -147,7 +147,7 @@ Acceptance:
 
 Work:
 
-- Test the complete first-release workflow in the target MCP clients.
+- Test the complete first-release workflow against the named [client compatibility matrix](docs/CLIENT-COMPATIBILITY.md): Claude Desktop/Code, Codex desktop/CLI, applicable ChatGPT desktop modes, Gemini CLI, and Google Antigravity. Verify each surface and transport independently; record unavailable clients as not tested or blocked.
 - Exercise two independent stdio instances and document per-instance resource limits.
 - Test locked, corrupt, protected, unsupported, large, and externally modified files.
 - Test Office absent, registration present but activation failing, busy applications, crashes, timeouts, and parent-process exit.

@@ -26,27 +26,91 @@ public static class Office
         return p;
     }
 
-    public static async Task<string> RunAsync(string kind, string input, string output, string range, bool benchmark = false)
+    static readonly SemaphoreSlim lane = new(1, 1);
+    // An uncertain native termination is a lifetime latch: retain leases and refuse reuse.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Action> uncertainLeases = new();
+    public static bool Busy => lane.CurrentCount == 0;
+    public static async Task<string> RunAsync(string kind, string input, string output, string range, bool benchmark = false,
+        string? requestId = null, CancellationToken cancellationToken = default, Action? onLateCompletion = null,
+        TimeSpan? timeoutOverride = null, bool testWorker = false, bool testUnknown = false)
     {
-        if (Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1")
-            return JsonSerializer.Serialize(new { success = false, activation = "disabled", error = "Office explicitly disabled; direct readers remain available" });
-        using var process = Process.Start(StartInfo("office-worker", kind, input, output, range, benchmark ? "benchmark" : "render"))!;
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        requestId ??= Guid.NewGuid().ToString("N");
+        string Failure(string code, bool running = false, int? pid = null) => JsonSerializer.Serialize(new { success = false, requestId, code, workMayStillBeRunning = running, workerPid = pid, state = code == "cleanup_unknown" ? "quarantined-cleanup-unknown" : running ? "quarantined-until-worker-exit" : "stopped-or-not-started" });
+        if (!testWorker && (Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1" || Type.GetTypeFromProgID(kind == "excel" ? "Excel.Application" : "Word.Application") is null))
+        {
+            return Failure("backend_unavailable");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!await lane.WaitAsync(0, cancellationToken)) return Failure("native_busy");
+        Process? process = null;
         try
         {
-            await process.WaitForExitAsync(timeout.Token);
+            process = Process.Start(testWorker ? StartInfo("test-worker", input) : StartInfo("office-worker", kind, input, output, range, benchmark ? "benchmark" : "render", requestId))!;
         }
+        catch { lane.Release(); throw; }
+        int workerPid = process.Id;
+        bool cleanupUnknown = false;
+        string Unknown()
+        {
+            cleanupUnknown = true;
+            if (onLateCompletion is not null) uncertainLeases[requestId] = onLateCompletion;
+            if (!testWorker) Capabilities.Record(kind, false);
+            return Failure("cleanup_unknown", true, workerPid);
+        }
+        async Task<string> DrainAsync(StreamReader reader)
+        {
+            var text = new System.Text.StringBuilder();
+            char[] buffer = new char[4096];
+            int count;
+            while ((count = await reader.ReadAsync(buffer)) != 0)
+                if (text.Length < 64_000) text.Append(buffer, 0, Math.Min(count, 64_000 - text.Length));
+            return text.ToString();
+        }
+        async Task<string> CompleteAsync()
+        {
+            try
+            {
+                var stdout = DrainAsync(process.StandardOutput);
+                var stderr = DrainAsync(process.StandardError); // never log worker exception/document payloads
+                await process.WaitForExitAsync();
+                string result = await stdout;
+                await stderr;
+                if (string.IsNullOrWhiteSpace(result)) return testWorker && !testUnknown ? Failure("worker_failed") : Unknown();
+                try
+                {
+                    using var doc = JsonDocument.Parse(result);
+                    bool success = doc.RootElement.GetProperty("success").GetBoolean();
+                    if (!testWorker) Capabilities.Record(kind, success);
+                    if (!testWorker && doc.RootElement.TryGetProperty("ownershipProven", out var ownership) && ownership.GetBoolean()
+                        && doc.RootElement.GetProperty("ownedProcessExited").ValueKind != JsonValueKind.True)
+                    {
+                        // The worker ended but its owned application has not: keep the lane and
+                        // source/artifact leases until that exact process exits, without killing it.
+                        int officePid = doc.RootElement.GetProperty("officePid").GetInt32();
+                        try { using var owned = Process.GetProcessById(officePid); await owned.WaitForExitAsync(); }
+                        catch (ArgumentException) { }
+                        return Failure("native_cleanup_delayed");
+                    }
+                    if (!testWorker && doc.RootElement.GetProperty("ownedProcessExited").ValueKind != JsonValueKind.True)
+                        return Unknown();
+                    return result.Trim();
+                }
+                catch { return testWorker && !testUnknown ? Failure("worker_protocol_failed") : Unknown(); }
+            }
+            catch { return testWorker && !testUnknown ? Failure("worker_failed") : Unknown(); }
+            finally { process.Dispose(); if (!cleanupUnknown) lane.Release(); }
+        }
+        Task<string> completion = CompleteAsync();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(timeoutOverride ?? TimeSpan.FromSeconds(90));
+        try { return await completion.WaitAsync(timeout.Token); }
         catch (OperationCanceledException)
         {
-            return JsonSerializer.Serialize(new { success = false, error = "Native operation timed out; work may still be running; no cleanup claimed and no Office process killed", workerPid = process.Id });
+            // No second worker can enter until the first exits and both pipes drain.
+            _ = completion.ContinueWith(_ => { if (!cleanupUnknown) onLateCompletion?.Invoke(); }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            if (!testWorker) Capabilities.Record(kind, false);
+            return Failure(cancellationToken.IsCancellationRequested ? "native_cancelled" : "native_timeout", true, workerPid);
         }
-
-        var result = await stdout;
-        if (string.IsNullOrWhiteSpace(result))
-            return JsonSerializer.Serialize(new { success = false, error = await stderr, exitCode = process.ExitCode });
-        return result.Trim();
     }
 
     public static int Worker(string[] args)
@@ -70,6 +134,7 @@ public static class Office
         uint pid = 0;
         bool success = false;
         string? error = null;
+        object? previousSecurity = null, previousVisible = null, previousAlerts = null, previousAsk = null, previousEvents = null;
         string? version = null;
         bool macrosDisabled = false, linksDisabled = false;
         double openMs = 0, exportMs = 0;
@@ -95,7 +160,7 @@ public static class Office
 
         try
         {
-            if (args.Length != 5)
+            if (args.Length != 6)
                 throw new ArgumentException("Worker expects kind,input,output,range");
             bool excel = args[0] == "excel";
             string input = Path.GetFullPath(args[1]);
@@ -105,13 +170,12 @@ public static class Office
             Directory.CreateDirectory(Path.GetDirectoryName(output)!);
             var type = Type.GetTypeFromProgID(excel ? "Excel.Application" : "Word.Application") ?? throw new InvalidOperationException("Office COM registration unavailable");
             app = Keep(Activator.CreateInstance(type)!);
-            app.Visible = false;
-            app.AutomationSecurity = 3;
-            macrosDisabled = (int)app.AutomationSecurity == 3;
             if (excel)
                 GetWindowThreadProcessId(new IntPtr((int)app.Hwnd), out pid);
             else
             {
+                previousSecurity ??= app.AutomationSecurity;
+                app.AutomationSecurity = 3; // before any blank template/document can be opened
                 dynamic initialDocuments = Keep((object)app.Documents);
                 dynamic blank = Keep((object)initialDocuments.Add());
                 dynamic window = Keep((object)blank.ActiveWindow);
@@ -122,6 +186,10 @@ public static class Office
             if (pid == 0 || before.Contains((int)pid))
                 throw new InvalidOperationException("Cannot prove newly created Office process ownership; native work refused");
             version = (string)app.Version;
+            previousSecurity ??= app.AutomationSecurity;
+            previousVisible = app.Visible;
+            previousAlerts = app.DisplayAlerts;
+            if (excel) { previousAsk = app.AskToUpdateLinks; previousEvents = app.EnableEvents; }
             app.Visible = false;
             app.AutomationSecurity = 3;
             macrosDisabled = (int)app.AutomationSecurity == 3; // msoAutomationSecurityForceDisable
@@ -137,6 +205,7 @@ public static class Office
                 openMs = opening.Elapsed.TotalMilliseconds;
                 dynamic sheets = Keep((object)document.Worksheets);
                 dynamic sheet = Keep((object)sheets[1]);
+                if (args[4] != "benchmark") Contract.Range(args[3]);
                 if (!Regex.IsMatch(args[3], @"^[A-Z]{1,3}[1-9][0-9]{0,5}:[A-Z]{1,3}[1-9][0-9]{0,5}$"))
                     throw new ArgumentException("Range must be a bounded A1:B10 rectangle");
                 dynamic range = Keep((object)sheet.Range[args[3]]);
@@ -204,7 +273,7 @@ public static class Office
         }
         catch (Exception e)
         {
-            error = e.GetType().Name + ": " + e.Message;
+            error = "Native operation failed (" + e.GetType().Name + ")";
         }
         finally
         {
@@ -213,10 +282,10 @@ public static class Office
                 {
                     document.Close(false);
                 }
-                catch (Exception e)
+                catch (Exception)
                 {
                     success = false;
-                    error = "Close failed: " + e.Message;
+                    error = "Native close failed";
                 }
 
             if (wordOptions is not null && previousUpdateLinks.HasValue)
@@ -224,11 +293,22 @@ public static class Office
                 {
                     wordOptions.UpdateLinksAtOpen = previousUpdateLinks.Value;
                 }
-                catch (Exception e)
+                catch (Exception)
                 {
                     success = false;
-                    error = "Restore Word link option failed: " + e.Message;
+                    error = "Restore Word link option failed";
                 }
+
+            if (app is not null && previousSecurity is not null)
+                try
+                {
+                    app.AutomationSecurity = previousSecurity;
+                    if (previousVisible is not null) app.Visible = previousVisible;
+                    if (previousAlerts is not null) app.DisplayAlerts = previousAlerts;
+                    if (previousAsk is not null) app.AskToUpdateLinks = previousAsk;
+                    if (previousEvents is not null) app.EnableEvents = previousEvents;
+                }
+                catch { success = false; error = "Restore Office settings failed"; }
 
             // Quit only an application whose process did not exist before activation.
             if (app is not null && pid != 0 && !before.Contains((int)pid))
@@ -236,10 +316,10 @@ public static class Office
                 {
                     app!.Quit();
                 }
-                catch (Exception e)
+                catch (Exception)
                 {
                     success = false;
-                    error = "Quit failed: " + e.Message;
+                    error = "Native quit failed";
                 }
 
             for (int i = refs.Count - 1; i >= 0; i--)
@@ -277,7 +357,7 @@ public static class Office
             error ??= "Owned Office process exit was not confirmed; cleanup incomplete";
         }
 
-        Console.WriteLine(JsonSerializer.Serialize(new { success, activation = success ? "tested" : "failed", application = args.FirstOrDefault(), version, officePid = pid, ownedProcessExited = exited, elapsedMs = clock.Elapsed.TotalMilliseconds, apartment = Thread.CurrentThread.GetApartmentState().ToString(), macrosDisabled, externalLinkUpdatesDisabled = linksDisabled, openMs, repeatedReadMs = readMs, exportMs, officePeakWorkingSetBytes = officePeak, workerPeakWorkingSetBytes = workerPeak, officeIdleWorkingSetBytes = nativeIdle, officePrivateBytes = nativePrivate, observedValues = observed, sourcePageCount, clipboard = "never accessed", error }));
+        Console.WriteLine(JsonSerializer.Serialize(new { success, requestId = args.LastOrDefault(), workMayStillBeRunning = false, activation = success ? "tested" : "failed", application = args.FirstOrDefault(), version, officePid = pid, ownershipProven = pid != 0 && !before.Contains((int)pid), ownedProcessExited = exited, elapsedMs = clock.Elapsed.TotalMilliseconds, apartment = Thread.CurrentThread.GetApartmentState().ToString(), macrosDisabled, externalLinkUpdatesDisabled = linksDisabled, openMs, repeatedReadMs = readMs, exportMs, officePeakWorkingSetBytes = officePeak, workerPeakWorkingSetBytes = workerPeak, officeIdleWorkingSetBytes = nativeIdle, officePrivateBytes = nativePrivate, observedValues = observed, sourcePageCount, clipboard = "never accessed", error }));
         return success && exited == true ? 0 : 1;
     }
 }
