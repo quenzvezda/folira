@@ -1,0 +1,305 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
+using static Folira.ReadingPackage;
+
+namespace Folira;
+
+public sealed partial class WorkbookReader : IDisposable
+{
+    readonly ZipArchive zip;
+    readonly List<string> strings = [];
+    readonly List<string?> formats = [];
+    public bool Date1904
+    {
+        get;
+    }
+    public List<SheetInfo> Sheets { get; } = [];
+    public List<object> UnsupportedSheets { get; } = [];
+    public WorkbookReader(string path)
+    {
+        Kind(path, ".xlsx");
+        zip = Open(path);
+        try
+        {
+            var wb = Load(zip, "xl/workbook.xml");
+            if (wb.Root?.Name != S + "workbook") throw Unsupported("Workbook namespace/root is outside the supported transitional OpenXML subset.");
+            Date1904 = (string?)wb.Root?.Element(S + "workbookPr")?.Attribute("date1904") is "1" or "true";
+            var rels = Relationships(zip, "xl/workbook.xml");
+            foreach (var sheet in wb.Descendants(S + "sheet"))
+            {
+                if (string.IsNullOrWhiteSpace((string?)sheet.Attribute("name")) || ((string?)sheet.Attribute("name"))!.Length > 128)
+                    throw new InvalidDataException("Sheet name bound");
+                var rel = rels.SingleOrDefault(x => (string?)x.Attribute("Id") == (string?)sheet.Attribute(R + "id")) ?? throw new InvalidDataException("Sheet relationship missing");
+                if (!((string?)rel.Attribute("Type") ?? "").EndsWith("/worksheet", StringComparison.Ordinal))
+                {
+                    UnsupportedSheets.Add(new
+                    {
+                        sheet = (string?)sheet.Attribute("name"),
+                        type = (string?)rel.Attribute("Type"),
+                        supported = false
+                    });
+                    continue;
+                }
+                Sheets.Add(new((string)sheet.Attribute("name")!, Resolve("xl/workbook.xml", rel), (string?)sheet.Attribute("state") ?? "visible"));
+            }
+            if (Sheets.Count > 100 || Sheets.Select(s => s.Name).Distinct().Count() != Sheets.Count)
+                throw new InvalidDataException("Worksheet bounds");
+            if (zip.GetEntry("xl/sharedStrings.xml") is not null)
+                foreach (var si in Load(zip, "xl/sharedStrings.xml").Root!.Elements(S + "si"))
+                {
+                    string value = Text(si.Descendants(S + "t").Where(t => !t.Ancestors(S + "rPh").Any()));
+                    TextBound(value);
+                    strings.Add(value);
+                }
+            if (zip.GetEntry("xl/styles.xml") is not null)
+            {
+                var styles = Load(zip, "xl/styles.xml");
+                var custom = styles.Descendants(S + "numFmt").ToDictionary(x => (int)x.Attribute("numFmtId")!, x => (string?)x.Attribute("formatCode"));
+                foreach (var xf in styles.Root!.Element(S + "cellXfs")?.Elements(S + "xf") ?? [])
+                {
+                    int id = (int?)xf.Attribute("numFmtId") ?? 0;
+                    formats.Add(custom.GetValueOrDefault(id) ?? BuiltIn(id));
+                }
+            }
+        }
+        catch { zip.Dispose(); throw; }
+    }
+    static string? BuiltIn(int id) => id switch { 0 => "General", 1 => "0", 2 => "0.00", 9 => "0%", 10 => "0.00%", 14 => "mm-dd-yy", 15 => "d-mmm-yy", 16 => "d-mmm", 17 => "mmm-yy", 18 => "h:mm AM/PM", 19 => "h:mm:ss AM/PM", 20 => "h:mm", 21 => "h:mm:ss", 22 => "m/d/yy h:mm", 45 => "mm:ss", 46 => "[h]:mm:ss", 47 => "mmss.0", _ => null };
+    SheetInfo Sheet(string name) => Sheets.SingleOrDefault(s => s.Name == name) ?? throw new FoliraException("sheet_not_found", "The selected worksheet does not exist or is not a supported worksheet.", "Inspect workbook sheets and use a returned worksheet name.");
+    public IEnumerable<(int Row, List<StoredCell> Cells)> Rows(string name, CancellationToken ct = default, int minRow = 1, int maxRow = 1048576, ISet<int>? selectedColumns = null)
+    {
+        var sheet = Sheet(name);
+        int scanned = 0, prior = 0;
+        bool skippedRow = false;
+        using var r = Reader(zip.GetEntry(sheet.Part)!.Open());
+        while (r.Read())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (skippedRow && r.NodeType == XmlNodeType.Element && r.LocalName == "c" && r.NamespaceURI == S.NamespaceName && ++scanned > MaxScanCells)
+                throw new FoliraException("scan_limit", "Worksheet scan exceeds 2000000 stored cells.", "Use a smaller worksheet; no complete result is claimed.");
+            if (r.NodeType != XmlNodeType.Element || r.LocalName != "row" || r.NamespaceURI != S.NamespaceName)
+                continue;
+            int row = int.Parse(r.GetAttribute("r") ?? throw new InvalidDataException("Missing row address"), CultureInfo.InvariantCulture);
+            if (row <= prior || row > 1048576)
+                throw new InvalidDataException("Unordered/invalid row");
+            prior = row;
+            if (row > maxRow)
+                yield break;
+            skippedRow = row < minRow;
+            if (skippedRow)
+                continue;
+            var cells = new List<StoredCell>();
+            int priorColumn = 0;
+            using var sub = r.ReadSubtree();
+            while (sub.Read())
+            {
+                if (sub.NodeType != XmlNodeType.Element || sub.LocalName != "c" || sub.NamespaceURI != S.NamespaceName)
+                    continue;
+                if (++scanned > MaxScanCells)
+                    throw new FoliraException("scan_limit", "Worksheet scan exceeds 2000000 stored cells.", "Use a smaller worksheet; no complete search/inspection result is claimed.");
+                using var cellReader = sub.ReadSubtree();
+                cellReader.Read();
+                var address = cellReader.GetAttribute("r") ?? throw new InvalidDataException("Missing cell address");
+                var pos = Address(address);
+                if (pos.Row != row || pos.Col <= priorColumn)
+                    throw new InvalidDataException("Unordered/duplicate cell");
+                priorColumn = pos.Col;
+                if (selectedColumns is not null && !selectedColumns.Contains(pos.Col))
+                    continue;
+                cells.Add(ParseCell(cellReader, address));
+            }
+            yield return (row, cells);
+        }
+    }
+    static string BoundedElementText(XmlReader reader)
+    {
+        using var sub = reader.ReadSubtree();
+        var text = new System.Text.StringBuilder();
+        char[] buffer = new char[4096];
+        while (sub.Read())
+            if (sub.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)
+            {
+                int read;
+                while ((read = sub.ReadValueChunk(buffer, 0, buffer.Length)) != 0)
+                {
+                    if (text.Length + read > 64000)
+                        throw new FoliraException("item_limit", "A cell text/formula exceeds 64000 characters.", "Use a smaller supported document; raw values are never silently shortened.");
+                    text.Append(buffer, 0, read);
+                }
+            }
+        return text.ToString();
+    }
+    StoredCell ParseCell(XmlReader reader, string address)
+    {
+        string? type = reader.GetAttribute("t"), raw = null, formula = null, ft = null, fr = null, si = null;
+        string? styleText = reader.GetAttribute("s");
+        var inline = new System.Text.StringBuilder();
+        bool hasFormula = false;
+        while (reader.Read())
+        {
+            if (reader.NodeType != XmlNodeType.Element || reader.NamespaceURI != S.NamespaceName)
+                continue;
+            if (reader.LocalName == "v")
+                raw = BoundedElementText(reader);
+            else if (reader.LocalName == "f")
+            {
+                hasFormula = true;
+                ft = reader.GetAttribute("t") ?? "normal";
+                fr = reader.GetAttribute("ref");
+                si = reader.GetAttribute("si");
+                formula = BoundedElementText(reader);
+            }
+            else if (reader.LocalName == "rPh")
+            {
+                using var phonetic = reader.ReadSubtree();
+                while (phonetic.Read())
+                {
+                }
+            }
+            else if (reader.LocalName == "t")
+            {
+                inline.Append(BoundedElementText(reader));
+                TextBound(inline.ToString());
+            }
+        }
+        string? value = raw;
+        string valueType = type switch
+        {
+            "s" or "inlineStr" or "str" => "string",
+            "b" => "boolean",
+            "e" => "error",
+            "d" => "iso-date",
+            null or "n" => raw is null ? "blank" : "number",
+            _ => "unsupported:" + type
+        };
+        if (type == "s")
+        {
+            if (!int.TryParse(raw, out int idx) || idx < 0 || idx >= strings.Count)
+                throw new InvalidDataException("Shared string reference");
+            value = strings[idx];
+        }
+        if (type == "inlineStr")
+            value = inline.ToString();
+        if (type == "b")
+        {
+            if (raw is not ("0" or "1"))
+                throw new InvalidDataException("Boolean value");
+            value = raw == "1" ? "true" : "false";
+        }
+        int style = styleText is null ? 0 : int.Parse(styleText, CultureInfo.InvariantCulture);
+        if (style < 0 || style >= formats.Count && style != 0)
+            throw new InvalidDataException("Invalid style index");
+        string? format = style < formats.Count ? formats[style] : "General", interpreted = null, status = null;
+        if (valueType == "number")
+            (interpreted, status) = Interpret(raw!, format, Date1904);
+        string semantics = !hasFormula ? "stored value" : "stored formula + cached result; not recalculated";
+        if (hasFormula && raw is null)
+            semantics += "; cached result absent";
+        if (ft == "shared")
+            semantics += "; shared formula text only at master; follower not expanded";
+        return new(address, raw, value, valueType, formula, ft, fr, si, semantics, format, interpreted, status);
+    }
+    internal static (string?, string?) Interpret(string raw, string? format, bool date1904)
+    {
+        if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double n) || !double.IsFinite(n))
+            return (null, "unsupported_numeric_value");
+        if (format is null)
+            return (null, "unsupported_number_format");
+        // Locale, conditional and complex custom formats deliberately remain uninterpreted.
+        string f = Regex.Replace(format, "\"[^\"]*\"|\\\\.", "").ToLowerInvariant();
+        if (f == "general" || f is "0" or "0.00" or "0%" or "0.00%")
+            return (null, "numeric; display formatting not applied");
+        if (f.Contains(';') || f.Contains("[$") || f.Contains('_') || f.Contains('*'))
+            return (null, "unsupported_number_format");
+        string withoutDuration = Regex.Replace(f, @"\[(h+|m+|s+)\]", "");
+        if (withoutDuration.Contains('[') || withoutDuration.Contains(']'))
+            return (null, "unsupported_number_format");
+        if (Regex.IsMatch(f, @"\[(h+|m+|s+)\]"))
+            return (Math.Abs(n) < 1000000 ? (n * 86400).ToString("R", CultureInfo.InvariantCulture) : null, "duration_seconds; stored day fraction, not a calendar date");
+        if (f.Contains('[') || f.Contains(']'))
+            return (null, "unsupported_number_format");
+        bool date = f.Contains('y') || f.Contains('d'), time = f.Contains('h') || f.Contains('s');
+        if (!date && time)
+            return (n is >= 0 and < 1 ? TimeSpan.FromDays(n).ToString("c", CultureInfo.InvariantCulture) : null, n is >= 0 and < 1 ? "time_of_day; no calendar date" : "time_format_outside_one_day; raw retained");
+        if (!date)
+            return (null, "unsupported_number_format");
+        if (n < 0 || n > 2957000)
+            return (null, "date_serial_out_of_range");
+        if (!date1904 && Math.Floor(n) == 60)
+            return ("1900-02-29" + (n % 1 == 0 ? "" : ";fraction=" + (n % 1).ToString("R", CultureInfo.InvariantCulture)), "fictional_1900_leap_day; no real Gregorian date");
+        try
+        {
+            var origin = date1904 ? new DateTime(1904, 1, 1) : new DateTime(1899, 12, 31);
+            double days = date1904 || n < 60 ? n : n - 1;
+            return (origin.AddDays(days).ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff", CultureInfo.InvariantCulture), date1904 ? "date_serial_1904; no timezone" : "date_serial_1900; no timezone");
+        }
+        catch (ArgumentOutOfRangeException) { return (null, "date_serial_out_of_range"); }
+    }
+    public Dictionary<string, StoredCell> Selected(string sheet, string range, CancellationToken ct)
+    {
+        var rect = Rectangle(range);
+        var result = new Dictionary<string, StoredCell>();
+        int characters = 0;
+        foreach (var row in Rows(sheet, ct, rect.R1, rect.R2, Enumerable.Range(rect.C1, rect.C2 - rect.C1 + 1).ToHashSet()))
+        {
+            foreach (var cell in row.Cells)
+            {
+                int col = Address(cell.Address).Col;
+                if (col >= rect.C1 && col <= rect.C2)
+                {
+                    characters += (cell.RawValue?.Length ?? 0) + (cell.Value?.Length ?? 0) + (cell.Formula?.Length ?? 0);
+                    if (characters > 4000000)
+                        throw new FoliraException("selection_limit", "Selected cell strings exceed the 4-million-character materialization budget.", "Request smaller ranges.");
+                    result[cell.Address] = cell;
+                }
+            }
+        }
+        return result;
+    }
+    public IEnumerable<object> Ranges(RangeSelection[] selections, CancellationToken ct)
+    {
+        if (selections is null || selections.Any(s => s is null) || selections.Length is < 1 or > 8 || selections.Sum(s => { var x = Rectangle(s.Range); return (x.C2 - x.C1 + 1) * (x.R2 - x.R1 + 1); }) > 20000)
+            throw new ArgumentException("1..8 ranges / 20000 total coordinates");
+        var selected = new Dictionary<(string Sheet, string Address), StoredCell>();
+        int characters = 0;
+        foreach (var group in selections.GroupBy(s => s.Sheet, StringComparer.Ordinal))
+        {
+            if (string.IsNullOrWhiteSpace(group.Key) || group.Key.Length > 128)
+                throw new ArgumentException("Invalid sheet name");
+            var rectangles = group.Select(g => Rectangle(g.Range)).ToArray();
+            var columns = rectangles.SelectMany(r => Enumerable.Range(r.C1, r.C2 - r.C1 + 1)).ToHashSet();
+            foreach (var row in Rows(group.Key, ct, rectangles.Min(r => r.R1), rectangles.Max(r => r.R2), columns))
+                foreach (var cell in row.Cells)
+                {
+                    int col = Address(cell.Address).Col;
+                    if (!rectangles.Any(r => row.Row >= r.R1 && row.Row <= r.R2 && col >= r.C1 && col <= r.C2))
+                        continue;
+                    characters += (cell.RawValue?.Length ?? 0) + (cell.Value?.Length ?? 0) + (cell.Formula?.Length ?? 0);
+                    if (characters > 4000000)
+                        throw new FoliraException("selection_limit", "Selected cell strings exceed the 4-million-character materialization budget.", "Request smaller ranges.");
+                    selected[(group.Key, cell.Address)] = cell;
+                }
+        }
+        for (int i = 0; i < selections.Length; i++)
+        {
+            var s = selections[i];
+            var rect = Rectangle(s.Range);
+            for (int row = rect.R1; row <= rect.R2; row++)
+                for (int col = rect.C1; col <= rect.C2; col++)
+                {
+                    string address = Column(col) + row;
+                    yield return new
+                    {
+                        selection = i,
+                        sheet = s.Sheet,
+                        locator = Sheet(s.Sheet).Part + "#" + address,
+                        cell = selected.GetValueOrDefault((s.Sheet, address)) ?? Blank(address)
+                    };
+                }
+        }
+    }
+    public void Dispose() => zip.Dispose();
+}

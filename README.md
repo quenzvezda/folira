@@ -4,7 +4,7 @@ A local-first MCP server for AI agents to read, search, create, edit, and render
 
 Folira aims to give agents structured document tools instead of requiring a new PowerShell or Python script for each task. It will combine direct file processing with native Microsoft Office automation when calculation or application layout is required.
 
-> **Status: experimental M1 foundation, locally validated.** M0 is accepted as a locally validated prototype. M1 adds configured roots, revision-aware result/error contracts, ephemeral artifacts, diagnostics and native timeout quarantine. See [M1 evidence](docs/M1-EVIDENCE.md), [M0 evidence](docs/M0-EVIDENCE.md) and the [roadmap](ROADMAP.md). Actual clean-host validation remains a mandatory M6 gate; most document features below are still planned.
+> **Status: experimental M2 reading preview, locally validated.** Direct Excel/Word inspection, selected reads, key lookup, notes, embedded images and selected content comparison are available with bounded, revision-safe pagination. Creation/editing, native calculation/session caching and general rendering remain later milestones. See [M2 evidence and limits](docs/M2-EVIDENCE.md), [M1 evidence](docs/M1-EVIDENCE.md), [M0 evidence](docs/M0-EVIDENCE.md) and the [roadmap](ROADMAP.md). Actual clean-host and product-client validation remain M6 gates.
 
 ## Why Folira?
 
@@ -110,11 +110,52 @@ folira doctor --test-office  # Exercise Office using disposable test documents
 folira serve --root D:\Documents\Working  # Run stdio with an explicit local access root
 ```
 
-These commands now exist in the experimental prototype. The MCP tools are `capabilities`, `read_document`, and `render_document`; they support the limited M0 scope documented in the evidence report.
+These commands exist in the experimental preview. The M2 direct tools below add to `capabilities`, the retained M0 `read_document` convenience reader, and the limited native `render_document` prototype. The older convenience reader keeps its original extraction semantics; use the structured M2 tools for typed values and continuation.
 
 The setup workflow will distinguish Office registration from a successful live automation test. Without Office, validated direct-file capabilities should remain usable; native operations should explain the missing requirement. Startup checks cannot guarantee that every user document will work.
 
 Client configuration examples, MCPB packaging for compatible desktop clients, and package-manager distribution will follow validation of the release binaries. See the [client compatibility matrix](docs/CLIENT-COMPATIBILITY.md) for planned Claude, ChatGPT/Codex, Gemini CLI and Google Antigravity checks; product support is not claimed until each surface is verified.
+
+## Structured reading tools
+
+All paths must be saved `.xlsx`/`.docx` files inside configured roots. These tools use direct package processing without starting Office.
+
+| Tool | Selection and result |
+| --- | --- |
+| `inspect_workbook` | Worksheet names/visibility, actual stored-cell bounding boxes, declared dimensions and reported unsupported sheet kinds/structures. A stored-cell area includes styled blanks and is not native Excel UsedRange or visual extent. |
+| `read_ranges` | 1–8 `{sheet, range}` objects, up to 20000 total coordinates, including absent cells. Multiple selections on one sheet share one XML scan per call. |
+| `find_rows` | Exact ordinal key across 1–16 sheets; select up to 32 header-named columns. Detect headers in physical rows 1–50 or supply `headerRow`. Missing/ambiguous headers and duplicate keys are explicit statuses; complete match counts precede rows. |
+| `read_comments` | Legacy Excel notes with author/cell locators and flattened rich text. Threaded comment relationships are explicitly unsupported. |
+| `read_word` | Selected main-body headings/paragraphs, structural tables, image metadata and unsupported block markers; `startBlock`/`count` select up to 1000 physical body blocks. |
+| `read_word_image` | Original embedded PNG/JPEG used by a main-document drawing, up to 8 MB inline; requires the `expectedRevision` and `relationshipId` returned by `read_word`. External images are never fetched. Extraction is separate from page rendering. |
+| `compare_ranges` | Equally sized rectangles aligned by relative coordinates. `value` compares decoded values and supported interpreted dates/times; equivalent dates across 1900/1904 systems and decimal `1`/`1.0` compare equal. `raw` preserves lexical raw/type/format differences. `formula` compares stored formula metadata. |
+| `compare_word` | Selected block sequences aligned by relative position; compares extracted text/headings, structural tables and image hashes, ignoring source locators and relationship names. Unsupported content and visual equivalence are outside scope. |
+| `open_read_session` / `close_read_session` | Opt in to repeated SHA-256 reuse for one locked source. Maximum two sessions; absolute 30-second lifetime, checked with a monotonic clock and independent cleanup timer. Close promptly. |
+
+For example, call `read_ranges` with these arguments (range-object property names are explicitly lowercase in the MCP schema):
+
+```json
+{
+  "path": "D:\\Documents\\Working\\tracker.xlsx",
+  "ranges": [
+    {"sheet": "Cases", "range": "A2:F10"},
+    {"sheet": "Review", "range": "B4:E8"}
+  ],
+  "pageSize": 100
+}
+```
+
+Call `find_rows` with `{"path":"D:\\Documents\\Working\\tracker.xlsx","sheets":["Cases","Review"],"keyHeader":"Key","key":"CASE-001","columns":["Status","Owner"]}`. Header and key matching uses decoded stored/cached strings exactly, with no trimming, case folding or displayed-text matching. Formula caches are never described as recalculated.
+
+Successful structured reads return `data.source.revision` and `data.result.items`. Follow `data.result.pagination.next` by passing it as `continuation` with the unchanged path and selection. Pages contain at most 200 items and 220000 item-JSON bytes; `hasMore`, `truncated`, `reason` and offsets expose the boundary. A page never silently shortens a raw cell. One item above the page budget returns `item_limit`; large tables may therefore require a smaller supported document/block. Pagination remains inside the original selection, rather than expanding to the whole document. Tokens bind query and SHA-256 revision using a per-server HMAC; altered/foreign tokens and changed sources are refused. Comparisons bind both revisions. Tokens stop working after server restart.
+
+`StoredCell.RawValue` preserves the lexical `<v>` value (a shared-string index when applicable); `Value` provides decoded text/boolean or stored numeric/error/ISO-date content. Inline text has no separate `<v>`. Formula text, type, reference and shared index remain separate from the cached result. Shared-formula followers retain their metadata and are explicitly not expanded. Supported date/time formats expose an additional interpretation while keeping raw values: 1900 and 1904 systems, fractional days, time-only and duration values are distinct; serial 60 in the 1900 system is labeled the fictional 1900-02-29. Locale/conditional/complex formats are left uninterpreted. Stored external/formula results may be stale.
+
+Word locators are revision-scoped main-body XML positions, including table row/cell positions and image relationship metadata. Direct paragraph/style outline properties identify headings; inherited styles, numbering, fields, headers/footers, notes and page layout are not fully interpreted. Unsupported blocks and relevant revision/field/drawing markers are reported. Extracted text is not a complete visual representation.
+
+Read sessions are optional: pass the returned `sessionId` with the same source path to subsequent structured reads, then close it. They hold the source read lock, so normal edits/replacement are blocked. Session work is serialized through one gate per server. Expiry/shutdown/cancellation releases locks; a running synchronous read finishes or observes cancellation before its lease is released, so cleanup can occur after the nominal deadline. Reuse avoids hashing only: every call/page still parses the required package XML, and key lookup performs complete count scans. There is no document index, native Office cache or promise of a universal speedup. Stateless continuations remain available without held sessions.
+
+Parser limits include 100 supported worksheets, 2 million scanned stored cells per worksheet, 32 MB per materialized metadata/Word-body XML part, 64000 characters per cell string/formula, and 4 million selected cell-string characters across ranges. Word tables are limited to 1000 rows/10000 cells with nesting depth 8 and 32 drawing images per paragraph. Package/JSON/image bounds still apply. These are a supported OpenXML subset rather than conformance validation: strict/alternative namespaces, escaped relationship targets and unsupported embedded formats are not general-purpose conversion support. No macros, external relationship fetches or recalculation are performed by these readers.
 
 ## Development and contributions
 
@@ -124,17 +165,17 @@ For development use Windows x64, .NET SDK **10.0.402** and **PowerShell 7**. Run
 
 Run `folira serve --root D:\Documents\Working` for stdio. Repeat `--root` for additional server-authorized directories, or set `FOLIRA_ROOTS` to semicolon-separated absolute directories when no CLI roots are supplied. The server fails closed without roots; client roots cannot expand access. Use narrow roots: UNC/device paths, alternate streams, traversal, ambiguous device names and all reparse points (including junctions/symlinks) are refused. The first root must be writable for native previews; direct reads need only read access.
 
-Tools return `{success, requestId, data, error}` JSON, with `IsError` on tool failures. Successful document results identify `source.path`, `source.revision` (SHA-256) and `source.location`. Supply optional `expectedRevision` to reject stale content. This M1 implementation hashes each request and verifies again after processing; revision caching is later work. Source leases deny concurrent writes/deletion while operations are active.
+Tools return `{success, requestId, data, error}` JSON, with `IsError` on tool failures. Successful document results identify source paths and SHA-256 revisions, with selection locations in `source.location` or revision-scoped item locators. Supply optional `expectedRevision` to reject stale content. Ordinary reads hash before processing and verify again afterward. Optional explicit read sessions reuse the SHA-256 only while the original read-only source handle and ancestor guards remain continuously held; same-handle identity/version is checked on each operation. Source leases deny normal concurrent writes/deletion while held. File metadata alone is never used as cryptographic identity.
 
-Responses are limited to 512 KB of JSON plus one PNG up to 8 MB. Source packages are limited to 128 MB; exported PDFs over 32 MB are refused before rasterization. XLSX reads remain capped at 100 rows/2000 cells; DOCX reads use bounded main-body paragraph offsets. Native Excel previews are temporarily restricted to the first 200 rows/256 columns and 10000 selected cells because deep-row pagination proved costly in M0. These are preview limits, not a claim of a complete document parser or operating-system sandbox.
+Responses are limited to 512 KB of JSON plus one supported inline image up to 8 MB (PNG previews or original PNG/JPEG extraction). Source packages are limited to 128 MB; exported PDFs over 32 MB are refused before rasterization. The retained `read_document` reader keeps its 100-row/2000-cell or main-body paragraph-offset limits. Structured M2 reads use the separate selection/page limits above. Native Excel previews are temporarily restricted to the first 200 rows/256 columns and 10000 selected cells because deep-row pagination proved costly in M0. These are preview limits, not a claim of a complete document parser or operating-system sandbox.
 
-Preview files are created in an exclusive `.folira-<id>` directory under the first authorized root, guarded against reparse/rename substitution, returned inline and removed after response construction. Cleanup deletes only known Folira output filenames. There is no persistent artifact cache or retrieval tool yet. PDF size is checked after Office export, not enforced as a hard on-disk quota while Office runs.
+Preview files are created in an exclusive `.folira-<id>` directory under the first authorized root, guarded against reparse/rename substitution, returned inline and removed after response construction. Cleanup deletes only known Folira output filenames. There is no persistent preview artifact cache or preview retrieval tool yet. PDF size is checked after Office export, not enforced as a hard on-disk quota while Office runs.
 
 Set `FOLIRA_DISABLE_OFFICE=1` for direct-only behavior. `doctor` checks registration without starting Office; `doctor --test-office` uses disposable synthetic files and exits nonzero on failed probes. Capabilities distinguish registration detection, live tests in the current server process, unavailable/disabled backends and failed activation. Default stderr logs contain request IDs/error codes only; SDK payload logging is disabled, and stdout is reserved for MCP protocol messages during `serve`.
 
 Native work uses one serialized lane per server. A 90-second timeout or cancellation after worker startup reports `workMayStillBeRunning: true`, retains its source/artifact leases and refuses another native operation until the original worker exits and pipes drain (and an unconfirmed owned Office process exits). If a native worker exits with unknown cleanup or malformed output, the instance latches the native lane unavailable and retains its leases for its lifetime; worker exit alone cannot prove Office cleanup. Direct reads remain usable. Cancellation before startup stops at that boundary. No blanket Office termination or speculative PID cleanup is performed. Stopping/restarting the server is not proof that Office stopped; parent-exit/hung-COM hard recovery is still a later hardening gate.
 
-Use fresh directories for `folira fixtures <directory> [rows]`, `folira foundation-test <directory>`, `folira selftest <directory> [--office]`, or `folira benchmark <directory> [--office]`; fixture creation refuses existing files. `scripts/verify.ps1` runs foundation regressions before the existing smoke and benchmark. Symbolic-link fixture checks print explicit PENDING when Windows denies link creation; junction checks still run. Only synthetic saved files have been exercised; see [M1 evidence and limitations](docs/M1-EVIDENCE.md).
+Use fresh directories for `folira fixtures <directory> [rows]`, `folira foundation-test <directory>`, `folira reading-test <directory> [--skip-benchmark]`, `folira selftest <directory> [--office]`, or `folira benchmark <directory> [--office]`; fixture creation refuses existing outputs. `scripts/verify.ps1` runs foundation and M2 reading regressions before the existing smoke and benchmark. M2 reading verification measures repeated hashing/read costs unless `--skip-benchmark` is supplied. Symbolic-link fixture checks print explicit PENDING when Windows denies link creation; junction checks still run. Only synthetic saved files have been exercised; see [M1 evidence and limitations](docs/M1-EVIDENCE.md).
 
 Documentation and public fixtures should use general workflows and synthetic or explicitly redistributable data. Do not submit credentials, connection strings, internal documents, or identifying business data in issues, logs, or test fixtures.
 

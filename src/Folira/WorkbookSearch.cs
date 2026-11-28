@@ -1,0 +1,228 @@
+using System.Text.Json;
+using System.Xml;
+using System.Xml.Linq;
+using static Folira.ReadingPackage;
+
+namespace Folira;
+
+public sealed partial class WorkbookReader
+{
+    public IEnumerable<object> Inspect(CancellationToken ct)
+    {
+        foreach (var unsupported in UnsupportedSheets)
+            yield return unsupported;
+        foreach (var sheet in Sheets)
+        {
+            int minC = 16385, minR = 1048577, maxC = 0, maxR = 0, count = 0;
+            foreach (var row in Rows(sheet.Name, ct))
+                foreach (var cell in row.Cells)
+                {
+                    var p = Address(cell.Address);
+                    minC = Math.Min(minC, p.Col);
+                    maxC = Math.Max(maxC, p.Col);
+                    minR = Math.Min(minR, p.Row);
+                    maxR = Math.Max(maxR, p.Row);
+                    count++;
+                }
+            using var r = Reader(zip.GetEntry(sheet.Part)!.Open());
+            string? declared = null;
+            var structures = new HashSet<string>();
+            while (r.Read())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (r.NodeType != XmlNodeType.Element)
+                    continue;
+                if (r.LocalName == "dimension")
+                    declared = r.GetAttribute("ref");
+                if (r.LocalName is "drawing" or "legacyDrawing" or "mergeCells" or "tableParts" or "extLst" or "oleObjects" or "conditionalFormatting")
+                    structures.Add(r.LocalName);
+            }
+            yield return new
+            {
+                sheet = sheet.Name,
+                state = sheet.State,
+                locator = sheet.Part,
+                storedCellArea = count == 0 ? null : $"{Column(minC)}{minR}:{Column(maxC)}{maxR}",
+                storedCellCount = count,
+                declaredDimension = declared,
+                areaSemantics = "bounding box of stored cells including styled blanks; not Excel UsedRange or visual extent",
+                dateSystem = Date1904 ? "1904" : "1900",
+                presentStructuresOutsideCellValueScope = structures.Order().ToArray(),
+                unsupportedSheetTypes = "chart/dialog/macro sheets are not read"
+            };
+        }
+    }
+    public IEnumerable<object> Find(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct)
+    {
+        if (sheets is null || columns is null || key is null || sheets.Length is < 1 or > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) || columns.Length > 32 || string.IsNullOrWhiteSpace(keyHeader) || keyHeader.Length > 128 || key.Length > 64000 || columns.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 128))
+            throw new ArgumentException("Invalid lookup bounds");
+        foreach (string sheet in sheets)
+        {
+            var needed = new[] { keyHeader }.Concat(columns).Distinct(StringComparer.Ordinal).ToArray();
+            if (headerRow is < 1 or > 1048576)
+                throw new ArgumentException("Invalid header row");
+            var candidates = new List<(int Row, Dictionary<string, List<int>> Map)>();
+            foreach (var row in Rows(sheet, ct, headerRow ?? 1, headerRow ?? 50))
+            {
+                if (headerRow.HasValue && row.Row != headerRow)
+                    continue;
+                var map = row.Cells.Where(c => c.Value is not null).GroupBy(c => c.Value!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Select(c => Address(c.Address).Col).ToList(), StringComparer.Ordinal);
+                if (needed.All(map.ContainsKey))
+                    candidates.Add((row.Row, map));
+            }
+            if (candidates.Count != 1 || candidates[0].Map.Where(x => needed.Contains(x.Key)).Any(x => x.Value.Count != 1))
+            {
+                yield return new
+                {
+                    sheet,
+                    status = candidates.Count == 0 ? "header_not_found" : "ambiguous_header",
+                    candidateRows = candidates.Select(x => x.Row).ToArray(),
+                    duplicateHeaders = candidates.SelectMany(x => x.Map.Where(h => needed.Contains(h.Key) && h.Value.Count > 1).Select(h => new { row = x.Row, header = h.Key, columnIndices = h.Value })).ToArray(),
+                    matching = "exact ordinal, no trimming; detected headers scan rows 1..50"
+                };
+                continue;
+            }
+            var found = candidates[0];
+            // First scan establishes complete match count. Second scan streams matches without
+            // retaining every selected cell in memory. A page never implies key uniqueness early.
+            int matches = 0;
+            foreach (var row in Rows(sheet, ct, found.Row + 1, selectedColumns: new HashSet<int> { found.Map[keyHeader][0] }))
+            {
+                if (row.Cells.Any(c => Address(c.Address).Col == found.Map[keyHeader][0] && c.Value == key))
+                    matches++;
+            }
+            yield return new
+            {
+                sheet,
+                status = matches > 1 ? "duplicate_key" : matches == 1 ? "unique_key" : "key_not_found",
+                headerRow = found.Row,
+                matchCount = matches,
+                matching = "exact ordinal decoded stored/cached values; not displayed text",
+                summary = true
+            };
+            foreach (var row in Rows(sheet, ct, found.Row + 1, selectedColumns: needed.Select(h => found.Map[h][0]).ToHashSet()))
+            {
+                if (!row.Cells.Any(c => Address(c.Address).Col == found.Map[keyHeader][0] && c.Value == key))
+                    continue;
+                var values = columns.Distinct(StringComparer.Ordinal).Select(header => new { header, cell = row.Cells.SingleOrDefault(c => Address(c.Address).Col == found.Map[header][0]) ?? Blank(Column(found.Map[header][0]) + row.Row) }).ToArray();
+                yield return new
+                {
+                    sheet,
+                    row = row.Row,
+                    locator = Sheet(sheet).Part + "#row:" + row.Row,
+                    values
+                };
+            }
+        }
+    }
+    public IEnumerable<object> Comments(string sheet, CancellationToken ct)
+    {
+        var info = Sheet(sheet);
+        foreach (var rel in Relationships(zip, info.Part))
+        {
+            ct.ThrowIfCancellationRequested();
+            string type = (string?)rel.Attribute("Type") ?? "";
+            if (type.EndsWith("/threadedComment", StringComparison.Ordinal) || type.EndsWith("/threadedComments", StringComparison.Ordinal))
+            {
+                yield return new
+                {
+                    sheet,
+                    type = "threaded_comment",
+                    supported = false,
+                    reason = "Threaded conversation/person resolution is outside this reader; not treated as legacy notes."
+                };
+                continue;
+            }
+            if (!type.EndsWith("/comments", StringComparison.Ordinal))
+                continue;
+            var part = Resolve(info.Part, rel);
+            var doc = Load(zip, part);
+            var authors = doc.Descendants(S + "author").Select(a => a.Value).ToArray();
+            foreach (var comment in doc.Descendants(S + "comment"))
+            {
+                string address = (string?)comment.Attribute("ref") ?? throw new InvalidDataException("Note cell missing");
+                Address(address);
+                int author = (int?)comment.Attribute("authorId") ?? -1;
+                string text = Text(comment.Descendants(S + "t"));
+                TextBound(text);
+                yield return new
+                {
+                    sheet,
+                    address,
+                    locator = part + "#" + address,
+                    type = "legacy_note",
+                    supported = true,
+                    author = author >= 0 && author < authors.Length ? authors[author] : null,
+                    text,
+                    semantics = "legacy Excel comment (note); rich text flattened; not a threaded conversation"
+                };
+            }
+        }
+    }
+    static object ValueSignature(StoredCell c)
+    {
+        if (c.Interpretation is not null)
+        {
+            string kind = c.InterpretationStatus?.StartsWith("date_serial_", StringComparison.Ordinal) == true ? "date" : c.InterpretationStatus?.Split(';')[0] ?? "interpreted";
+            return new
+            {
+                type = kind,
+                value = c.Interpretation
+            };
+        }
+        if (c.ValueType == "number" && decimal.TryParse(c.Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out decimal value))
+            return new
+            {
+                type = "number",
+                value = value.ToString("G29", System.Globalization.CultureInfo.InvariantCulture)
+            };
+        return new
+        {
+            type = c.ValueType,
+            value = c.Value
+        };
+    }
+    public static IEnumerable<object> Compare(WorkbookReader left, RangeSelection a, WorkbookReader right, RangeSelection b, string mode, CancellationToken ct)
+    {
+        if (mode is not ("value" or "raw" or "formula"))
+            throw new ArgumentException("Comparison mode value/raw/formula");
+        var x = Rectangle(a.Range);
+        var y = Rectangle(b.Range);
+        if (x.C2 - x.C1 != y.C2 - y.C1 || x.R2 - x.R1 != y.R2 - y.R1)
+            throw new ArgumentException("Comparison rectangle dimensions must match");
+        var lc = left.Selected(a.Sheet, a.Range, ct);
+        var rc = right.Selected(b.Sheet, b.Range, ct);
+        for (int r = 0; r <= x.R2 - x.R1; r++)
+            for (int c = 0; c <= x.C2 - x.C1; c++)
+            {
+                string la = Column(x.C1 + c) + (x.R1 + r), ra = Column(y.C1 + c) + (y.R1 + r);
+                var l = lc.GetValueOrDefault(la) ?? Blank(la);
+                var rr = rc.GetValueOrDefault(ra) ?? Blank(ra);
+                object Signature(StoredCell cell) => mode switch
+                {
+                    "formula" => new { cell.Formula, cell.FormulaType, cell.FormulaReference, cell.SharedFormulaIndex },
+                    "raw" => new { cell.RawValue, cell.ValueType, cell.NumberFormat },
+                    _ => ValueSignature(cell)
+                };
+                if (JsonSerializer.Serialize(Signature(l)) != JsonSerializer.Serialize(Signature(rr)))
+                    yield return new
+                    {
+                        left = new
+                        {
+                            sheet = a.Sheet,
+                            address = la,
+                            locator = left.Sheet(a.Sheet).Part + "#" + la,
+                            cell = l
+                        },
+                        right = new
+                        {
+                            sheet = b.Sheet,
+                            address = ra,
+                            locator = right.Sheet(b.Sheet).Part + "#" + ra,
+                            cell = rr
+                        },
+                        mode
+                    };
+            }
+    }
+}

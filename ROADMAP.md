@@ -2,7 +2,7 @@
 
 This roadmap defines the intended first release and the evidence required to ship it. It is not a list of implemented features or a date commitment.
 
-**Current state:** M0 experimental implementation is locally exercised. Official MCP handshake/read/render, direct readers, isolated STA Office workers and baseline measurements pass on the development host. M0 is complete as a locally validated prototype by project decision on 2026-11-28. Actual clean-host validation is deferred to the M6 release gate. M1 is complete as a locally validated foundation; M2–M6 are pending. See [M1 evidence](docs/M1-EVIDENCE.md) for policy, lifecycle, and diagnostic verification limits. See [M0 evidence](docs/M0-EVIDENCE.md) and [sanitized baseline](docs/m0-baseline.json).
+**Current state:** M0 experimental implementation is locally exercised. Official MCP handshake/read/render, direct readers, isolated STA Office workers and baseline measurements pass on the development host. M0 is complete as a locally validated prototype by project decision on 2026-11-28. Actual clean-host validation is deferred to the M6 release gate. M1 is complete as a locally validated foundation; M2 is complete as a locally validated reading preview. M3–M6 remain pending. See [M2 evidence](docs/M2-EVIDENCE.md) for selected extraction, continuation, session and comparison limits. See [M1 evidence](docs/M1-EVIDENCE.md) for policy, lifecycle, and diagnostic verification limits. See [M0 evidence](docs/M0-EVIDENCE.md) and [sanitized baseline](docs/m0-baseline.json).
 
 ## Product direction
 
@@ -65,7 +65,9 @@ Acceptance:
 - Live tests use disposable files and do not alter user documents or terminate user Office sessions.
 - Timeout responses distinguish stopped work from operations that may still be running.
 
-## M2 - Reading, search, and selected comparison
+## M2 - Reading, search, and selected comparison (complete locally)
+
+Locally validated 2026-11-28 with synthetic fixtures and official SDK protocol calls; see [M2 evidence](docs/M2-EVIDENCE.md). This is the reading preview milestone, with explicit supported-subset limits. Native sessions/calculation, editing/creation, general rendering and product-client/clean-host validation remain M3–M6.
 
 Work:
 

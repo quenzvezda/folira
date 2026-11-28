@@ -1,0 +1,189 @@
+using System.ComponentModel;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+
+namespace Folira;
+
+public partial class Tools
+{
+    [McpServerTool(Name = "inspect_workbook"), Description("Inspect worksheet names, visibility and actual bounding boxes of stored XLSX cells (not native Excel UsedRange). Reports declared dimensions and structures outside cell-value scope. Streaming scan limited to 2 million stored cells per sheet.")]
+    public CallToolResult InspectWorkbook(string path, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
+        => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
+        {
+            operation = "inspect"
+        }, ["Stored-cell area is not visual extent or native Excel UsedRange", "No calculation, formatting/display or embedded object interpretation"], cancellationToken, p => WorkbookItems(p, w => w.Inspect(cancellationToken)));
+    [McpServerTool(Name = "find_rows"), Description("Find an exact ordinal decoded stored/cached key across 1..16 XLSX sheets and select up to 32 header-named columns. Explicit headerRow or detection in rows 1..50; reports missing/ambiguous headers and duplicate keys. Full match count precedes rows. Same key can use different header positions across sheets. No trimming/display-value matching.")]
+    public CallToolResult FindRows(string path, string[] sheets, string keyHeader, string key, string[] columns, int? headerRow = null, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
+        => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
+        {
+            operation = "find",
+            sheets,
+            keyHeader,
+            key,
+            columns,
+            headerRow
+        }, ["Header detection searches physical rows 1..50 only; use headerRow for later headers", "Exact ordinal decoded stored/cache values; formulas not calculated; header and duplicate ambiguity explicitly reported", "Full-sheet scans capped at 2 million stored cells per sheet"], cancellationToken, p => WorkbookItems(p, w => w.Find(sheets, keyHeader, key, columns, headerRow, cancellationToken)));
+    [McpServerTool(Name = "read_comments"), Description("Read legacy XLSX comments as notes with authors/cell locators and flattened rich text. Explicitly reports threaded-comment relationships as unsupported; never treats a threaded conversation as a legacy note.")]
+    public CallToolResult ReadComments(string path, string sheet, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
+        => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
+        {
+            operation = "comments",
+            sheet
+        }, ["Legacy note text/author only; rich styling and VML appearance omitted", "Threaded comments/persons/conversation resolution unsupported and reported"], cancellationToken, p => WorkbookItems(p, w => w.Comments(sheet, cancellationToken)));
+    static IEnumerable<object> WorkbookItems(string path, Func<WorkbookReader, IEnumerable<object>> read)
+    {
+        using var w = new WorkbookReader(path);
+        foreach (var item in read(w))
+            yield return item;
+    }
+    [McpServerTool(Name = "read_word"), Description("Read selected DOCX main-body blocks: headings with explicit/style outline levels, paragraphs with text, structural tables and embedded image metadata. Locators are stable within returned revision. startBlock/count choose physical body blocks; count 1..1000. Headers/footers/layout excluded; unsupported blocks marked. Original PNG/JPEG extraction is separate from page rendering.")]
+    public CallToolResult ReadWord(string path, int startBlock = 1, int count = 100, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
+        => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
+        {
+            operation = "word",
+            startBlock,
+            count
+        }, ["Main-body XML extraction is not a complete visual representation; headers/footers/footnotes/endnotes/comments omitted", "Deleted revision text omitted and revision markers reported; fields not evaluated; numbering/styles not fully resolved", "Heading outline resolves direct paragraph or direct style properties; based-on style inheritance unsupported", "Drawings expose original embedded image metadata; external targets never fetched; tables remain structural"], cancellationToken, p => WordItems(p, startBlock, count, cancellationToken));
+    static IEnumerable<object> WordItems(string path, int start, int count, CancellationToken ct)
+    {
+        using var w = new WordReader(path);
+        foreach (var item in w.Blocks(start, count, ct))
+            yield return item;
+    }
+    [McpServerTool(Name = "read_word_image"), Description("Extract a supported original embedded PNG/JPEG used by a main-body DOCX drawing, max 8 MB. Required expectedRevision binds the relationship id from read_word to the same document. Returns inline original image; no external fetch, temp file, image decoding or page-layout rendering.")]
+    public CallToolResult ReadWordImage(string path, string relationshipId, string expectedRevision, string? sessionId = null, CancellationToken cancellationToken = default)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        try
+        {
+            if (string.IsNullOrWhiteSpace(expectedRevision))
+                throw new ArgumentException("Expected revision required for image locator");
+            return sessions.Use(path, expectedRevision, sessionId, cancellationToken, (source, expires) =>
+            {
+                using var word = new WordReader(source.Path);
+                var image = word.ExtractImage(relationshipId);
+                return Contract.Result(id, new
+                {
+                    source = new
+                    {
+                        path = source.Path,
+                        revision = source.Revision,
+                        location = "word/document.xml#relationship:" + relationshipId
+                    },
+                    image = new
+                    {
+                        part = image.Part,
+                        mimeType = image.Mime,
+                        bytes = image.Bytes.Length,
+                        semantics = "original embedded image; not rendered containing page; image decoding/dimensions not validated"
+                    },
+                    readSession = new
+                    {
+                        sessionId,
+                        expiresUtc = expires
+                    }
+                }, image: ImageContentBlock.FromBytes(image.Bytes, image.Mime));
+            });
+        }
+        catch (Exception e) { return Contract.Result(id, error: e); }
+    }
+    [McpServerTool(Name = "compare_ranges"), Description("Compare equally sized selected XLSX rectangles, aligned by relative coordinates (max 20000 cells). mode value compares decoded stored/cache values and supported date interpretations, raw compares raw values/types/number-format codes, formula compares stored formula metadata. Returns paged differences with both SHA256 revisions; equality concerns selected extraction only, never visual equivalence or recalculation.")]
+    public CallToolResult CompareRanges(string leftPath, RangeSelection left, string rightPath, RangeSelection right, string mode = "value", int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null, CancellationToken cancellationToken = default)
+        => ComparePage(leftPath, rightPath, expectedLeftRevision, expectedRightRevision, pageSize, continuation, new
+        {
+            operation = "compare-ranges",
+            left,
+            right,
+            mode
+        }, cancellationToken, (a, b) => CompareRangeItems(a, left, b, right, mode, cancellationToken));
+    static IEnumerable<object> CompareRangeItems(string a, RangeSelection left, string b, RangeSelection right, string mode, CancellationToken ct)
+    {
+        using var l = new WorkbookReader(a);
+        using var r = new WorkbookReader(b);
+        foreach (var item in WorkbookReader.Compare(l, left, r, right, mode, ct))
+            yield return item;
+    }
+    [McpServerTool(Name = "compare_word"), Description("Compare selected DOCX main-body block sequences by relative position. Compares extracted paragraph/heading text, structural tables and embedded image hashes; source paths/locators/image relationship ids ignored for equality. count 1..1000 per side. Returns paged differences; unsupported node contents, appearance, fields and full document equivalence are outside scope.")]
+    public CallToolResult CompareWord(string leftPath, string rightPath, int leftStartBlock = 1, int rightStartBlock = 1, int count = 100, int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null, CancellationToken cancellationToken = default)
+        => ComparePage(leftPath, rightPath, expectedLeftRevision, expectedRightRevision, pageSize, continuation, new
+        {
+            operation = "compare-word",
+            leftStartBlock,
+            rightStartBlock,
+            count
+        }, cancellationToken, (a, b) => CompareWordItems(a, b, leftStartBlock, rightStartBlock, count, cancellationToken));
+    CallToolResult ComparePage(string a, string b, string? ar, string? br, int pageSize, string? continuation, object query, CancellationToken ct, Func<string, string, IEnumerable<object>> read)
+        => Guard(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            using var l = policy.OpenSource(a, ar);
+            using var r = policy.OpenSource(b, br);
+            object page = pagination.Page(read(l.Path, r.Path), new
+            {
+                leftPath = l.Path.ToUpperInvariant(),
+                rightPath = r.Path.ToUpperInvariant(),
+                query
+            }, l.Revision + ":" + r.Revision, pageSize, continuation, ["Selected stored/extracted content differences only; not visual equivalence or a full document comparison", "Cached values not recalculated; unsupported extraction contents may differ without a supported difference"], ct);
+            l.Verify();
+            r.Verify();
+            ct.ThrowIfCancellationRequested();
+            return new
+            {
+                leftSource = new
+                {
+                    path = l.Path,
+                    revision = l.Revision
+                },
+                rightSource = new
+                {
+                    path = r.Path,
+                    revision = r.Revision
+                },
+                comparison = "selected_extracted_content_only",
+                result = page
+            };
+        });
+    static string WordSignature(object block)
+    {
+        var node = JsonSerializer.SerializeToNode(block)!;
+        void Clean(JsonNode? n)
+        {
+            if (n is JsonObject obj)
+            {
+                foreach (string key in new[] { "locator", "relationshipId", "part", "styleId" })
+                    obj.Remove(key);
+                foreach (var pair in obj.ToArray())
+                    Clean(pair.Value);
+            }
+            else if (n is JsonArray array)
+                foreach (var item in array)
+                    Clean(item);
+        }
+        Clean(node);
+        return node.ToJsonString();
+    }
+    static IEnumerable<object> CompareWordItems(string a, string b, int ast, int bst, int count, CancellationToken ct)
+    {
+        using var l = new WordReader(a);
+        using var r = new WordReader(b);
+        using var le = l.Blocks(ast, count, ct).GetEnumerator();
+        using var re = r.Blocks(bst, count, ct).GetEnumerator();
+        int offset = 0;
+        while (true)
+        {
+            bool lm = le.MoveNext(), rm = re.MoveNext();
+            if (!lm && !rm)
+                yield break;
+            offset++;
+            if (!lm || !rm || WordSignature(le.Current) != WordSignature(re.Current))
+                yield return new
+                {
+                    relativeBlock = offset,
+                    left = lm ? le.Current : null,
+                    right = rm ? re.Current : null
+                };
+        }
+    }
+}

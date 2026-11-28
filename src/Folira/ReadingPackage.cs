@@ -1,0 +1,99 @@
+using System.IO.Compression;
+using System.Text.RegularExpressions;
+using System.Xml;
+using System.Text.Json.Serialization;
+using System.Xml.Linq;
+
+namespace Folira;
+
+public record RangeSelection([property: JsonPropertyName("sheet")] string Sheet, [property: JsonPropertyName("range")] string Range);
+public record StoredCell(string Address, string? RawValue, string? Value, string ValueType, string? Formula, string? FormulaType, string? FormulaReference, string? SharedFormulaIndex, string Semantics, string? NumberFormat, string? Interpretation, string? InterpretationStatus);
+public record SheetInfo(string Name, string Part, string State);
+
+// Bounded read-only OpenXML subset; external relationships are never fetched.
+public static class ReadingPackage
+{
+    internal static readonly XNamespace S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    internal static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    internal static readonly XNamespace R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    internal static readonly XNamespace A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    internal static readonly XNamespace P = "http://schemas.openxmlformats.org/package/2006/relationships";
+    internal const int MaxScanCells = 2_000_000;
+    internal static XmlReader Reader(Stream stream) => XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 250_000_000 });
+    internal static XDocument Load(ZipArchive zip, string part, long max = 32_000_000)
+    {
+        var e = zip.GetEntry(part) ?? throw new InvalidDataException("Missing package part");
+        if (e.Length > max)
+            throw new FoliraException("part_limit", "An XML part exceeds the supported read limit.", "Use a smaller supported document; metadata/body parts are limited to 32 MB.");
+        using var r = Reader(e.Open());
+        return XDocument.Load(r);
+    }
+    internal static ZipArchive Open(string path)
+    {
+        var z = ZipFile.OpenRead(path);
+        if (z.Entries.Count > 20000 || z.Entries.Sum(e => e.Length) > 1_000_000_000 || z.Entries.Select(e => e.FullName).Distinct(StringComparer.Ordinal).Count() != z.Entries.Count)
+        {
+            z.Dispose();
+            throw new InvalidDataException("Package bounds/duplicate names");
+        }
+        return z;
+    }
+    internal static string Resolve(string owner, XElement relation)
+    {
+        if ((string?)relation.Attribute("TargetMode") == "External")
+            throw new FoliraException("external_relationship", "External relationships are not read.", "Use supported embedded package content.");
+        string target = (string?)relation.Attribute("Target") ?? throw new InvalidDataException("Relationship target missing");
+        if (target.Contains('\\') || target.Contains('?') || target.Contains('#') || target.Contains('%') || target.StartsWith("//", StringComparison.Ordinal) || target.Contains(':'))
+            throw Unsupported("Escaped, query-bearing or non-package relationship targets are outside this reader subset.");
+        var uri = new Uri(new Uri("https://package/" + owner), target);
+        if (uri.Host != "package")
+            throw new InvalidDataException("Invalid package target");
+        return uri.AbsolutePath.TrimStart('/');
+    }
+    internal static string Rels(string part) => (part.Contains('/') ? part[..(part.LastIndexOf('/') + 1)] : "") + "_rels/" + part[(part.LastIndexOf('/') + 1)..] + ".rels";
+    internal static List<XElement> Relationships(ZipArchive z, string part) => z.GetEntry(Rels(part)) is null ? [] : Load(z, Rels(part)).Root!.Elements(P + "Relationship").ToList();
+    internal static void Kind(string path, string extension)
+    {
+        if (!Path.GetExtension(path).Equals(extension, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Wrong document kind");
+    }
+    internal static FoliraException Unsupported(string message) => new("unsupported_structure", message, "Use a supported explicit selection and inspect the documented extraction scope.");
+    internal static string Text(IEnumerable<XElement> nodes) => string.Concat(nodes.Select(n => n.Value));
+    internal static void TextBound(string? value)
+    {
+        if (value?.Length > 64000)
+            throw new FoliraException("item_limit", "A selected string exceeds 64000 characters; it has not been silently shortened.", "Choose a smaller supported selection or document.");
+    }
+    internal static (int Col, int Row) Address(string address)
+    {
+        var m = Regex.Match(address, "^([A-Z]{1,3})([1-9][0-9]{0,6})$");
+        if (!m.Success)
+            throw new ArgumentException("Invalid cell address");
+        int c = m.Groups[1].Value.Aggregate(0, (n, x) => n * 26 + x - 'A' + 1), r = int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+        if (c > 16384 || r > 1048576)
+            throw new ArgumentException("Cell outside worksheet bounds");
+        return (c, r);
+    }
+    internal static string Column(int c)
+    {
+        string v = "";
+        for (; c > 0; c = (c - 1) / 26)
+            v = (char)('A' + (c - 1) % 26) + v;
+        return v;
+    }
+    internal static (int C1, int R1, int C2, int R2) Rectangle(string range)
+    {
+        ArgumentNullException.ThrowIfNull(range);
+        if (range.Length > 32)
+            throw new ArgumentException("Range string length limit");
+        var pair = range.Split(':');
+        if (pair.Length is < 1 or > 2)
+            throw new ArgumentException("Invalid range");
+        var a = Address(pair[0]);
+        var b = Address(pair[^1]);
+        if (a.Col > b.Col || a.Row > b.Row || (long)(b.Col - a.Col + 1) * (b.Row - a.Row + 1) > 20000)
+            throw new ArgumentException("Ranges require at most 20000 cells");
+        return (a.Col, a.Row, b.Col, b.Row);
+    }
+    internal static StoredCell Blank(string address) => new(address, null, null, "blank", null, null, null, null, "absent stored cell", null, null, null);
+}

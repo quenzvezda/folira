@@ -146,12 +146,15 @@ public sealed class PathGuard : IDisposable
         }
         catch { h.Dispose(); throw; }
     }
+    internal static string Fingerprint(FileStream stream) { if (!GetFileInformationByHandle(stream.SafeFileHandle, out var info)) throw new IOException("Cannot validate held handle"); return $"{info.Volume}:{info.IndexHigh}:{info.IndexLow}:{info.SizeHigh}:{info.SizeLow}:{info.Write.dwHighDateTime}:{info.Write.dwLowDateTime}:{info.Attributes}"; }
     public void Dispose() { foreach (var h in handles) h.Dispose(); }
 }
 
 public sealed class SourceLease : IDisposable
 {
     readonly PathGuard guard;
+    readonly string heldFingerprint;
+    internal static long HashPasses;
     public FileStream Stream { get; }
     public string Path { get; }
     public string Revision { get; }
@@ -163,15 +166,19 @@ public sealed class SourceLease : IDisposable
         {
             Stream = PathGuard.OpenRead(path);
             if (Stream.Length > Contract.MaxSourceBytes) throw new InvalidDataException("Source exceeds 128 MB");
+            Interlocked.Increment(ref HashPasses);
             Revision = "sha256:" + Convert.ToHexString(SHA256.HashData(Stream)).ToLowerInvariant();
+            heldFingerprint = PathGuard.Fingerprint(Stream);
             Stream.Position = 0;
             if (expected is not null && expected != Revision) throw new FoliraException("stale_revision", "The document revision changed.", "Read the current document and use its returned revision.");
         }
         catch { Stream?.Dispose(); guard.Dispose(); throw; }
     }
+    public void ValidateHeldHandle() { if (PathGuard.Fingerprint(Stream) != heldFingerprint) throw new FoliraException("source_changed", "Held source identity/version changed.", "Close the read session and inspect the saved file again."); }
     public void Verify()
     {
         Stream.Position = 0;
+        Interlocked.Increment(ref HashPasses);
         if (Revision != "sha256:" + Convert.ToHexString(SHA256.HashData(Stream)).ToLowerInvariant()) throw new FoliraException("source_changed", "The source changed during processing.", "Retry with the current saved revision.");
         Stream.Position = 0;
     }

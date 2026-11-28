@@ -8,6 +8,8 @@ try {
     $native = @(); if ($Office) { $native = @('--office') }
     & $binaryPath foundation-test (Join-Path $output 'foundation')
     if ($LASTEXITCODE) { throw 'Foundation tests failed' }
+    & $binaryPath reading-test (Join-Path $output 'reading')
+    if ($LASTEXITCODE) { throw 'M2 reading tests failed' }
     & $binaryPath selftest (Join-Path $output 'smoke') @native
     if ($LASTEXITCODE) { throw 'Smoke test failed' }
     & $binaryPath benchmark (Join-Path $output 'baseline') @native

@@ -18,21 +18,25 @@ public static class Program
             switch (args.FirstOrDefault() ?? "help")
             {
                 case "serve":
-                    var roots = new List<string>();
-                    for (int i = 1; i < args.Length; i++)
                     {
-                        if (args[i] != "--root" || ++i >= args.Length) throw new ArgumentException("Expected --root <absolute-directory>");
-                        roots.Add(args[i]);
+                        var roots = new List<string>();
+                        for (int i = 1; i < args.Length; i++)
+                        {
+                            if (args[i] != "--root" || ++i >= args.Length) throw new ArgumentException("Expected --root <absolute-directory>");
+                            roots.Add(args[i]);
+                        }
+                        if (roots.Count == 0) roots.AddRange((Environment.GetEnvironmentVariable("FOLIRA_ROOTS") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries));
+                        var policy = new FilePolicy(roots);
+                        var builder = Host.CreateApplicationBuilder();
+                        // SDK diagnostic payloads may contain document content: keep its logging disabled.
+                        builder.Logging.ClearProviders();
+                        builder.Services.AddSingleton(policy);
+                        using var serverTools = new Tools(policy);
+                        builder.Services.AddMcpServer().WithStdioServerTransport().WithTools(serverTools);
+                        using var host = builder.Build();
+                        await host.RunAsync();
+                        return 0;
                     }
-                    if (roots.Count == 0) roots.AddRange((Environment.GetEnvironmentVariable("FOLIRA_ROOTS") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries));
-                    var policy = new FilePolicy(roots);
-                    var builder = Host.CreateApplicationBuilder();
-                    // SDK diagnostic payloads may contain document content: keep its logging disabled.
-                    builder.Logging.ClearProviders();
-                    builder.Services.AddSingleton(policy);
-                    builder.Services.AddMcpServer().WithStdioServerTransport().WithTools<Tools>();
-                    await builder.Build().RunAsync();
-                    return 0;
                 case "doctor":
                     bool live = args.Contains("--test-office");
                     bool ok = true;
@@ -62,9 +66,10 @@ public static class Program
                 case "fixtures": Fixture.Create(Path.GetFullPath(args[1]), args.Length > 2 ? int.Parse(args[2]) : 100000); return 0;
                 case "selftest": await Verification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "foundation-test": await FoundationVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
+                case "reading-test": await ReadingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--skip-benchmark")); return 0;
                 case "benchmark": await Verification.BenchmarkAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "help":
-                    Console.WriteLine("Folira M1 experimental: serve --root <directory> | doctor [--test-office] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | benchmark <directory> [--office]");
+                    Console.WriteLine("Folira M2 reading preview: serve --root <directory> | doctor [--test-office] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | benchmark <directory> [--office]");
                     return 0;
                 default: throw new ArgumentException("Unknown command");
             }
@@ -83,18 +88,18 @@ public static class Capabilities
     public static void Record(string kind, bool success) => outcomes[kind] = success ? "tested" : "failed";
     public static object Report() => new
     {
-        milestone = "M1",
+        milestone = "M2",
         runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
         runtimeDirectory = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(),
         processMemory = Memory(),
         directXlsx = new { state = "available", semantics = "stored values/formulas; not recalculated" },
-        directDocx = new { state = "available", semantics = "main-body paragraphs/tables only" },
+        directDocx = new { state = "available", semantics = "main-body headings/paragraphs/structural tables; original embedded PNG/JPEG; not page layout" },
         excel = State("excel", "Excel.Application"),
         word = State("word", "Word.Application"),
         pdfImage = new { state = "available", test = "not-tested in this process", backend = "Windows.Data.Pdf" },
         nativeLane = Office.Busy ? "busy-or-quarantined" : "idle",
         officeDisabled = Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1",
-        limits = new { sourceBytes = Contract.MaxSourceBytes, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, nativeConcurrent = 1 },
+        limits = new { sourceBytes = Contract.MaxSourceBytes, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, nativeConcurrent = 1, readingPageItems = 200, readingPageJsonBytes = 220000, readSessions = 2, readSessionAbsoluteSeconds = 30 },
         limitations = new[] { "Windows 10 build 19041+ x64 experimental", "No persistent cache", "Timed-out COM may still run; native lane quarantined until actual exit", "Restart does not prove previous Office work stopped" }
     };
     static object Memory()
@@ -111,7 +116,7 @@ public static class Capabilities
 }
 
 [McpServerToolType]
-public class Tools(FilePolicy policy)
+public partial class Tools(FilePolicy policy) : IDisposable
 {
     [McpServerTool(Name = "capabilities"), Description("Report registration separately from live backend tests; does not activate Office.")]
     public object GetCapabilities() => new { success = true, requestId = Guid.NewGuid().ToString("N"), data = Capabilities.Report(), error = (object?)null };
