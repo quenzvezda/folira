@@ -1,0 +1,2 @@
+# Preserve upstream license/redistribution documents verbatim.
+third_party/** -text -whitespace

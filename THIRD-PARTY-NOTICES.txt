@@ -1,0 +1,24 @@
+Folira MCP is licensed under Apache-2.0; see LICENSE.
+
+The official ModelContextProtocol and ModelContextProtocol.Core packages 2.4.0
+are Apache-2.0 (https://github.com/modelcontextprotocol/csharp-sdk).
+The Microsoft .NET 10 runtime and Microsoft.Extensions/System dependencies
+are MIT; see licenses/dotnet-MIT.txt and package notices/dependencies.json.
+Their original copyright and third-party notices remain applicable.
+
+WinRT.Runtime.dll includes the Microsoft CsWinRT runtime, MIT; see
+licenses/CsWinRT-MIT.txt. Microsoft.Windows.SDK.NET.dll and WinRT.Runtime.dll
+are distributed unmodified from Microsoft.Windows.SDK.NET.Ref 10.0.19041.57
+to enable this application's WinRT API calls. The Microsoft Windows SDK
+license and REDIST terms also apply to those components. These components
+are not relicensed under Folira's Apache-2.0 license. Preserve the SDK terms
+and notices with any redistribution. See licenses/Windows-SDK-license.rtf
+and licenses/Windows-SDK-redist.html (official redist list includes these DLLs).
+https://learn.microsoft.com/en-us/legal/windows-sdk/redist
+https://aka.ms/WinSDKLicenseURL
+
+Windows.Data.Pdf itself is supplied by Windows, not bundled with Folira.
+Microsoft Office is neither included nor licensed by Folira.
+No Python, Poppler, Ghostscript or PDFium runtime is included or required.
+The experimental binary is unsigned. This inventory is not a claim of
+compatibility beyond the tested machine; see docs/M0-EVIDENCE.md.

@@ -2,7 +2,7 @@
 
 This roadmap defines the intended first release and the evidence required to ship it. It is not a list of implemented features or a date commitment.
 
-**Current state:** repository initialized on `main`, Apache 2.0 license added, documentation drafted. All milestones below are pending.
+**Current state:** M0 experimental implementation is locally exercised. Official MCP handshake/read/render, direct readers, isolated STA Office workers and baseline measurements pass on the development host. M0 is complete as a locally validated prototype by project decision on 2026-11-28. Actual clean-host validation is deferred to the M6 release gate; M1–M6 are pending. See [M0 evidence](docs/M0-EVIDENCE.md) and [sanitized baseline](docs/m0-baseline.json).
 
 ## Product direction
 
@@ -23,7 +23,7 @@ The first release covers Excel and Word: reading, searching, selected comparison
 - Macros, automatic external-link updates, and external data refresh are excluded initially.
 - Product documentation is in English. Business examples use synthetic data and do not introduce domain-specific behavior into the engine.
 
-## M0 - Technical prototype and baseline
+## M0 - Technical prototype and baseline (complete)
 
 Prove the risky integrations before building the full tool surface.
 
@@ -43,7 +43,7 @@ Acceptance:
 
 - A client can invoke one document read and retrieve one rendered artifact.
 - COM registration and actual activation tests produce distinct results.
-- A machine without Office can still start the server and receive an accurate capability report.
+- Direct-only startup and capability reporting pass with Office disabled in the prototype. Validation on an actual Office-free clean Windows host is required before M6 release.
 - Baseline measurements and library decisions are recorded with machine and fixture details.
 - Performance targets are chosen from the baseline; no unmeasured speed or memory promises.
 
@@ -159,7 +159,7 @@ Work:
 Acceptance:
 
 - Users can install a release without Git, Python, Node.js, or the .NET SDK.
-- Installation is reproduced on a clean test environment.
+- Installation is reproduced on a clean Windows host with neither Office nor a separately installed .NET runtime. This release gate was explicitly deferred from M0 on 2026-11-28; disabled-Office simulation is not a substitute.
 - Missing Office reduces capabilities without misrepresenting native functionality.
 - Working-copy creation, reads, search, comparison, edits, recalculation, rendering, and revision all pass end-to-end checks.
 - Repeated operations show no sustained unbounded memory growth, and idle/exit cleanup leaves no owned Office processes behind in tested scenarios.

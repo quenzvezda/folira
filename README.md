@@ -4,7 +4,7 @@ A local-first MCP server for AI agents to read, search, create, edit, and render
 
 Folira aims to give agents structured document tools instead of requiring a new PowerShell or Python script for each task. It will combine direct file processing with native Microsoft Office automation when calculation or application layout is required.
 
-> **Status: planning.** This repository currently contains the project documentation and Apache 2.0 license. The server, CLI, document tools, installers, and release packages described below are planned and are not available yet. See the [roadmap](ROADMAP.md) for implementation milestones and acceptance criteria.
+> **Status: experimental M0 prototype.** Local executable MCP/direct-file/native-render checks now exist. M0 is complete as a locally validated prototype. Actual clean-host validation is a required M6 release gate; public distribution follows later milestones. Most of the full tool surface below is still planned. See [M0 evidence](docs/M0-EVIDENCE.md) for measured results and limits, and the [roadmap](ROADMAP.md) for acceptance criteria.
 
 ## Why Folira?
 
@@ -96,7 +96,7 @@ Local-first means Folira's document backends process files on the local machine.
 
 ## Installation and requirements
 
-**There is no installable release yet.**
+**There is no public installable release yet.** A local self-contained experimental build is available from source.
 
 The proposed primary distribution is a versioned Windows ZIP on GitHub Releases, with self-contained .NET binaries, license notices, and checksums. Users should not need Git, Python, Node.js, or the .NET SDK to run that package. Contributors will build from source using the documented development toolchain once it exists.
 
@@ -110,7 +110,7 @@ folira doctor --test-office  # Exercise Office using disposable test documents
 folira serve                 # Run the stdio MCP server
 ```
 
-These commands are design targets, not commands available in this repository today.
+These commands now exist in the experimental prototype. The MCP tools are `capabilities`, `read_document`, and `render_document`; they support the limited M0 scope documented in the evidence report.
 
 The setup workflow will distinguish Office registration from a successful live automation test. Without Office, validated direct-file capabilities should remain usable; native operations should explain the missing requirement. Startup checks cannot guarantee that every user document will work.
 
@@ -118,7 +118,13 @@ Client configuration examples, MCPB packaging for compatible desktop clients, an
 
 ## Development and contributions
 
-See [ROADMAP.md](ROADMAP.md) for sequencing, release gates, and deferred features. Build and test instructions will be added with the first executable prototype.
+See [ROADMAP.md](ROADMAP.md) for sequencing, release gates, and deferred features.
+
+For development use Windows x64, .NET SDK **10.0.402** and **PowerShell 7**. Run `./scripts/build.ps1`, then `./scripts/verify.ps1` (add `-Office` to exercise disposable native tests). Build output is `artifacts/publish/win-x64`; keep all files together. The packaged executable requires neither PowerShell nor an independently installed .NET runtime. Native tools require desktop Excel/Word. Network access is needed only to restore development dependencies.
+
+Run `folira serve` for stdio. Set `FOLIRA_DISABLE_OFFICE=1` to test direct-only behavior. Use a fresh directory for `folira fixtures <directory> [rows]`, `folira selftest <directory> [--office]`, or `folira benchmark <directory> [--office]`; fixture creation refuses existing outputs. Render artifacts are retained under the temporary `folira-artifacts` directory and need manual deletion after review.
+
+The prototype accepts trusted saved files. File-root restrictions and hard worker recovery are M1 work. Do not connect it to an untrusted client or infer that returned formula caches are newly calculated. See [measured limits and pending gates](docs/M0-EVIDENCE.md).
 
 Documentation and public fixtures should use general workflows and synthetic or explicitly redistributable data. Do not submit credentials, connection strings, internal documents, or identifying business data in issues, logs, or test fixtures.
 
