@@ -17,7 +17,7 @@ Implicit cache/snapshot directories are exclusively created `.folira-*` director
 
 ## Claude Code installation
 
-The portable ZIP includes `scripts/register-claude.ps1`; PowerShell7 and installed Claude Code CLI are registration tooling, not Folira runtime dependencies. Inspect the launch descriptor first with `folira.exe config` or `folira.exe config --access restricted --allow D:\Documents`.
+The portable ZIP includes `scripts/register-claude.ps1`; PowerShell7 and installed Claude Code CLI are registration tooling, not Folira runtime dependencies. Run registration from a standalone PowerShell terminal. The helper checks `PATH`, then versioned Claude Desktop bundles under `%LOCALAPPDATA%`. Pass `-ClaudeExecutable` for other layouts. Inspect the launch descriptor first with `folira.exe config` or `folira.exe config --access restricted --allow D:\Documents`.
 
 ```powershell
 ./scripts/register-claude.ps1 -WhatIf

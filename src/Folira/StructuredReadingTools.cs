@@ -14,8 +14,8 @@ public partial class Tools
         {
             operation = "inspect"
         }, ["Stored-cell area is not visual extent or native Excel UsedRange", "No calculation, formatting/display or embedded object interpretation"], cancellationToken, p => WorkbookItems(p, w => w.Inspect(cancellationToken)));
-    [McpServerTool(Name = "find_rows"), Description("Find an exact ordinal decoded stored/cached key across 1..16 XLSX sheets and select up to 32 header-named columns. Explicit headerRow or detection in rows 1..50; reports missing/ambiguous headers and duplicate keys. Full match count precedes rows. Same key can use different header positions across sheets. keyType stored (default): exact ordinal, no trimming/display matching. keyType date: strict Gregorian yyyy-MM-dd matches the whole calendar day of supported 1900/1904 serial-date interpretations or timezone-free ISO typed dates; includes fractional times, excludes unformatted numbers/text/durations/fictional1900-02-29/timezone-bearing ISO cells. Formula caches may be stale.")]
-    public CallToolResult FindRows(string path, string[] sheets, string keyHeader, string key, string[] columns, int? headerRow = null, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, string keyType = "stored")
+    [McpServerTool(Name = "find_rows"), Description("Find an exact ordinal decoded stored/cached key across 1..16 XLSX sheets and select up to 32 header-named columns. Explicit headerRow or detection in rows 1..50; reports missing/ambiguous headers and duplicate keys. Full match count precedes rows. Same key can use different header positions across sheets. keyType stored (default): exact ordinal, no trimming/display matching. keyType date: strict Gregorian yyyy-MM-dd matches the whole calendar day of supported 1900/1904 serial-date interpretations or timezone-free ISO typed dates; includes fractional times, excludes unformatted numbers/text/durations/fictional1900-02-29/timezone-bearing ISO cells. Formula caches may be stale. Default format compact omits null and repeated cell fields. Use format detailed for full cell records. Repeat the same format with a continuation.")]
+    public CallToolResult FindRows(string path, string[] sheets, string keyHeader, string key, string[] columns, int? headerRow = null, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, string keyType = "stored", string format = "compact")
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "find",
@@ -24,8 +24,19 @@ public partial class Tools
             key,
             columns,
             headerRow,
-            keyType
-        }, ["Header detection searches physical rows 1..50 only; use headerRow for later headers", keyType == "date" ? "Calendar day from supported stored/cache dates; timezone-free ISO date/date-time only; unformatted numbers, text, time-only, durations, unsupported formats and fictional1900-02-29 excluded; formula cache freshness unknown" : "Exact ordinal decoded stored/cache values; formulas not calculated; header and duplicate ambiguity explicitly reported", "Full-sheet scans capped at 2 million stored cells per sheet"], cancellationToken, p => WorkbookItems(p, w => w.Find(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType)));
+            keyType,
+            format
+        }, ["Header detection searches physical rows 1..50 only; use headerRow for later headers", keyType == "date" ? "Calendar day from supported stored/cache dates; timezone-free ISO date/date-time only; unformatted numbers, text, time-only, durations, unsupported formats and fictional1900-02-29 excluded; formula cache freshness unknown" : "Exact ordinal decoded stored/cache values; formulas not calculated; header and duplicate ambiguity explicitly reported", "Full-sheet scans capped at 2 million stored cells per sheet"], cancellationToken, p => WorkbookItems(p, w => w.Find(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format)), metadata: _ => new
+        {
+            format,
+            compactDefaults = format == "compact" ? new
+            {
+                Value = "Omitted when no stored value or formula cache exists. FormulaType indicates a stored formula. Shared followers are not expanded.",
+                RawValue = "Same as Value when omitted. RawValueAbsent=true indicates no raw value element.",
+                NumberFormat = "General when omitted. NumberFormatAbsent=true indicates no available format.",
+                InterpretationStatus = "For an uninterpreted number with omitted status: numeric; display formatting not applied."
+            } : null
+        });
     [McpServerTool(Name = "read_comments"), Description("Read legacy XLSX comments as notes with authors/cell locators and flattened rich text. Explicitly reports threaded-comment relationships as unsupported; never treats a threaded conversation as a legacy note.")]
     public CallToolResult ReadComments(string path, string sheet, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new

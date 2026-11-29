@@ -1,6 +1,6 @@
 # Portable Windows installation
 
-This is an unsigned local **0.1.0-preview.4 readiness candidate**, not a public release. Windows x64 (Windows API minimum build19041) is the only build target. It has been exercised on Windows11 build26300 with Office16; that does not establish every Windows/Office combination. The ZIP contains .NET10.0.15 and needs no Git, Python, Node.js, .NET SDK or separate .NET runtime. Microsoft Office desktop must be separately installed, licensed and usable for native Excel/Word operations. Direct XLSX/DOCX reading, supported authoring without formulas and PDF previews work without Office.
+This is an unsigned local **0.1.0-preview.5 readiness candidate**, not a public release. Windows x64 (Windows API minimum build19041) is the only build target. It has been exercised on Windows11 build26300 with Office16; that does not establish every Windows/Office combination. The ZIP contains .NET10.0.15 and needs no Git, Python, Node.js, .NET SDK or separate .NET runtime. Microsoft Office desktop must be separately installed, licensed and usable for native Excel/Word operations. Direct XLSX/DOCX reading, supported authoring without formulas and PDF previews work without Office.
 
 ## Install and verify
 
@@ -9,10 +9,10 @@ Copy the ZIP and its adjacent `.sha256` from a trusted source. SHA256 detects ch
 Built-in Windows PowerShell supports the basic portable workflow:
 
 ```powershell
-$zip = 'C:\Downloads\folira-0.1.0-preview.4-win-x64.zip'
+$zip = 'C:\Downloads\folira-0.1.0-preview.5-win-x64.zip'
 $expected = (Get-Content ($zip + '.sha256')).Split(' ')[0]
 if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
-$install = 'C:\Tools\Folira\0.1.0-preview.4'
+$install = 'C:\Tools\Folira\0.1.0-preview.5'
 if (Test-Path $install) { throw 'Choose a fresh destination' }
 Expand-Archive -LiteralPath $zip -DestinationPath $install
 & "$install\folira.exe" version
@@ -26,7 +26,7 @@ No installer, administrator rights, global PATH change, registry change or persi
 Create an ordinary local working directory and grant only the document folders needed by that client:
 
 ```powershell
-& 'C:\Tools\Folira\0.1.0-preview.4\folira.exe' config --root 'D:\Documents\Working'
+& 'C:\Tools\Folira\0.1.0-preview.5\folira.exe' config --root 'D:\Documents\Working'
 ```
 
 This prints a neutral JSON launch descriptor (`command`, `args`, `transport`) and changes no client settings. The command is the absolute `folira.exe` path and arguments are `serve`, `--root`, the absolute existing directory. Pass a separate argument for every value; avoid wrapping the command plus arguments into one shell string. `serve --root` is repeatable; `FOLIRA_ROOTS` with semicolon-separated paths is an alternative. Default serve uses local access; explicit restricted mode without allow entries fails closed. Root access includes files returned to your client/model provider, and should be restricted accordingly.
@@ -38,7 +38,7 @@ Use the exact product-specific configuration and approval settings documented fo
 ## Diagnostics
 
 ```powershell
-& 'C:\Tools\Folira\0.1.0-preview.4\folira.exe' doctor --report 'D:\Documents\folira-diagnostics.json'
+& 'C:\Tools\Folira\0.1.0-preview.5\folira.exe' doctor --report 'D:\Documents\folira-diagnostics.json'
 ```
 
 The destination must be a new absolute path with an existing parent; no file is overwritten. Exported reports omit installation paths and document contents. Review any report before sharing. It contains version, OS/architecture, memory counters, backend registration/test states and known limits. A standalone doctor describes its own process; call MCP `capabilities` to inspect a running server's caches. Test mode intentionally activates Office only when `--test-office` is present. Failed Office startup, busy/modal behavior or uncertain ownership may quarantine the native lane; inspect errors and preserve retained stages until real completion is known. Never terminate all Excel/Word processes as recovery.

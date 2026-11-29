@@ -32,14 +32,29 @@ foreach ($rule in @(@{Flag='--allow';Values=$Allow}, @{Flag='--deny';Values=$Den
 $config = [ordered]@{ type='stdio'; command=$Executable; args=$serverArgs.ToArray() }
 $descriptor = [pscustomobject]@{ server='folira'; scope=$Scope; workingDirectory=$workDirectory; configuration=$config; lifecycle='one stdio process per client/session; user scope shares registration, not a server process' }
 if (-not $PSCmdlet.ShouldProcess("Claude Code $Scope registration", 'Add or update only the folira MCP entry')) { $descriptor; return }
+if ($env:CLAUDECODE -eq '1' -or $env:CLAUDE_CODE_CHILD_SESSION -eq '1') {
+    throw 'Run this registration script from a standalone PowerShell terminal. Claude Code can refuse JSON sent through stdin inside its sessions.'
+}
 # Validate the same engine policy before any registration mutation; config never starts Office.
 $policyArguments = @($serverArgs.ToArray() | Select-Object -Skip 1)
 & $Executable config @policyArguments | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Folira rejected the access configuration; no MCP registration was changed.' }
 if (-not $ClaudeExecutable) {
     $found = Get-Command claude.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $found) { throw 'Claude Code CLI executable was not found. Install it or supply -ClaudeExecutable.' }
-    $ClaudeExecutable = $found.Source
+    if ($found) {
+        $ClaudeExecutable = $found.Source
+    } elseif ($env:LOCALAPPDATA) {
+        $bundlePattern = Join-Path $env:LOCALAPPDATA 'Claude-Data\claude_*\claude-code\*'
+        $bundles = foreach ($folder in Get-ChildItem -Path $bundlePattern -Directory -ErrorAction SilentlyContinue) {
+            $version = $null
+            if (-not [version]::TryParse($folder.Name, [ref]$version)) { continue }
+            foreach ($candidate in Get-ChildItem -LiteralPath $folder.FullName -Filter claude.exe -File -Depth 1 -ErrorAction SilentlyContinue) {
+                [pscustomobject]@{ Version = $version; Path = $candidate.FullName }
+            }
+        }
+        $ClaudeExecutable = ($bundles | Sort-Object -Property @{ Expression = 'Version'; Descending = $true }, 'Path' | Select-Object -First 1).Path
+    }
+    if (-not $ClaudeExecutable) { throw 'Claude Code CLI was not found on PATH or in the Claude Desktop bundle. Supply its absolute path with -ClaudeExecutable.' }
 }
 if (-not [IO.Path]::IsPathFullyQualified($ClaudeExecutable) -or -not (Test-Path -LiteralPath $ClaudeExecutable -PathType Leaf)) { throw 'ClaudeExecutable must be an existing absolute executable path.' }
 function Invoke-Claude([string[]]$Arguments, [string]$InputJson) {

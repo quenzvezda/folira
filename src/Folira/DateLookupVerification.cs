@@ -93,7 +93,22 @@ public static class DateLookupVerification
             Check((await client.ListToolsAsync()).Single(t => t.Name == "find_rows").JsonSchema.GetRawText().Contains("keyType"), "SDK discovers typed-date lookup option");
             var args = new Dictionary<string, object?> { ["path"] = p, ["sheets"] = new[] { "Data" }, ["keyHeader"] = "Date", ["key"] = "2026-11-26", ["columns"] = new[] { "Label" }, ["keyType"] = "date", ["pageSize"] = 2 };
             var first = Data(await client.CallToolAsync("find_rows", args));
+            var fullArgs = new Dictionary<string, object?>(args) { ["columns"] = new[] { "Date", "Label" } };
+            var compact = Data(await client.CallToolAsync("find_rows", fullArgs)).GetProperty("result");
+            fullArgs["format"] = "detailed";
+            var detailed = Data(await client.CallToolAsync("find_rows", fullArgs)).GetProperty("result");
+            var compactRow = compact.GetProperty("items")[1];
+            var detailedRow = detailed.GetProperty("items")[1];
+            Check(compact.GetProperty("metadata").GetProperty("format").GetString() == "compact" &&
+                compactRow.GetProperty("locator").GetString() == detailedRow.GetProperty("locator").GetString(), "SDK compact lookup default preserves the matched row locator");
+            var compactDate = compactRow.GetProperty("values")[0].GetProperty("cell");
+            var detailedDate = detailedRow.GetProperty("values")[0].GetProperty("cell");
+            Check(compactDate.GetProperty("Interpretation").GetString() == detailedDate.GetProperty("Interpretation").GetString() &&
+                compactDate.GetProperty("Value").GetString() == detailedDate.GetProperty("Value").GetString() &&
+                !compactDate.TryGetProperty("Semantics", out _) && detailedDate.TryGetProperty("Semantics", out _) &&
+                compact.GetProperty("pagination").GetProperty("itemJsonBytes").GetInt32() < detailed.GetProperty("pagination").GetProperty("itemJsonBytes").GetInt32(), "compact SDK search keeps the typed date and reduces item bytes");
             string cursor = first.GetProperty("result").GetProperty("pagination").GetProperty("next").GetString()!;
+            Error(await client.CallToolAsync("find_rows", new Dictionary<string, object?>(args) { ["continuation"] = cursor, ["format"] = "detailed" }), "invalid_cursor");
             var changed = new Dictionary<string, object?>(args) { ["continuation"] = cursor, ["keyType"] = "stored" };
             Error(await client.CallToolAsync("find_rows", changed), "invalid_cursor");
             changed["keyType"] = "date"; changed["key"] = "2026-11-27";

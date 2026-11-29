@@ -49,10 +49,10 @@ public static class NativeExcelWorker
         object? visible = null, security = null, alerts = null, events = null, ask = null, calculation = null, calculateBeforeSave = null;
         bool owned = false, clean = true;
         T Keep<T>(T value) where T : class { refs.Add(value); return value; }
-        void ReleaseRequest()
+        void ReleaseRequest(int keep = 0)
         {
-            for (int i = refs.Count - 1; i >= 0; i--) Release(refs[i]);
-            refs.Clear();
+            for (int i = refs.Count - 1; i >= keep; i--) Release(refs[i]);
+            refs.RemoveRange(keep, refs.Count - keep);
         }
         try
         {
@@ -121,29 +121,51 @@ public static class NativeExcelWorker
                     bool appearance = request.GetProperty("appearance").GetBoolean();
                     stage = "read";
                     if (appearance) sheet.Activate();
-                    var items = new List<object>();
+                    string sheetName = (string)sheet.Name;
+                    dynamic selection = Keep((object)sheet.Range[address]);
+                    int height = rectangle.R2 - rectangle.R1 + 1;
+                    int width = rectangle.C2 - rectangle.C1 + 1;
+                    object? values = selection.Value2;
+                    bool? hasFormula = selection.HasFormula is bool flag ? flag : null;
+                    object? formulas = hasFormula == false ? null : selection.Formula;
+                    bool bulk = HasRangeShape(values, height, width) &&
+                        (hasFormula == false || HasRangeShape(formulas, height, width));
+                    dynamic functions = Keep((object)app.WorksheetFunction);
+                    int retained = refs.Count;
+                    var items = new List<object>(height * width);
                     for (int row = rectangle.R1; row <= rectangle.R2; row++)
                         for (int col = rectangle.C1; col <= rectangle.C2; col++)
                         {
                             string a = ReadingPackage.Column(col) + row;
-                            dynamic cell = Keep((object)sheet.Range[a]);
-                            object? value = cell.Value2;
-                            object? formula = (bool)cell.HasFormula ? cell.Formula : null;
-                            dynamic functions = Keep((object)app.WorksheetFunction);
-                            bool isError = (bool)functions.IsError(cell);
+                            int r = row - rectangle.R1, c = col - rectangle.C1;
+                            object? value = bulk ? RangeValue(values, r, c) : null;
+                            object? formula = bulk ? RangeValue(formulas, r, c) : null;
+                            // A mixed Formula array also contains constants, including literal text beginning with '='.
+                            bool checkFormula = !bulk || hasFormula is null && formula is string text && text.StartsWith('=') ||
+                                hasFormula == true && formula is not string;
+                            // COM can marshal VT_ERROR as an integer. Ask Excel only for ambiguous values.
+                            bool checkError = !bulk || value is int or ErrorWrapper;
+                            if (bulk && hasFormula is null && !checkFormula) formula = null;
+                            bool isError = false;
                             object? display = null;
-                            if (appearance)
+                            string? errorText = null;
+                            if (appearance || checkFormula || checkError)
                             {
-                                dynamic format = Keep((object)cell.DisplayFormat);
-                                dynamic fill = Keep((object)format.Interior), font = Keep((object)format.Font);
-                                dynamic merge = Keep((object)cell.MergeArea);
-                                display = new { text = (string)cell.Text, numberFormat = (string)format.NumberFormat, fillColor = (object)fill.Color, fontColor = (object)font.Color, bold = (object)font.Bold, wrapText = (object)cell.WrapText, colorEncoding = "raw Office OLE_COLOR; low byte red (BGR integer layout)", merged = (bool)cell.MergeCells, mergeArea = (string)merge.Address[false, false], columnWidth = (object)cell.ColumnWidth, rowHeight = (object)cell.RowHeight };
+                                dynamic cell = Keep((object)sheet.Range[a]);
+                                if (!bulk) value = cell.Value2;
+                                if (checkFormula) formula = (bool)cell.HasFormula ? cell.Formula : null;
+                                if (checkError) isError = (bool)functions.IsError(cell);
+                                if (isError || appearance) errorText = (string)cell.Text;
+                                if (appearance)
+                                {
+                                    dynamic format = Keep((object)cell.DisplayFormat);
+                                    dynamic fill = Keep((object)format.Interior), font = Keep((object)format.Font);
+                                    dynamic merge = Keep((object)cell.MergeArea);
+                                    display = new { text = errorText, numberFormat = (string)format.NumberFormat, fillColor = (object)fill.Color, fontColor = (object)font.Color, bold = (object)font.Bold, wrapText = (object)cell.WrapText, colorEncoding = "raw Office OLE_COLOR; low byte red (BGR integer layout)", merged = (bool)cell.MergeCells, mergeArea = (string)merge.Address[false, false], columnWidth = (object)cell.ColumnWidth, rowHeight = (object)cell.RowHeight };
+                                }
+                                ReleaseRequest(retained);
                             }
-                            items.Add(new { sheet = (string)sheet.Name, address = a, nativeValue = isError ? new { error = (string)cell.Text } : Scalar(value), nativeValueType = isError ? "error" : value is null ? "blank" : value is bool ? "boolean" : value is string ? "text" : "number", formula, semantics = recalc ? "fresh internal calculation" : "native in-memory value; manual calculation, not guaranteed stored cache", display });
-                            // Release per-cell references to keep RCWs bounded even for 200 cells.
-                            ReleaseRequest();
-                            // sheet/sheets RCWs were released: reacquire them for the next cell.
-                            sheets = Keep((object)workbook.Worksheets); sheet = Keep((object)sheets[request.GetProperty("sheet").GetString()!]);
+                            items.Add(new { sheet = sheetName, address = a, nativeValue = isError ? new { error = errorText } : Scalar(value), nativeValueType = isError ? "error" : value is null ? "blank" : value is bool ? "boolean" : value is string ? "text" : "number", formula, semantics = recalc ? "fresh internal calculation" : "native in-memory value; manual calculation, not guaranteed stored cache", display });
                         }
                     object? view = null;
                     if (appearance)
@@ -226,7 +248,9 @@ public static class NativeExcelWorker
                 try { app.Quit(); } catch { clean = false; }
             }
             if (app is not null) Release((object)app);
-            GC.Collect(); GC.WaitForPendingFinalizers();
+            // Release queued COM wrappers on their owning STA before waiting for Excel.
+            GC.Collect();
+            Marshal.CleanupUnusedObjectsInCurrentContext();
             if (owned && identity is not null)
             {
                 using var p = identity.Open();
@@ -237,6 +261,12 @@ public static class NativeExcelWorker
         Reply(new { success = clean, code = clean ? "closed" : "cleanup_failed" });
         return clean ? 0 : 1;
     }
+    static bool HasRangeShape(object? value, int rows, int columns)
+        => value is Array array ? array.Rank == 2 && array.GetLength(0) == rows && array.GetLength(1) == columns : rows == 1 && columns == 1;
+
+    static object? RangeValue(object? value, int row, int column)
+        => value is Array array ? array.GetValue(row + array.GetLowerBound(0), column + array.GetLowerBound(1)) : value;
+
     static object? Scalar(object? value) => value is ErrorWrapper e ? new { errorCode = e.ErrorCode } : value;
     static void Release(object value) { if (Marshal.IsComObject(value)) try { Marshal.FinalReleaseComObject(value); } catch { } }
     static int Fake(string mode, ref OwnedIdentity? identity)

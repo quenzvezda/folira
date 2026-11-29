@@ -54,11 +54,12 @@ public sealed partial class WorkbookReader
             };
         }
     }
-    public IEnumerable<object> Find(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct, string keyType = "stored")
+    public IEnumerable<object> Find(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct, string keyType = "stored", string format = "compact")
     {
         if (sheets is null || columns is null || key is null || sheets.Length is < 1 or > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) || columns.Length > 32 || string.IsNullOrWhiteSpace(keyHeader) || keyHeader.Length > 128 || key.Length > 64000 || columns.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 128))
             throw new ArgumentException("Invalid lookup bounds");
         if (keyType is not ("stored" or "date")) throw new ArgumentException("keyType stored/date");
+        if (format is not ("compact" or "detailed")) throw new ArgumentException("format compact/detailed");
         DateOnly dateKey = default;
         if (keyType == "date" && (key.Length != 10 || !DateOnly.TryParseExact(key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dateKey)))
             throw new ArgumentException("Date key must be a real Gregorian yyyy-MM-dd date");
@@ -111,7 +112,12 @@ public sealed partial class WorkbookReader
             {
                 if (!row.Cells.Any(c => Address(c.Address).Col == found.Map[keyHeader][0] && Matches(c)))
                     continue;
-                var values = columns.Distinct(StringComparer.Ordinal).Select(header => new { header, cell = row.Cells.SingleOrDefault(c => Address(c.Address).Col == found.Map[header][0]) ?? Blank(Column(found.Map[header][0]) + row.Row) }).ToArray();
+                var values = columns.Distinct(StringComparer.Ordinal).Select(header =>
+                {
+                    int column = found.Map[header][0];
+                    var cell = row.Cells.SingleOrDefault(c => Address(c.Address).Col == column) ?? Blank(Column(column) + row.Row);
+                    return new { header, cell = format == "compact" ? (object)CompactCell(cell) : cell };
+                }).ToArray();
                 yield return new
                 {
                     sheet,

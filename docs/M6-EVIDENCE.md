@@ -1,6 +1,6 @@
 # M6 readiness evidence
 
-Status: **in progress; unsigned local 0.1.0-preview.4 readiness candidate**, recorded2026-11-29. This is not a first public release and does not satisfy every M6 gate. Synthetic saved files only. No user Office documents, internal business data, global installs, user MCP configuration changes, commits, pushes or public publication were part of this work.
+Status: **in progress; unsigned local 0.1.0-preview.5 readiness candidate**, recorded2026-11-29. This is not a first public release and does not satisfy every M6 gate. Synthetic saved files only. No user Office documents, internal business data, global installs, user MCP configuration changes, pushes or public publication were part of this work.
 
 ## Gate checklist
 
@@ -189,3 +189,21 @@ The maintainer's desktop/user-scope functional run and separate stdio benchmark 
 The maintainer approved [M7 optional desktop setup and M8 installer lifecycle pilot](../ROADMAP.md#m7---optional-desktop-setup-and-diagnostics). Their existing test PC is the designated install/upgrade/uninstall/reinstall pilot; Windows app-list removal, preservation of documents/checkpoints/unrelated MCP settings and safe reinstall are explicit acceptance criteria. Framework/installer technology is not yet selected. These milestones are planned, not implemented/tested, and do not close remaining M6 gates or alter frozen ZIPs.
 
 Installer scope amendment: the maintainer selected Claude Code, Codex and Google Antigravity as the initial three registration targets. M7/M8 now require one-or-many client selection, independent scoped registration results/ownership, preservation of unselected clients and per-client plus multi-client install/uninstall pilot evidence. This records intended support; it does not change the currently validated client matrix or implement new adapters.
+
+## Native Excel batch reads
+
+The worker reads `Value2` and, where needed, `Formula` for a rectangular range. It uses Excel's per-cell formula check for ambiguous entries in a mixed range, such as literal text starting with `=`. It checks ambiguous COM error values individually and keeps per-cell appearance queries for display fidelity. Source snapshots, revision validation, and continuation behavior follow the existing contract. Each continuation still reads the selected rectangle.
+
+A local comparison against preview.4 used the same synthetic workbook and validated exact returned cell records for a mixed 192-cell rectangle with and without appearance, a single column of formulas, a single row and scalar cells. Over five warm requests per mode, median 192-cell round trip dropped from 725.5 ms to 62.1 ms for plain reads and from 1410.9 ms to 1108.1 ms with appearance. These are local measurements with one workbook and one Office installation.
+
+The real native suite verified typed values, formula errors, recalc, source revision guards and cache limits. Its graceful-close assertion after recalc and cache churn failed on both the batch build and the frozen preview.4 baseline on this machine. Treat that scenario as open. Focused SDK checks cover the separate normal read/explicit-close path.
+
+## Preview.5 cleanup and registration
+
+The earlier preview.4/batch graceful-close assertion failure is retained as historical evidence. Four instrumented runs on the current host completed the same recalc/cache-churn sequence successfully, so the cause of the earlier failure remains unconfirmed. Preview.5 cleans queued COM wrappers on the worker's owning STA instead of waiting for all process finalizers. Exact Excel process exit, timeout recovery and quarantine rules remain in place. Three successive native regression runs of the candidate passed the real recalc/cache-churn graceful-close check and controlled recovery tests. Those runs skipped the long idle benchmark. See [Microsoft's COM cleanup API](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.marshal.cleanupunusedobjectsincurrentcontext).
+
+The Claude registrar checks PATH and then versioned Claude Desktop CLI bundles. It refuses nested Claude Code registration before touching settings and explains how to run it from a standalone terminal. An isolated real-CLI test with PATH restricted to System32 verified bundle discovery, add/update and unrelated-entry preservation. A simulated nested session left the config hash unchanged. Exact bundle layouts and client policies can vary. See [installation and registration](ACCESS.md).
+
+Preview.5 includes compact `find_rows`, bulk native range reads and cached native pagination. Remaining M6 scope includes real adverse Office cases and unsupported or untested product surfaces. M7 and M8 continue to track the desktop companion and installer pilot.
+
+Final preview.5 validation passed the full default verifier, live SDK native pagination and the Office readiness workflow. The last run exercised recalculation, rendered review, two independent Excel owners and default idle cleanup. No Excel or Word processes remained afterward.

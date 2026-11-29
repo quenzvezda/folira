@@ -11,10 +11,10 @@ internal static class NativeReadOutput
         if (format is not ("compact" or "detailed") || pageSize is < 1 or > 200 || maxPageBytes is < 1024 or > 220000)
             throw new ArgumentException("format compact/detailed; pageSize1..200; maxPageBytes1024..220000");
     }
-    public static object Query(string path, string sheet, string range, bool appearance, string format, bool skipBlanks)
-        => new { path = Path.GetFullPath(path).ToUpperInvariant(), operation = "native-range", sheet, range, appearance, format, skipBlanks };
+    public static object Query(string path, string sheet, string range, bool appearance, string format, bool skipBlanks, string? observationId = null)
+        => new { path = Path.GetFullPath(path).ToUpperInvariant(), operation = "native-range", sheet, range, appearance, format, skipBlanks, observationId };
     public static JsonObject Project(object response, ReadPagination pagination, string path, string sheet, string range,
-        bool appearance, string format, bool skipBlanks, int pageSize, int maxPageBytes, string? continuation, CancellationToken ct)
+        bool appearance, string format, bool skipBlanks, int pageSize, int maxPageBytes, string? continuation, CancellationToken ct, string? observationId = null)
     {
         Validate(format, pageSize, maxPageBytes);
         var data = JsonSerializer.SerializeToNode(response)!.AsObject();
@@ -47,8 +47,14 @@ internal static class NativeReadOutput
             items.Add(item);
         }
         string revision = data["source"]!["revision"]!.GetValue<string>();
-        var page = JsonSerializer.SerializeToNode(pagination.Page(items, Query(path, sheet, range, appearance, format, skipBlanks), revision, pageSize, continuation,
-            ["Native observations may differ after reopening; pages bind the saved SHA256, not one atomic live Excel read", "Formula values may be stale; no calculation or link refresh is requested", "Blank omission excludes only no-value/no-formula cells; empty strings, zero, false and errors remain"], ct, maxPageBytes))!;
+        var page = JsonSerializer.SerializeToNode(pagination.Page(items, Query(path, sheet, range, appearance, format, skipBlanks, observationId), revision, pageSize, continuation,
+            ["Continuations use the original native observation and revalidate the saved SHA256. Timing, cache and Office identity describe the original read", "Formula values may be stale; no calculation or link refresh is requested", "Blank omission excludes only no-value/no-formula cells; empty strings, zero, false and errors remain"], ct, maxPageBytes))!;
+        if (observationId is not null)
+        {
+            if (page["pagination"]!["next"] is JsonNode next)
+                page["pagination"]!["next"] = observationId + "." + next.GetValue<string>();
+            native["observation"] = JsonSerializer.SerializeToNode(new { id = observationId, reused = continuation is not null, maxAgeSeconds = NativeReadCache.LifetimeSeconds });
+        }
         native["items"] = page["items"]!.DeepClone(); native["pagination"] = page["pagination"]!.DeepClone();
         native["limitations"] = page["limitations"]!.DeepClone(); native["responseFormat"] = format;
         data["target"] = JsonSerializer.SerializeToNode(new { sheet, range, appearance, skipBlanks });
