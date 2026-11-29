@@ -117,7 +117,7 @@ public static class NativeVerification
             if (mode == "timeout") await Failure(() => n.ReadAsync(source, "Data", "A1", false, null), "native_busy", "no overlap during timed out work");
             await Failure(() => pending, code, "controlled " + mode + " recovery");
             Check(n.WorkerPid is null, mode + " worker discarded");
-            Check(!Directory.GetDirectories(root, ".folira-*").Any(), mode + " snapshot cleanup");
+            Check(!policy.InternalDirectories.ToArray().Any(), mode + " snapshot cleanup");
             if (mode == "mismatch") { Check(Json(n.State).GetProperty("quarantined").GetBoolean() && Office.NativeQuarantined, "unproven identity quarantines all native work"); using (var refused = JsonDocument.Parse(await Office.RunAsync("excel", "1", "", "", testWorker: true))) Check(refused.RootElement.GetProperty("code").GetString() == "cleanup_unknown", "unknown cache cleanup refuses legacy render lane"); Office.NativeQuarantined = false; /* reset only after synthetic no-Office fixture */ }
         }
         foreach (bool cancel in new[] { false, true })
@@ -195,7 +195,7 @@ public static class NativeVerification
         }
         // Parent death can leave only disposable snapshot files; remove this one known
         // harness directory through its known filename after confirmed worker exit.
-        foreach (string dir in Directory.GetDirectories(root, ".folira-*")) { File.Delete(Path.Combine(dir, "working-" + Path.GetFileName(dir)[8..] + ".xlsx")); Directory.Delete(dir); }
+        foreach (string dir in policy.InternalDirectories.ToArray()) { File.Delete(Path.Combine(dir, "working-" + Path.GetFileName(dir)[8..] + ".xlsx")); Directory.Delete(dir); }
         using (var n = new NativeExcel(policy, idle: TimeSpan.FromMilliseconds(750), fake: "ok"))
         {
             await n.ReadAsync(source, "Data", "A1", false, null);
@@ -274,6 +274,6 @@ public static class NativeVerification
             cap = JsonDocument.Parse(caps.Content.OfType<TextContentBlock>().Single().Text).RootElement;
             Check(!cap.GetProperty("data").GetProperty("nativeExcel").GetProperty("running").GetBoolean(), "capabilities observe closed native cache");
         }
-        Check(!Directory.GetDirectories(root, ".folira-*").Any(), "normal shutdown removes all native snapshots");
+        Check(!policy.InternalDirectories.ToArray().Any(), "normal shutdown removes all native snapshots");
     }
 }

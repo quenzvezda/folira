@@ -19,14 +19,7 @@ public static class Program
             {
                 case "serve":
                     {
-                        var roots = new List<string>();
-                        for (int i = 1; i < args.Length; i++)
-                        {
-                            if (args[i] != "--root" || ++i >= args.Length) throw new ArgumentException("Expected --root <absolute-directory>");
-                            roots.Add(args[i]);
-                        }
-                        if (roots.Count == 0) roots.AddRange((Environment.GetEnvironmentVariable("FOLIRA_ROOTS") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries));
-                        var policy = new FilePolicy(roots);
+                        var policy = AccessOptions.Parse(args.Skip(1).ToArray()).CreatePolicy();
                         var builder = Host.CreateApplicationBuilder();
                         // SDK diagnostic payloads may contain document content: keep its logging disabled.
                         builder.Logging.ClearProviders();
@@ -37,6 +30,7 @@ public static class Program
                         await host.RunAsync();
                         return 0;
                     }
+                case "access-test": await AccessVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "version": Console.WriteLine(Diagnostics.Version); return 0;
                 case "config": return Diagnostics.Config(args.Skip(1).ToArray());
                 case "compact-reading-test": await CompactReadingVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
@@ -82,7 +76,7 @@ public static class Program
                 case "reading-test": await ReadingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--skip-benchmark")); return 0;
                 case "benchmark": await Verification.BenchmarkAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "help":
-                    Console.WriteLine($"Folira {Diagnostics.Version} M6 readiness candidate: compact-reading-test <fresh-directory> | date-lookup-test <fresh-directory> | native-output-test <fresh-directory> [--office] | version | config --root <directory> | hardening-test <fresh-directory> [--office] [--load] | readiness-test <fresh-directory> [--office] | serve --root <directory> | doctor [--test-office] [--report <new-absolute-json-path>] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | native-test <directory> [--office] | writing-test <directory> [--office] | render-test <directory> [--office] | benchmark <directory> [--office]");
+                    Console.WriteLine($"Folira {Diagnostics.Version} M6 readiness candidate: compact-reading-test <fresh-directory> | date-lookup-test <fresh-directory> | native-output-test <fresh-directory> [--office] | version | config --root <directory> | hardening-test <fresh-directory> [--office] [--load] | readiness-test <fresh-directory> [--office] | serve [--access local|restricted] [--allow <directory>] [--deny <directory>] [--root <directory>] | doctor [--test-office] [--report <new-absolute-json-path>] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | native-test <directory> [--office] | writing-test <directory> [--office] | render-test <directory> [--office] | benchmark <directory> [--office]");
                     return 0;
                 default: throw new ArgumentException("Unknown command");
             }
@@ -141,6 +135,7 @@ public partial class Tools(FilePolicy policy) : IDisposable
     public object GetCapabilities()
     {
         var report = JsonSerializer.SerializeToNode(Capabilities.Report())!.AsObject();
+        report["fileAccess"] = JsonSerializer.SerializeToNode(new { mode = policy.LocalAccess ? "local" : "restricted", allowCount = policy.Roots.Length, denyCount = policy.Denied.Length, unc = "refused", reparse = "refused", officeOwnership = "unchanged" });
         report["nativeExcel"] = JsonSerializer.SerializeToNode(nativeExcel.State);
         report["renderCache"] = JsonSerializer.SerializeToNode(renders.State);
         return new { success = true, requestId = Guid.NewGuid().ToString("N"), data = report, error = (object?)null };
@@ -188,7 +183,7 @@ public partial class Tools(FilePolicy policy) : IDisposable
             var artifact = await Pdf.RenderAsync(pdf, Path.Combine(artifacts!.DirectoryPath, "preview.png"));
             source.Verify();
             cancellationToken.ThrowIfCancellationRequested();
-            return Contract.Result(id, new { source = new { path = source.Path, revision = source.Revision, location = kind == "word" ? "page:1" : "sheet:1!" + range }, artifact = new { id = artifacts.Id, mimeType = "image/png", artifact.Width, artifact.Height, artifact.PageCount, retention = "inline only; temporary files deleted after response construction" }, native = native.RootElement.Clone(), method = "native print-layout first page â†’ PDF â†’ Windows.Data.Pdf" }, image: ImageContentBlock.FromBytes(await File.ReadAllBytesAsync(artifact.Path), "image/png"));
+            return Contract.Result(id, new { source = new { path = source.Path, revision = source.Revision, location = kind == "word" ? "page:1" : "sheet:1!" + range }, artifact = new { id = artifacts.Id, mimeType = "image/png", artifact.Width, artifact.Height, artifact.PageCount, retention = "inline only; temporary files deleted after response construction" }, native = native.RootElement.Clone(), method = "native print-layout first page Ã¢â€ â€™ PDF Ã¢â€ â€™ Windows.Data.Pdf" }, image: ImageContentBlock.FromBytes(await File.ReadAllBytesAsync(artifact.Path), "image/png"));
         }
         catch (Exception e) { return Contract.Result(id, error: e); }
         finally { source?.Dispose(); artifacts?.Dispose(); }

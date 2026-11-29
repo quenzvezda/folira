@@ -57,7 +57,8 @@ public static class RenderVerification
         if (leaseOnly) { await TargetedLease(directory); return; }
         if (clippingOnly) { using var reviewTools = new Tools(new FilePolicy([directory])); await Clipping(reviewTools, directory); return; }
         string pdf = Path.Combine(directory, "direct-pages.pdf"); PdfFixture(pdf); string original = Revision(pdf);
-        using var tools = new Tools(new FilePolicy([directory]));
+        var policy = new FilePolicy([directory]);
+        using var tools = new Tools(policy);
         var first = Data(await tools.RenderPages(pdf, [2, 1], 900, 600));
         Check(first.GetProperty("target").GetProperty("pdfPageCount").GetInt32() == 3 && first.GetProperty("artifacts")[0].GetProperty("page").GetInt32() == 2, "direct PDF explicit nonfirst page and requested order");
         var a = first.GetProperty("artifacts")[0]; var b = first.GetProperty("artifacts")[1];
@@ -70,7 +71,7 @@ public static class RenderVerification
         using (var write = new FileStream(pdf, FileMode.Append)) write.Write("\n% revision change\n"u8);
         Error(await tools.GetRenderArtifact(Artifact(first)), "stale_artifact");
         var changed = Data(await tools.RenderPages(pdf, [2, 1], 900, 600)); Check(!changed.GetProperty("cache").GetProperty("hit").GetBoolean() && Artifact(changed) != Artifact(first), "fresh source hash invalidates old preview even without expectedRevision");
-        Data(await tools.ClearRenderCache()); Error(await tools.GetRenderArtifact(Artifact(changed)), "artifact_unavailable"); Check(Directory.GetDirectories(directory, ".folira-*").Length == 0, "clear removes known cached artifacts and source locks are absent");
+        Data(await tools.ClearRenderCache()); Error(await tools.GetRenderArtifact(Artifact(changed)), "artifact_unavailable"); Check(policy.InternalDirectories.ToArray().Length == 0, "clear removes known cached artifacts and source locks are absent");
         string broken = Path.Combine(directory, "corrupt.pdf"); File.WriteAllText(broken, "%PDF-broken"); Error(await tools.RenderPages(broken, [1]), "invalid_pdf");
         string oversized = Path.Combine(directory, "oversized.pdf"); using (var stream = new FileStream(oversized, FileMode.CreateNew)) stream.SetLength(Pdf.MaxBytes + 1); Error(await tools.RenderPages(oversized, [1]), "pdf_limit"); File.Delete(oversized);
         Error(await tools.RenderPages(Path.Combine(Path.GetDirectoryName(directory)!, "outside.pdf"), [1]), "out_of_root");
@@ -92,7 +93,7 @@ public static class RenderVerification
             Environment.SetEnvironmentVariable("FOLIRA_DISABLE_OFFICE", "0"); Office.NativeQuarantined = true;
             if (Type.GetTypeFromProgID("Excel.Application") is not null)
             {
-                int stageCount = Directory.GetDirectories(directory, ".folira-*").Length;
+                int stageCount = policy.InternalDirectories.ToArray().Length;
                 tools.Renders.SnapshotReady = snapshot =>
             {
                 bool writeBlocked = false, renameBlocked = false;
@@ -102,7 +103,7 @@ public static class RenderVerification
             };
                 try { Error(await tools.RenderRange(x, "Data", "A1:B2"), "cleanup_unknown"); }
                 finally { tools.Renders.SnapshotReady = null; }
-                Check(Directory.GetDirectories(directory, ".folira-*").Length == stageCount, "preexisting native quarantine does not leak an unstarted request's artifact lease");
+                Check(policy.InternalDirectories.ToArray().Length == stageCount, "preexisting native quarantine does not leak an unstarted request's artifact lease");
                 using var unlocked = File.Open(x, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
             }
             else Console.WriteLine("SKIP: render-specific prior-quarantine probe requires registered Excel; no activation is performed.");
@@ -114,16 +115,16 @@ public static class RenderVerification
         Check(JsonSerializer.SerializeToElement(tools.GetCapabilities()).GetProperty("data").GetProperty("renderCache").GetProperty("entries").GetInt32() == 16 && JsonSerializer.SerializeToElement(tools.GetCapabilities()).GetProperty("data").GetProperty("renderCache").GetProperty("bytes").GetInt64() <= RenderService.MaxCacheBytes, "render cache enforces entry and aggregate byte bounds");
         Data(await tools.ClearRenderCache());
         var tamper = Data(await tools.RenderPages(pdf, [1], 64, 64));
-        string png = Directory.GetFiles(Directory.GetDirectories(directory, ".folira-*").Single(), "page-0.png").Single(); File.WriteAllBytes(png, [1, 2, 3]);
+        string png = Directory.GetFiles(policy.InternalDirectories.ToArray().Single(), "page-0.png").Single(); File.WriteAllBytes(png, [1, 2, 3]);
         Error(await tools.GetRenderArtifact(Artifact(tamper)), "artifact_changed"); Data(await tools.ClearRenderCache());
         var pdfTamper = Data(await tools.RenderPages(pdf, [1], 100, 100));
-        string privatePdf = Directory.GetFiles(Directory.GetDirectories(directory, ".folira-*").Single(), "source.pdf").Single();
+        string privatePdf = Directory.GetFiles(policy.InternalDirectories.ToArray().Single(), "source.pdf").Single();
         using (var append = new FileStream(privatePdf, FileMode.Append)) append.Write("\n% changed cache\n"u8);
         var repairedPdf = Data(await tools.RenderPages(pdf, [2], 110, 110));
         Check(!repairedPdf.GetProperty("cache").GetProperty("pdfReused").GetBoolean(), "tampered cross-page PDF cache is evicted and regenerated");
         Data(await tools.ClearRenderCache());
         var exactTamper = Data(await tools.RenderPages(pdf, [1], 100, 100));
-        string exactPng = Directory.GetFiles(Directory.GetDirectories(directory, ".folira-*").Single(), "page-0.png").Single(); File.WriteAllBytes(exactPng, [1, 2, 3]);
+        string exactPng = Directory.GetFiles(policy.InternalDirectories.ToArray().Single(), "page-0.png").Single(); File.WriteAllBytes(exactPng, [1, 2, 3]);
         var repairedExact = Data(await tools.RenderPages(pdf, [1], 100, 100));
         Check(!repairedExact.GetProperty("cache").GetProperty("hit").GetBoolean() && Artifact(exactTamper) != Artifact(repairedExact), "corrupt exact cache is rebuilt and reported as a miss");
         Data(await tools.ClearRenderCache());
@@ -186,7 +187,8 @@ public static class RenderVerification
     }
     static async Task TargetedLease(string directory)
     {
-        using var tools = new Tools(new FilePolicy([directory]));
+        var policy = new FilePolicy([directory]);
+        using var tools = new Tools(policy);
         string word = Path.Combine(directory, "lease.docx"), book = Path.Combine(directory, "lease.xlsx");
         Data(await tools.CreateWord(word, new([new("title", "Immutable native snapshot"), new("paragraph", "Synthetic Word source under an exact revision read lease.")])));
         Data(await tools.CreateWorkbook(book, new([new("Unused", [new("A1", text: "Not selected")]), new("Review", [new("A1", text: "Immutable snapshot"), new("B2", number: 12.5)])])));
@@ -202,7 +204,7 @@ public static class RenderVerification
         Check(wordImage.GetProperty("native").GetProperty("printLinkUpdatesDisabled").GetBoolean() && wordImage.GetProperty("native").GetProperty("printFieldUpdatesDisabled").GetBoolean(), "native Word reports disabled print-time link/field updates");
         var excelImage = Data(await tools.RenderRange(book, "Review", "A1:C5")); await Save(tools, excelImage, Path.Combine(directory, "lease-excel.png"));
         Check(checkedSnapshots == 2 && Revision(word) == wordRevision && Revision(book) == bookRevision, "Word/Excel snapshot leases preserve sources and native rendering succeeds");
-        Data(await tools.ClearRenderCache()); Check(Directory.GetDirectories(directory, ".folira-*").Length == 0, "completed native snapshot leases and artifact directories release cleanly");
+        Data(await tools.ClearRenderCache()); Check(policy.InternalDirectories.ToArray().Length == 0, "completed native snapshot leases and artifact directories release cleanly");
     }
     static async Task Clipping(Tools tools, string directory)
     {

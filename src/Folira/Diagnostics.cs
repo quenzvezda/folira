@@ -10,10 +10,9 @@ public static class Diagnostics
     public static string Version => typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
     public static int Config(string[] args)
     {
-        if (args.Length != 2 || args[0] != "--root") throw new ArgumentException("Expected config --root <absolute-existing-directory>");
-        _ = new FilePolicy([args[1]]);
-        // A neutral launch descriptor; product-specific wrappers are documented separately.
-        Console.WriteLine(JsonSerializer.Serialize(new { command = Path.Combine(AppContext.BaseDirectory, "folira.exe"), args = new[] { "serve", "--root", args[1] }, transport = "stdio", note = "Launch descriptor only; does not modify any client configuration." }, Program.Json));
+        var options = AccessOptions.Parse(args);
+        _ = options.CreatePolicy();
+        Console.WriteLine(JsonSerializer.Serialize(new { command = Path.Combine(AppContext.BaseDirectory, "folira.exe"), args = new[] { "serve" }.Concat(options.Arguments).ToArray(), transport = "stdio", note = "Launch descriptor only; does not modify any client configuration." }, Program.Json));
         return 0;
     }
     public static void ValidateDoctor(string[] args)

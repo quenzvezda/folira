@@ -18,6 +18,8 @@ try {
     New-Item -ItemType Directory (Join-Path $destination 'licenses') | Out-Null
     Copy-Item LICENSE,THIRD-PARTY-NOTICES.txt,README.md,ROADMAP.md,CONTRIBUTING.md $destination
     New-Item -ItemType Directory (Join-Path $destination 'docs') | Out-Null
+    New-Item -ItemType Directory (Join-Path $destination 'scripts') | Out-Null
+    Copy-Item scripts/register-claude.ps1 (Join-Path $destination 'scripts')
     Copy-Item docs/* (Join-Path $destination 'docs')
     Copy-Item third_party/* (Join-Path $destination 'licenses')
     $assets = Get-Content src/Folira/obj/project.assets.json -Raw | ConvertFrom-Json -AsHashtable

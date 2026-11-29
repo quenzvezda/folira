@@ -6,6 +6,8 @@ try {
     $binaryPath = [IO.Path]::GetFullPath($Binary)
     $output = Join-Path $repo ('artifacts/check-' + [guid]::NewGuid().ToString('N'))
     $native = @(); if ($Office) { $native = @('--office') }
+    & $binaryPath access-test (Join-Path $output 'access')
+    if ($LASTEXITCODE) { throw 'Access policy tests failed' }
     & $binaryPath foundation-test (Join-Path $output 'foundation')
     if ($LASTEXITCODE) { throw 'Foundation tests failed' }
     & $binaryPath reading-test (Join-Path $output 'reading')

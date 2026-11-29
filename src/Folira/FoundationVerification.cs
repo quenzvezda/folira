@@ -27,12 +27,12 @@ public static class FoundationVerification
         try { _ = new FilePolicy([]); } catch (FoliraException e) { noRoots = e.Code == "roots_required"; }
         try { _ = new FilePolicy([Path.Combine(directory, "missing-root")]); } catch (FoliraException e) { invalidRoot = e.Code == "invalid_root"; }
         Check(noRoots && invalidRoot, "missing/invalid configured roots rejected");
-        var noRootInfo = Office.StartInfo("serve"); noRootInfo.Environment.Remove("FOLIRA_ROOTS");
+        var noRootInfo = Office.StartInfo("serve", "--access", "restricted"); noRootInfo.Environment.Remove("FOLIRA_ROOTS");
         using (var noRoot = Process.Start(noRootInfo)!)
         {
             string noRootOut = await noRoot.StandardOutput.ReadToEndAsync(), noRootErr = await noRoot.StandardError.ReadToEndAsync();
             await noRoot.WaitForExitAsync();
-            Check(noRoot.ExitCode != 0 && noRootOut.Length == 0 && noRootErr.Contains("roots_required"), "serve without roots fails closed on stderr");
+            Check(noRoot.ExitCode != 0 && noRootOut.Length == 0 && noRootErr.Contains("roots_required"), "restricted serve without allows fails closed on stderr");
         }
         var policy = new FilePolicy([root]); var tools = new Tools(policy);
         string path = Path.Combine(root, "synthetic.xlsx");

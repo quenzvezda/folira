@@ -61,12 +61,26 @@ public static class Contract
 public sealed class FilePolicy
 {
     public string[] Roots { get; }
-    public FilePolicy(IEnumerable<string> roots)
+    public string[] Denied { get; }
+    public bool LocalAccess { get; }
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> internalPaths = new(StringComparer.OrdinalIgnoreCase);
+    public FilePolicy(IEnumerable<string> roots) : this(false, roots, []) { }
+    public FilePolicy(bool localAccess, IEnumerable<string> allow, IEnumerable<string> deny)
     {
-        Roots = roots.Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (Roots.Length == 0) throw new FoliraException("roots_required", "No file-access roots configured.", "Pass serve --root <absolute-directory> (repeatable), or FOLIRA_ROOTS separated by semicolons.");
+        LocalAccess = localAccess;
+        Roots = allow.Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        Denied = deny.Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (!localAccess && Roots.Length == 0) throw new FoliraException("roots_required", "Restricted access requires an allowlist.", "Pass --allow or --root with an existing absolute directory, or select --access local.");
         foreach (string root in Roots) { if (!Directory.Exists(root)) throw new FoliraException("invalid_root", "Configured root directory does not exist.", "Create or choose an existing regular local directory."); using var guard = PathGuard.Open(root, true); }
     }
+    static bool Within(string path, string root) => path.Equals(root, StringComparison.OrdinalIgnoreCase) || path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    internal string[] InternalDirectories => internalPaths.Keys.ToArray();
+    internal string InternalParent
+    {
+        get { string parent = Canonical(Path.GetTempPath()); if (parent == Path.GetPathRoot(parent)) throw new FoliraException("invalid_cache", "Internal cache cannot use a drive root.", "Configure a regular user temporary directory."); return parent; }
+    }
+    internal void RegisterInternal(string path) => internalPaths.TryAdd(path, 0);
+    internal void UnregisterInternal(string path) => internalPaths.TryRemove(path, out _);
     internal static string Canonical(string path)
     {
         if (string.IsNullOrWhiteSpace(path) || !Regex.IsMatch(path, @"^[A-Za-z]:[\\/]") || path.Length > 240 || path[2..].Contains(':') || path.Any(c => c < 32) || path.Contains('*') || path.Contains('?'))
@@ -74,13 +88,20 @@ public sealed class FilePolicy
         var parts = path[3..].Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
         if (parts.Any(p => p is "." or ".." || p.EndsWith(' ') || p.EndsWith('.') || Regex.IsMatch(p, @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", RegexOptions.IgnoreCase)))
             throw new FoliraException("invalid_path", "Traversal, ambiguous names and device names are refused.", "Use a canonical absolute path.");
-        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        string full = Path.GetFullPath(path);
+        if (new DriveInfo(Path.GetPathRoot(full)!).DriveType == DriveType.Network)
+            throw new FoliraException("unsupported_volume", "Mapped network drives are not local-file access.", "Copy the document to a regular local drive; UNC and mapped shares remain unsupported.");
+        return Path.TrimEndingDirectorySeparator(full);
     }
     public string Authorize(string path)
     {
         path = Canonical(path);
-        if (!Roots.Any(root => path.Equals(root, StringComparison.OrdinalIgnoreCase) || path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
-            throw new FoliraException("out_of_root", "The requested path is outside configured roots.", "Choose a file inside a server-authorized root.");
+        if (internalPaths.Keys.Any(root => Within(path, root)))
+            throw new FoliraException("internal_path", "Server-owned internal cache is not a public document path.", "Use the render artifact retrieval tool or an explicit persisted export.");
+        if (Denied.Any(root => Within(path, root)))
+            throw new FoliraException("access_denied", "The requested path is denied by server policy.", "Choose a path outside configured deny rules.");
+        if (!LocalAccess && !Roots.Any(root => Within(path, root)))
+            throw new FoliraException("out_of_root", "The requested path is outside configured allow rules.", "Choose a file inside a server-authorized allow directory.");
         return path;
     }
     public SourceLease OpenRenderSource(string path, string? expectedRevision = null)
@@ -148,6 +169,7 @@ public sealed class PathGuard : IDisposable
         {
             if (!GetFileInformationByHandle(h, out var info)) throw new IOException("Cannot inspect source");
             if ((info.Attributes & 0x400) != 0) throw new FoliraException("reparse_point", "Reparse source files are refused.", "Use a regular saved file.");
+            if ((info.Attributes & (0x1000 | 0x40000 | 0x400000)) != 0) throw new FoliraException("offline_file", "Offline or recall-on-access source is unsupported.", "Use a regular locally available file outside cloud reparse directories.");
             return new FileStream(h, FileAccess.Read);
         }
         catch { h.Dispose(); throw; }
@@ -200,15 +222,20 @@ public sealed class ArtifactLease : IDisposable
     public bool Retain { get; set; }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool CreateDirectory(string path, IntPtr security);
+    readonly FilePolicy policy;
+    readonly bool internalCache;
     public ArtifactLease(FilePolicy policy, string? parentPath = null)
     {
-        string parent = policy.Authorize(parentPath ?? policy.Roots[0]);
+        this.policy = policy;
+        internalCache = parentPath is null;
+        string parent = internalCache ? policy.InternalParent : policy.Authorize(parentPath!);
         guard = PathGuard.Open(parent, true);
         DirectoryPath = Path.Combine(parent, ".folira-" + Id);
         try
         {
             if (!CreateDirectory(DirectoryPath, IntPtr.Zero)) throw new IOException("Cannot exclusively create artifact directory");
             directoryGuard = PathGuard.Open(DirectoryPath, true);
+            if (internalCache) policy.RegisterInternal(DirectoryPath);
         }
         catch { guard.Dispose(); throw; }
     }
@@ -221,6 +248,7 @@ public sealed class ArtifactLease : IDisposable
             foreach (string name in new[] { "page-0.png", "page-1.png", "page-2.png", "page-3.png", "page-4.png", "page-5.png", "page-6.png", "page-7.png", "source.pdf", "preview.pdf", "preview.png", "working.xlsx", "working.docx", "source.xlsx", "source.docx", "calculated.xlsx", "working-" + Id + ".xlsx" }) File.Delete(Path.Combine(DirectoryPath, name));
             directoryGuard.Dispose();
             System.IO.Directory.Delete(DirectoryPath, false);
+            if (internalCache) policy.UnregisterInternal(DirectoryPath);
         }
         catch { Console.Error.WriteLine("{\"level\":\"warning\",\"code\":\"artifact_cleanup_failed\"}"); }
         directoryGuard.Dispose();

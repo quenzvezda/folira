@@ -1,6 +1,6 @@
 # M6 readiness evidence
 
-Status: **in progress; unsigned local 0.1.0-preview.3 readiness candidate**, recorded2026-11-29. This is not a first public release and does not satisfy every M6 gate. Synthetic saved files only. No user Office documents, internal business data, global installs, user MCP configuration changes, commits, pushes or public publication were part of this work.
+Status: **in progress; unsigned local 0.1.0-preview.4 readiness candidate**, recorded2026-11-29. This is not a first public release and does not satisfy every M6 gate. Synthetic saved files only. No user Office documents, internal business data, global installs, user MCP configuration changes, commits, pushes or public publication were part of this work.
 
 ## Gate checklist
 
@@ -175,3 +175,9 @@ No engine behavior was changed from this report alone. Proposed priorities are o
 ## Preview.3 follow-up
 
 Compact direct/native reads, optional blank omission, configurable byte pagination and typed ISO calendar-day lookup are implemented and validated as described in [preview.3 evidence and migration](PREVIEW3-EVIDENCE.md). Distribution now requires committed clean source by default. These usability changes do not close the remaining product/adverse-lifecycle gates. Existing preview ZIPs remain unchanged.
+
+## Preview.4 access and registration
+
+Default local access, optional deny rules, restricted allow rules with deny precedence and compatible --root are implemented; see [policy/migration](ACCESS.md). UNC/mapped-network, reparse, offline/recall and existing path/revision/ownership/checkpoint guards remain. Implicit caches moved outside document roots into guarded per-user temp; explicit publication stages remain destination-adjacent. Tests now track owned temporary directories so tamper/cleanup assertions remain meaningful. Full regression passed on check/finalcheck, including access conflicts, cross-folder copy/compare and artifact source reauthorization. Final access SDK tests exercise actual no-root stdio startup and cross-folder copy. Native SDK compact/read/cache reuse/close is tested separately. Registrar user/project/local/update/WhatIf/rollback preservation tests passed against isolated CLI settings; actual user MCP configuration was not edited. No actual OneDrive provider or mapped-network fixture is certified. Older ZIPs remain unchanged; all prior unvalidated M6 gates remain open.
+
+Preview.4 final access SDK/native checks passed on `artifacts/publish/m6-preview4-precommit`: actual no-root stdio startup/cross-folder copy, exact native Excel reuse/close, immutable Word/Excel render snapshots and temporary cleanup. Full finalcheck regression evidence is `artifacts/check-8be039a1e96f4de7838ec7e601aabe9d`. Registrar engine prevalidation plus real isolated user add/update preservation passed after its final edit. Actual cloud-provider/mapped-share/ACL-denial environments remain unvalidated; explicit guards are retained, not claims of universal compatibility.
