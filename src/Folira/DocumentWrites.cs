@@ -1,0 +1,201 @@
+using System.ComponentModel;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+
+namespace Folira;
+
+// Lower-case property names are intentional: the MCP input schema and JSON agree.
+public record CellStyle(string? numberFormat = null, string? font = null, double? fontSize = null, bool? bold = null, string? fontColor = null, string? fill = null, string? border = null, string? horizontal = null, bool? wrap = null);
+public record CellInput(string address, string? text = null, double? number = null, bool? boolean = null, string? formula = null, CellStyle? style = null, bool clear = false);
+public record ColumnInput(int column, double width);
+public record TableInput(string name, string range);
+public record SheetInput(string name, CellInput[] cells, ColumnInput[]? columns = null, int freezeRows = 0, int freezeColumns = 0, TableInput[]? tables = null);
+public record WorkbookInput(SheetInput[] sheets, string preset = "report");
+public record WordBlock(string type, string? text = null, int level = 1, string[][]? rows = null, string? imagePath = null, string? expectedImageRevision = null, double widthInches = 4, double heightInches = 3);
+public record WordInput(WordBlock[] blocks, string preset = "report", double? marginInches = null, string? header = null, string? footer = null, bool? pageNumbers = null);
+public record WordEdit(string locator, WordBlock replacement);
+
+public sealed class WriteRecoveryException(string state, string output, string? checkpoint, string? stage, string? expectedPreviousRevision, string? preparedOutputRevision, Exception cause)
+    : Exception("Document publication did not complete; inspect recovery paths.", cause)
+{
+    public object Recovery => new { state, outputPath = output, checkpointPath = checkpoint, stagedPath = stage, expectedPreviousRevision, preparedOutputRevision, instruction = "Inspect hashes before retrying. Checkpoint contains the previous file; restore only to an absent destination or use a new explicit output path. No automatic rollback or deletion is attempted." };
+}
+
+// Holds DELETE plus read access with zero sharing, so hash and rename concern the same
+// file identity. There is deliberately no unlock/hash/path-replace sequence.
+internal sealed class RevisionTarget : IDisposable
+{
+    readonly FileStream stream;
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetFileInformationByHandle(SafeFileHandle handle, int type, IntPtr information, uint size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle handle, out Info information);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Info { public uint Attributes; public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written; public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow; }
+    public RevisionTarget(string path, string expected)
+    {
+        var handle = CreateFile(path, 0x80010000, 0, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+        if (handle.IsInvalid) { handle.Dispose(); throw new IOException("Cannot exclusively lock revision target"); }
+        try
+        {
+            if (!GetFileInformationByHandle(handle, out var info) || (info.Attributes & 0x410) != 0) throw new FoliraException("reparse_point", "Revision target must be a regular file.", "Choose a regular saved working copy.");
+            stream = new FileStream(handle, FileAccess.Read);
+            if (stream.Length > Contract.MaxSourceBytes) throw new InvalidDataException("Target too large");
+            string revision = "sha256:" + Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+            if (revision != expected) throw new FoliraException("stale_revision", "Working copy changed before publication.", "Read the current file and use its revision.");
+        }
+        catch { handle.Dispose(); throw; }
+    }
+    public void Checkpoint(string destination)
+    {
+        byte[] name = Encoding.Unicode.GetBytes(destination);
+        int rootOffset = IntPtr.Size == 8 ? 8 : 4, lengthOffset = rootOffset + IntPtr.Size, nameOffset = lengthOffset + 4;
+        IntPtr buffer = Marshal.AllocHGlobal(nameOffset + name.Length + 2);
+        try
+        {
+            for (int i = 0; i < nameOffset + name.Length + 2; i++) Marshal.WriteByte(buffer, i, 0);
+            Marshal.WriteInt32(buffer, lengthOffset, name.Length);
+            Marshal.Copy(name, 0, buffer + nameOffset, name.Length);
+            if (!SetFileInformationByHandle(stream.SafeFileHandle, 3, buffer, (uint)(nameOffset + name.Length + 2))) throw new IOException("Handle-bound checkpoint rename failed", new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+    public void Dispose() => stream.Dispose();
+}
+
+public sealed class DocumentWrites(FilePolicy policy, NativeExcel native) : IDisposable
+{
+    readonly SemaphoreSlim lane = new(1, 1);
+    volatile bool disposed;
+    internal Action<string, string>? AfterCheckpoint { get; set; }
+    internal Action<string>? BeforeCommit { get; set; }
+    static void RevisionRequired(string? revision) { if (string.IsNullOrEmpty(revision)) throw new ArgumentException("An expectedRevision is required"); }
+    public async Task<object> Write(string outputPath, string extension, string? sourcePath, string? expectedRevision, bool overwrite, CancellationToken ct, Func<string?, string, Task> build)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        string destination = policy.Authorize(outputPath);
+        await lane.WaitAsync(ct);
+        ArtifactLease? artifacts = null;
+        string? checkpoint = null, staged = null, sourceRevision = null, preparedRevision = null;
+        bool checkpointed = false, committed = false;
+        try
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            ReadingPackage.Kind(destination, extension);
+            string? source = sourcePath is null ? null : policy.Authorize(sourcePath);
+            bool same = source is not null && source.Equals(destination, StringComparison.OrdinalIgnoreCase);
+            if (source is not null) { ReadingPackage.Kind(source, extension); RevisionRequired(expectedRevision); }
+            if (same && !overwrite) throw new FoliraException("overwrite_required", "Same-copy revision requires overwrite=true.", "Set overwrite=true and expectedRevision, or provide a distinct outputPath.");
+            if (overwrite && !same) throw new ArgumentException("Overwrite is supported only for revision-checked same-copy edits");
+            using var parent = PathGuard.Open(Path.GetDirectoryName(destination)!, true);
+            if (!same && File.Exists(destination)) throw new FoliraException("output_exists", "Output exists; publication never replaces an unrelated file.", "Choose a new output path.");
+            artifacts = new ArtifactLease(policy, Path.GetDirectoryName(destination));
+            staged = Path.Combine(artifacts.DirectoryPath, "working" + extension);
+            using (var lease = source is null ? null : policy.OpenSource(source, expectedRevision))
+            {
+                sourceRevision = lease?.Revision;
+                string? snapshot = null;
+                if (lease is not null)
+                {
+                    snapshot = Path.Combine(artifacts.DirectoryPath, "source" + extension);
+                    using (var copy = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { lease.Stream.CopyTo(copy); copy.Flush(true); }
+                }
+                await build(snapshot, staged);
+                lease?.Verify();
+            }
+            string revision;
+            using (var verify = policy.OpenSource(staged))
+            {
+                using var zip = ReadingPackage.Open(staged);
+                _ = ReadingPackage.Load(zip, extension == ".xlsx" ? "xl/workbook.xml" : "word/document.xml");
+                revision = verify.Revision; preparedRevision = revision;
+                verify.Verify();
+            }
+            ct.ThrowIfCancellationRequested();
+            BeforeCommit?.Invoke(destination);
+            ct.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (same)
+            {
+                checkpoint = policy.Authorize(Path.Combine(Path.GetDirectoryName(destination)!, ".folira-checkpoint-" + Guid.NewGuid().ToString("N") + extension));
+                using (var held = new RevisionTarget(destination, expectedRevision!))
+                {
+                    held.Checkpoint(checkpoint);
+                    checkpointed = true;
+                    AfterCheckpoint?.Invoke(destination, checkpoint);
+                    ct.ThrowIfCancellationRequested();
+                    ObjectDisposedException.ThrowIf(disposed, this);
+                    File.Move(staged, destination, false);
+                    committed = true;
+                }
+                using var old = policy.OpenSource(checkpoint, expectedRevision);
+                old.Verify();
+            }
+            else { File.Move(staged, destination, false); committed = true; }
+            using (var final = policy.OpenSource(destination, revision)) final.Verify();
+            ct.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(disposed, this);
+            return new { source = source is null ? null : new { path = source, revision = sourceRevision }, output = new { path = destination, revision }, checkpoint = checkpoint is null ? null : new { path = checkpoint, revision = expectedRevision, retention = "retained until explicitly deleted by the user; ordinary document tools can read/copy it" }, publication = same ? "exclusive handle-bound checkpoint rename, then nonoverwrite publication; brief path gap, no atomic compare-and-swap claim" : "verified staged file, nonoverwrite publication", calculation = extension == ".xlsx" ? "When formulas exist: successful native full recalculation followed by verified scalar cache transplantation into the original supported package; external values are not refreshed" : null };
+        }
+        catch (Exception e) when (checkpointed || committed)
+        {
+            if (artifacts is not null) artifacts.Retain = true;
+            throw new WriteRecoveryException(committed ? "publication_occurred_but_completion_unconfirmed" : "previous_file_checkpointed_publication_failed", destination, checkpoint, staged, expectedRevision, preparedRevision, e);
+        }
+        finally { artifacts?.Dispose(); lane.Release(); }
+    }
+    // Do not dispose the managed gate while a request may release it. No WaitHandle
+    // is allocated. Closed-state checks reject queued/new work and preserve recovery
+    // reporting if shutdown races the checkpoint/publication boundary.
+    public void Dispose() => disposed = true;
+    public async Task Recalculate(string path, string sheet, CancellationToken ct)
+    {
+        using (var zip = ReadingPackage.Open(path))
+            if (!zip.Entries.Where(e => e.FullName.StartsWith("xl/") && e.FullName.EndsWith(".xml")).Any(e => ReadingPackage.Load(zip, e.FullName).Descendants(ReadingPackage.S + "f").Any())) return;
+        string fresh = Path.Combine(Path.GetDirectoryName(path)!, "calculated.xlsx");
+        await native.ReadAsync(path, sheet, "A1", false, null, ct, fresh);
+        PackageWriter.TransferCalculation(path, fresh);
+        File.Delete(fresh);
+    }
+}
+
+public partial class Tools
+{
+    readonly object writeGate = new();
+    DocumentWrites? writeService;
+    bool toolsDisposed;
+    internal DocumentWrites Writes { get { lock (writeGate) { ObjectDisposedException.ThrowIf(toolsDisposed, this); return writeService ??= new(policy, nativeExcel); } } }
+    async Task<CallToolResult> WriteGuard(Func<Task<object>> action)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        try { return Contract.Result(id, await action()); }
+        catch (WriteRecoveryException e) { return Contract.Result(id, new { recovery = e.Recovery }, new FoliraException("write_recovery_required", e.Message, "Inspect recovery paths and revisions before retrying.")); }
+        catch (Exception e) { return Contract.Result(id, error: e); }
+    }
+    [McpServerTool(Name = "create_working_copy"), Description("Copy a saved XLSX/DOCX unchanged to a distinct absent outputPath. Requires source expectedRevision; returns both identities. No Office activation or transformation; unknown features preserved byte-for-byte.")]
+    public Task<CallToolResult> CreateWorkingCopy(string path, string outputPath, string expectedRevision, CancellationToken cancellationToken = default)
+        => WriteGuard(() => Writes.Write(outputPath, Path.GetExtension(path).ToLowerInvariant(), path, expectedRevision, false, cancellationToken, (source, output) => { File.Copy(source!, output, false); return Task.CompletedTask; }));
+    [McpServerTool(Name = "create_workbook"), Description("Create bounded XLSX from structured sheets/cells/tables/styles; presets plain/report/compact. Optional templatePath+expectedTemplateRevision seeds a validated supported workbook then applies sheet cell updates. Formula-bearing outputs require native Excel recalculation; no stale-cache publication. Output must be absent. Max20 requested sheets/10000 cells/32 tables, 1M aggregate text chars; cell text32767/formula8192 chars; no raw XML.")]
+    public Task<CallToolResult> CreateWorkbook(string outputPath, WorkbookInput workbook, string? templatePath = null, string? expectedTemplateRevision = null, CancellationToken cancellationToken = default)
+        => WriteGuard(() => Writes.Write(outputPath, ".xlsx", templatePath, expectedTemplateRevision, false, cancellationToken, async (source, output) => { PackageWriter.Workbook(source, output, workbook, source is not null); await Writes.Recalculate(output, workbook.sheets[0].name, cancellationToken); }));
+    [McpServerTool(Name = "edit_workbook"), Description("Targeted XLSX cell value/formula/style and requested column/freeze/table changes. expectedRevision and explicit outputPath required. Default distinct output preserves source; same-copy revision requires overwrite=true and retains exact previous checkpoint. Refuses unsupported structures; all remaining formulas require successful native recalculation.")]
+    public Task<CallToolResult> EditWorkbook(string path, string outputPath, string expectedRevision, WorkbookInput changes, bool overwrite = false, CancellationToken cancellationToken = default)
+        => WriteGuard(() => Writes.Write(outputPath, ".xlsx", path, expectedRevision, overwrite, cancellationToken, async (source, output) => { PackageWriter.Workbook(source, output, changes, true); await Writes.Recalculate(output, changes.sheets[0].name, cancellationToken); }));
+    [McpServerTool(Name = "create_word"), Description("Create DOCX titles/headings/paragraphs/bullet or numbered lists/tables/embedded PNG-JPEG, margins/header/footer/PAGE field. Presets plain/report/compact. Optional validated templatePath+expectedTemplateRevision retains its blocks and appends requested blocks. Max1000 blocks/10000 table cells/16 images; paths root-guarded and image SHA256 required. Omitted template margins/footer/page settings are preserved; new documents default to1inch margins and PAGE footer. Output absent.")]
+    public Task<CallToolResult> CreateWord(string outputPath, WordInput document, string? templatePath = null, string? expectedTemplateRevision = null, CancellationToken cancellationToken = default)
+        => WriteGuard(() => Writes.Write(outputPath, ".docx", templatePath, expectedTemplateRevision, false, cancellationToken, (source, output) => { PackageWriter.Word(policy, source, output, document, null); return Task.CompletedTask; }));
+    [McpServerTool(Name = "edit_word"), Description("Replace revision-scoped main-body blocks (paragraph/table) by exact read_word locator word/document.xml#body/block/N using structured replacements, preserving other supported blocks/parts. expectedRevision+outputPath required; distinct output default. Same-copy overwrite=true retains checkpoint. Refuses fields (except Folira PAGE footer), revisions, unsupported package parts/structures. Inspect read_word first.")]
+    public Task<CallToolResult> EditWord(string path, string outputPath, string expectedRevision, WordEdit[] edits, bool overwrite = false, CancellationToken cancellationToken = default)
+        => WriteGuard(() => Writes.Write(outputPath, ".docx", path, expectedRevision, overwrite, cancellationToken, (source, output) => { PackageWriter.Word(policy, source, output, null, edits); return Task.CompletedTask; }));
+}
+
+
+

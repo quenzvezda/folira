@@ -4,7 +4,7 @@ A local-first MCP server for AI agents to read, search, create, edit, and render
 
 Folira aims to give agents structured document tools instead of requiring a new PowerShell or Python script for each task. It will combine direct file processing with native Microsoft Office automation when calculation or application layout is required.
 
-> **Status: experimental M3 native preview, locally validated.** Structured reading/comparison plus bounded native Excel reuse, display inspection and working-copy calculation are available. Creation/editing and general rendering remain later milestones. See [M3 evidence and limits](docs/M3-EVIDENCE.md), [M2 evidence](docs/M2-EVIDENCE.md), [M1 evidence](docs/M1-EVIDENCE.md), [M0 evidence](docs/M0-EVIDENCE.md) and the [roadmap](ROADMAP.md). Actual clean-host and product-client validation remain M6 gates.
+> **Status: experimental M4 creation/editing preview, locally validated.** Structured reading/comparison, native Excel reuse/calculation, bounded workbook/Word authoring and revision-checked working-copy edits are available. General render/review remains M5. See [M4 evidence and limits](docs/M4-EVIDENCE.md), [M3 evidence](docs/M3-EVIDENCE.md), [M2 evidence](docs/M2-EVIDENCE.md), [M1 evidence](docs/M1-EVIDENCE.md), [M0 evidence](docs/M0-EVIDENCE.md) and the [roadmap](ROADMAP.md). Actual clean-host and product-client validation remain M6 gates.
 
 ## Why Folira?
 
@@ -57,7 +57,7 @@ Folira MCP server
         +-- PDF and image rendering workers
 ```
 
-The planned primary stack is **C# and .NET**, using the C# MCP SDK. A supported .NET LTS release and document libraries will be selected during the technical prototype. Python is not a required runtime in the proposed architecture.
+The implementation uses **C# on .NET10 LTS** and the **official C# MCP SDK2.4.0**. Bounded direct readers/writers use standard ZIP/XML APIs; isolated Office COM workers provide native calculation/export, with Windows PDF rendering for previews. Python is not a required runtime.
 
 Backend selection will follow the requested semantics, not speed alone:
 
@@ -110,7 +110,7 @@ folira doctor --test-office  # Exercise Office using disposable test documents
 folira serve --root D:\Documents\Working  # Run stdio with an explicit local access root
 ```
 
-These commands exist in the experimental preview. The M2 direct tools and M3 native tools below add to `capabilities`, the retained M0 `read_document` convenience reader, and the limited native `render_document` prototype. The older convenience reader keeps its original extraction semantics; use the structured M2 tools for typed values and continuation.
+These commands exist in the experimental preview. The M2 reading, M3 native and M4 writing tools below add to `capabilities`, the retained M0 `read_document` convenience reader, and the limited native `render_document` prototype. The older convenience reader keeps its original extraction semantics; use the structured M2 tools for typed values and continuation.
 
 The setup workflow will distinguish Office registration from a successful live automation test. Without Office, validated direct-file capabilities should remain usable; native operations should explain the missing requirement. Startup checks cannot guarantee that every user document will work.
 
@@ -157,6 +157,47 @@ Read sessions are optional: pass the returned `sessionId` with the same source p
 
 Parser limits include 100 supported worksheets, 2 million scanned stored cells per worksheet, 32 MB per materialized metadata/Word-body XML part, 64000 characters per cell string/formula, and 4 million selected cell-string characters across ranges. Word tables are limited to 1000 rows/10000 cells with nesting depth 8 and 32 drawing images per paragraph. Package/JSON/image bounds still apply. These are a supported OpenXML subset rather than conformance validation: strict/alternative namespaces, escaped relationship targets and unsupported embedded formats are not general-purpose conversion support. No macros, external relationship fetches or recalculation are performed by these readers.
 
+## Create, edit, and revise
+
+M4 adds `create_workbook`, `create_word`, `create_working_copy`, `edit_workbook` and `edit_word`. Inputs are structured JSON, with no raw XML. New outputs must be absent and their existing parent directory must be inside an authorized root. All successful outputs include a SHA-256 revision.
+
+- Workbooks support typed cells, scalar formulas, tables, number formats, fonts, fills, borders, alignment, column widths and freeze panes. `plain`, `report` and `compact` presets provide a small baseline; individual styles override supported properties. Formula-bearing outputs require successful native Excel full recalculation. Verified scalar caches are transplanted into the original supported package; changed/shared/array/spill formula structures are refused. External values are not refreshed.
+- Word supports `title`, `heading`, `paragraph`, `bullet`, `numbered`, `table` and embedded PNG/JPEG `image` blocks, margins, headers/footers and PAGE fields. Image inputs require an authorized local path and SHA-256 revision. New documents default to one-inch margins and page numbers. Tables fit the section content width; image dimensions must fit its content area. Full multipage layout review remains M5.
+- `templatePath` plus `expectedTemplateRevision` seeds a supported existing document. Workbook input applies to existing named sheets; Word input appends blocks. Existing style definitions and omitted Word layout/header/footer/page-number settings are preserved. Missing requested title/heading styles are added. The presets are built-in styles, not template files or a template registry.
+- Start with `create_working_copy(path, outputPath, expectedRevision)` for a byte-identical copy. Targeted edits require `expectedRevision` and an explicit `outputPath`. A distinct output preserves its source. Revising the same path requires `overwrite=true`; a retained checkpoint contains the exact previous file. Word edit entries use the exact main-body `locator` returned by `read_word`, plus a structured `replacement` block.
+
+Same-copy publication exclusively locks and hashes the target, renames that held file into a unique checkpoint, then publishes without overwrite. There is a brief path gap; this is not atomic compare-and-swap or a crash-durable journal. Failure/cancellation after checkpointing returns `write_recovery_required` with paths, state, previous revision and prepared output revision. Inspect those hashes before retrying or restoring; Folira never rolls back over a concurrent newcomer. Checkpoints and failure stages remain on disk until the user explicitly removes them. New-file publication uses a same-volume nonoverwrite move after verification.
+
+Targeted transformation is intentionally conservative: unknown package parts, external relationships, macros/connections, charts/pivots, unsupported extensions, shared/array formulas, Word revisions/unsupported fields and structures are refused. Table header content changes and style overlays on cells inheriting row/column styles are also refused; value-only edits preserve that inheritance. Existing advanced documents can still be copied unchanged. No arbitrary-feature-preservation guarantee is made.
+
+For example, `create_workbook` accepts:
+
+```json
+{
+  "outputPath": "D:\\Documents\\Working\\report.xlsx",
+  "workbook": {
+    "preset": "report",
+    "sheets": [{
+      "name": "Data",
+      "cells": [
+        {"address": "A1", "text": "Item"},
+        {"address": "B1", "text": "Amount"},
+        {"address": "A2", "text": "ITEM-001"},
+        {"address": "B2", "number": 12.5, "style": {"numberFormat": "0.00"}},
+        {"address": "B3", "formula": "B2*2"}
+      ],
+      "columns": [{"column": 1, "width": 22}, {"column": 2, "width": 14}],
+      "freezeRows": 1,
+      "tables": [{"name": "Items", "range": "A1:B2"}]
+    }]
+  }
+}
+```
+
+`create_word` accepts `{"outputPath":"D:\\Documents\\Working\\report.docx","document":{"preset":"report","blocks":[{"type":"title","text":"Synthetic report"},{"type":"heading","text":"Status","level":1},{"type":"paragraph","text":"Ready for review."}],"header":"Synthetic report","footer":"Folira","pageNumbers":true}}`.
+
+Writing requests allow at most 20 requested sheets, 10000 cells and 32 new tables; aggregate workbook text/formula/style strings are limited to one million characters. Excel text/formula limits are 32767/8192 characters. Word allows 1000 blocks, 10000 table cells and 16 images per request; text is bounded to one million characters, images to 8 MB each. Transformation materializes at most 64 MB expanded package content and 16 MB per part; the original source/JSON/root bounds still apply. See [M4 evidence](docs/M4-EVIDENCE.md) for the precise subset and failure tests.
+
 ## Optional native Excel tools
 
 Ordinary structured reads and diagnostics never start Office. Call native tools only when native in-memory values, display properties or calculation are needed. These tools accept `.xlsx` and at most 200 selected cells per call.
@@ -173,7 +214,7 @@ Native values are in-memory results, not claims about the original XML cache. Ex
 
 Macro-enabled/VBA/XLM macro-sheet packages, connections and query tables are refused before activation. Native opens use force-disabled automation macros, disabled events and `UpdateLinks=0`; there is no explicit data refresh. External values may remain stale, and relative workbook links can be unresolved in snapshots. Recalculation refuses relative external workbook links because copying changes their base directory. It also conservatively refuses CELL/INFO calls with any arguments, including named/table formulas, because staging changes path identity; quoted formula strings are ignored by this token check. Other path-dependent formula semantics remain unvalidated. Office is not a network or hostile-document sandbox. Formula functions and embedded content have not received a general security/conformance validation.
 
-Recalculation stages under the destination parent directory, keeping final publication on the same volume. A destination parent must already exist and be inside an authorized root; no overwrite is supported. Source bytes remain unchanged, and the output retains the source automatic/manual calculation mode in the tested fixtures. Failed or cancelled save/publication results are reported as indeterminate; inspect the requested output path before retrying. Native Excel saves may normalize package XML and unsupported features are not covered by a general preservation guarantee. Full targeted editing/creation remains M4.
+Recalculation stages under the destination parent directory, keeping final publication on the same volume. A destination parent must already exist and be inside an authorized root; no overwrite is supported. Source bytes remain unchanged, and the output retains the source automatic/manual calculation mode in the tested fixtures. Failed or cancelled save/publication results are reported as indeterminate; inspect the requested output path before retrying. Native Excel saves may normalize package XML and unsupported features are not covered by a general preservation guarantee. The M4 authoring tools use the narrower preservation policy described above; they do not imply general native-save preservation.
 
 Persistent-worker commands share the serialized native lane with the existing render prototype. A failed/busy worker is discarded. A timeout/cancellation has a 90-second request bound followed by bounded recovery, which may extend response time. Recovery terminates only a proven owned Excel process using an opened process handle after PID, executable and creation-time checks, and stops its private worker. Unknown ownership/cleanup quarantines all native work and retains snapshots; direct tools stay available. A worker watchdog handles observed parent exit only after ownership proof. An activation hang before proof cannot safely authorize termination of an unknown Excel process. Fake fault tests model busy/crash/unresponsive/modal-like blocking; real hostile/modal Office fixtures remain M6 work.
 ## Development and contributions
@@ -194,7 +235,7 @@ Set `FOLIRA_DISABLE_OFFICE=1` for direct-only behavior. `doctor` checks registra
 
 The retained M1 render path uses one serialized lane per server. A 90-second timeout or cancellation after worker startup reports `workMayStillBeRunning: true`, retains its source/artifact leases and refuses another native operation until the original worker exits and pipes drain (and an unconfirmed owned Office process exits). If a native worker exits with unknown cleanup or malformed output, the instance latches the native lane unavailable and retains its leases for its lifetime; worker exit alone cannot prove Office cleanup. Direct reads remain usable. Cancellation before startup stops at that boundary. No blanket Office termination or speculative PID cleanup is performed. Stopping/restarting the server is not proof that Office stopped; its parent-exit/hung-COM hard recovery remains a later hardening gate. The M3 persistent Excel worker uses the separate ownership-safe recovery described above.
 
-Use fresh directories for `folira fixtures <directory> [rows]`, `folira foundation-test <directory>`, `folira reading-test <directory> [--skip-benchmark]`, `folira native-test <directory> [--office]`, `folira selftest <directory> [--office]`, or `folira benchmark <directory> [--office]`; fixture creation refuses existing outputs. `scripts/verify.ps1` runs foundation, M2 reading and M3 lifecycle/native regressions before the existing smoke and benchmark. M2 reading verification measures repeated hashing/read costs unless `--skip-benchmark` is supplied. Symbolic-link fixture checks print explicit PENDING when Windows denies link creation; junction checks still run. Only synthetic saved files have been exercised; see [M1 evidence and limitations](docs/M1-EVIDENCE.md).
+Use fresh directories for `folira fixtures <directory> [rows]`, `folira foundation-test <directory>`, `folira reading-test <directory> [--skip-benchmark]`, `folira native-test <directory> [--office]`, `folira writing-test <directory> [--office]`, `folira selftest <directory> [--office]`, or `folira benchmark <directory> [--office]`; fixture creation refuses existing outputs. `scripts/verify.ps1` runs foundation, M2 reading, M3 lifecycle/native and M4 writing regressions before the existing smoke and benchmark. M2 reading verification measures repeated hashing/read costs unless `--skip-benchmark` is supplied. Symbolic-link fixture checks print explicit PENDING when Windows denies link creation; junction checks still run. Only synthetic saved files have been exercised; see [M1 evidence and limitations](docs/M1-EVIDENCE.md).
 
 Documentation and public fixtures should use general workflows and synthetic or explicitly redistributable data. Do not submit credentials, connection strings, internal documents, or identifying business data in issues, logs, or test fixtures.
 

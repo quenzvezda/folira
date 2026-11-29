@@ -9,7 +9,7 @@ try {
     if ($LASTEXITCODE) { throw 'Publish failed' }
     $destination = [IO.Path]::GetFullPath($Output)
     New-Item -ItemType Directory -Force (Join-Path $destination 'licenses') | Out-Null
-    Copy-Item LICENSE,THIRD-PARTY-NOTICES.txt,README.md $destination
+    Copy-Item LICENSE,THIRD-PARTY-NOTICES.txt,README.md,ROADMAP.md $destination
     New-Item -ItemType Directory -Force (Join-Path $destination "docs") | Out-Null
     Copy-Item docs/* (Join-Path $destination "docs")
     Copy-Item third_party/* (Join-Path $destination 'licenses')

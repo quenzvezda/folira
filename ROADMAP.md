@@ -2,7 +2,7 @@
 
 This roadmap defines the intended first release and the evidence required to ship it. It is not a list of implemented features or a date commitment.
 
-**Current state:** M0 experimental implementation is locally exercised. Official MCP handshake/read/render, direct readers, isolated STA Office workers and baseline measurements pass on the development host. M0 is complete as a locally validated prototype by project decision on 2026-11-28. Actual clean-host validation is deferred to the M6 release gate. M1 is complete as a locally validated foundation; M2 is complete as a locally validated reading preview. M3 is complete as a locally validated native preview; M4–M6 remain pending. See [M3 evidence](docs/M3-EVIDENCE.md) for native cache/calculation/recovery limits. See [M2 evidence](docs/M2-EVIDENCE.md) for selected extraction, continuation, session and comparison limits. See [M1 evidence](docs/M1-EVIDENCE.md) for policy, lifecycle, and diagnostic verification limits. See [M0 evidence](docs/M0-EVIDENCE.md) and [sanitized baseline](docs/m0-baseline.json).
+**Current state:** M0 experimental implementation is locally exercised. Official MCP handshake/read/render, direct readers, isolated STA Office workers and baseline measurements pass on the development host. M0 is complete as a locally validated prototype by project decision on 2026-11-28. Actual clean-host validation is deferred to the M6 release gate. M1 is complete as a locally validated foundation; M2 is complete as a locally validated reading preview. M3 is complete as a locally validated native preview; M4 is complete as a locally validated bounded creation/editing preview; M5–M6 remain pending. See [M4 evidence](docs/M4-EVIDENCE.md) for supported authoring, preservation and checkpoint limits. See [M3 evidence](docs/M3-EVIDENCE.md) for native cache/calculation/recovery limits. See [M2 evidence](docs/M2-EVIDENCE.md) for selected extraction, continuation, session and comparison limits. See [M1 evidence](docs/M1-EVIDENCE.md) for policy, lifecycle, and diagnostic verification limits. See [M0 evidence](docs/M0-EVIDENCE.md) and [sanitized baseline](docs/m0-baseline.json).
 
 ## Product direction
 
@@ -108,7 +108,10 @@ Acceptance:
 - Recovery touches only owned processes and prevents reuse of a failed worker.
 - Idle cleanup and bounded open workbooks pass repeated-operation measurements.
 
-## M4 - Create, edit, and revise working copies
+## M4 - Create, edit, and revise working copies (complete locally)
+
+Locally validated 2026-11-29 with synthetic structured authoring, official SDK calls, stale-revision/checkpoint/failure tests and a small native Excel/Word creation smoke. Scope is an explicit simple OpenXML subset; advanced unsupported transformations are refused. Formula-bearing workbooks require native recalculation with verified scalar cache transplantation. Same-copy revision retains the previous file and has a documented recoverable path gap, without an atomic CAS/crash-durability claim. Full visual review and actual product-client/clean-host matrices remain M5/M6. See [M4 evidence](docs/M4-EVIDENCE.md).
+
 
 Work:
 

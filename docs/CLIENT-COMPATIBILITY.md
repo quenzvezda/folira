@@ -15,7 +15,7 @@ All product rows below are planned, not compatibility claims. Exact application 
 | ChatGPT desktop, applicable local-tool mode | Not tested | Verify actual mode and available local MCP transport before configuring; do not infer support from Codex tests |
 | Gemini CLI | Not tested | Verify available stdio support/configuration, tool calls, image handling, lifecycle |
 | Google Antigravity | Not tested | Verify application/version-specific MCP support/configuration, tool calls, image handling, lifecycle |
-| Official C# MCP SDK test client | Local M0/M1/M2/M3 checks passed | Automated initialize, list-tools, calls, inline rendered/original images, policy errors, structured range arrays, cross-sheet lookup, revision-safe continuation and read-session shutdown, native tool discovery/read/explicit close; see milestone evidence |
+| Official C# MCP SDK test client | Local M0/M1/M2/M3/M4 checks passed | Automated initialize, list-tools, calls, inline rendered/original images, policy errors, structured range arrays, cross-sheet lookup, revision-safe continuation and read-session shutdown, native tool discovery/read/explicit close; structured workbook/Word creation, schema discovery and checkpointed same-copy revision; see milestone evidence |
 
 A product that cannot launch a local stdio process is recorded as unsupported or blocked for this release. HTTP/bridges are not added implicitly to make a test pass. Lack of an account, application, or required permission is a recorded test limitation, not evidence of server incompatibility.
 
@@ -28,7 +28,7 @@ Use synthetic, redistributable fixtures and isolated test configuration where th
 3. Read/search relevant Excel and Word content with correct source locations and formula semantics.
 4. Continue paginated results using the correct revision; reject stale revisions and unauthorized paths.
 5. Retrieve and display a supported inline preview, recording any client image-size/display limitations.
-6. Create a working copy or a new styled document, apply edits, render, and revise that same working file once those milestones are available.
+6. Create a working copy or a new styled document, apply edits, render, and revise that same working file within the documented authoring/preservation subset.
 7. Display actionable errors without leaking contents into diagnostic logs.
 8. Test cancellation, shutdown, worker quarantine, and independent client instances with their documented resource limits.
 

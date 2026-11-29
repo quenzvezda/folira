@@ -118,7 +118,7 @@ public sealed class PathGuard : IDisposable
                 if (part.Length != 0) cursor = Path.Combine(cursor, part);
                 bool isLast = cursor.Equals(path, StringComparison.OrdinalIgnoreCase);
                 if (isLast && !directory) break;
-                var h = CreateFile(cursor, 0, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero); // backup semantics + open reparse point
+                var h = CreateFile(cursor, 1, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero); // backup semantics + open reparse point
                 if (h.IsInvalid) { int error = Marshal.GetLastWin32Error(); h.Dispose(); throw new IOException("Cannot lock directory", new System.ComponentModel.Win32Exception(error)); }
                 guard.handles.Add(h);
                 if (!GetFileInformationByHandle(h, out var info)) throw new IOException("Cannot inspect directory");
@@ -191,6 +191,7 @@ public sealed class ArtifactLease : IDisposable
     readonly PathGuard directoryGuard;
     public string DirectoryPath { get; }
     public string Id { get; } = Guid.NewGuid().ToString("N");
+    public bool Retain { get; set; }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool CreateDirectory(string path, IntPtr security);
     public ArtifactLease(FilePolicy policy, string? parentPath = null)
@@ -209,8 +210,9 @@ public sealed class ArtifactLease : IDisposable
     {
         try
         {
+            if (Retain) { directoryGuard.Dispose(); guard.Dispose(); return; }
             // Delete only our known outputs, never enumerate or recursively follow a tree.
-            foreach (string name in new[] { "preview.pdf", "preview.png", "working.xlsx", "working-" + Id + ".xlsx" }) File.Delete(Path.Combine(DirectoryPath, name));
+            foreach (string name in new[] { "preview.pdf", "preview.png", "working.xlsx", "working.docx", "source.xlsx", "source.docx", "calculated.xlsx", "working-" + Id + ".xlsx" }) File.Delete(Path.Combine(DirectoryPath, name));
             directoryGuard.Dispose();
             System.IO.Directory.Delete(DirectoryPath, false);
         }
