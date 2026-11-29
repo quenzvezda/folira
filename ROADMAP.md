@@ -175,12 +175,40 @@ Acceptance:
 - Results are compared with M0 using the same fixtures and measurement method.
 - Public examples contain no internal business data or credentials.
 
+## M7 - Optional desktop setup and diagnostics
+
+Approved direction2026-11-29. Build after the engine/portable path is sufficiently stable; this approval records scope, not completed implementation.
+
+- Keep `folira.exe` as the independent MCP stdio/CLI host and reuse the same engine in portable and installed distributions.
+- Add an optional `Folira.Desktop.exe` companion for version/install location, backend registration, explicit COM activation tests, access policy, client registration and sanitized diagnostics export.
+- Clearly distinguish Office registration detected from successful activation; activate Office only for an explicit live test or document operation.
+- GUI closes independently of MCP client sessions; no required tray, autostart, Windows service, HTTP listener or shared daemon.
+- Installation health is available independently. Live per-session worker/cache status requires a deliberately designed local communication channel and ownership checks; standalone doctor is not evidence about another process.
+
+Acceptance: GUI/CLI diagnostics agree for the same tested scope, no unintended Office startup, no GUI requirement for MCP operation, other MCP entries preserved and per-session stdio lifecycle explained. Choose GUI framework/IPC only after prototype evidence; this milestone does not select a vendor/toolkit.
+
+## M8 - Installer, upgrade and uninstall pilot
+
+Approved direction2026-11-29. Provide an installer for general users and retain portable ZIP using the same versioned engine/runtime payload. Initial installation should be per user with no administrator requirement for ordinary use. Installer technology and final package extension remain to be selected.
+
+- Install/uninstall entry visible in Windows Settings > Apps > Installed apps (Add/Remove Programs), appropriate shortcuts and a clear installed version/location.
+- User-scope MCP registration is the default for supported clients; project scope remains explicit. Discover supported client executables, allow an explicit path and provide actionable feedback when absent. Handle execution from inside an agent session before changing settings; registration from an ordinary terminal must be documented.
+- Upgrade/repair/rollback should preserve access policy and unrelated client registrations. Disconnect or safely defer while owned work is active; never terminate all Office processes.
+- Uninstall removes only installation-owned files, shortcuts and still-owned registrations. If a Folira entry was modified/repointed by the user, preserve it and explain manual cleanup. Preserve documents, exported PDFs, checkpoints, recovery artifacts and all unrelated MCP settings. Offer separately reviewed removal of optional app preferences/logs.
+- Portable and installed copies can coexist without silently hijacking each other's registration. Signing/provenance and publisher verification remain explicit distribution decisions.
+
+The maintainer's current test PC (reported Windows11Pro build26200/Office16) is the designated installation pilot. Exact client/build inventory is recorded at execution, not assumed from earlier reports. This is an existing working PC, not a clean-host claim; the separately waived Office-free test remains waived.
+
+Required pilot sequence: inspect current state/back up affected settings; install; check Windows app entry and GUI/doctor; register and use MCP from a new ordinary project/Code desktop session; upgrade/repair; uninstall through Windows Apps; verify owned app/registration removal plus unchanged documents/checkpoints/unrelated MCP settings; reinstall and repeat a small read/edit/render smoke. Keep version/hash and before/after evidence. A failed/cancelled install/update must leave a recoverable state. No install/uninstall has been performed merely by approving this roadmap.
+
 ## Release progression
 
 - **Technical preview:** M0-M1. Integration and diagnostics only.
 - **Reading preview:** M2. Useful retrieval and search; not the complete first release.
 - **Feature-complete candidate:** M3-M5. Includes native calculation, creation, editing, and visual review.
-- **First public release:** M6 acceptance gates pass.
+- **Engine/portable readiness:** M6 acceptance gates pass.
+- **Desktop setup preview:** M7 acceptance passes.
+- **Stable installer distribution:** M8 install/upgrade/uninstall/reinstall pilot passes alongside the applicable engine/client gates. Portable ZIP remains supported.
 
 Rendering is prototyped in M0 even though its full public tool surface is delivered in M5. Each milestone adds meaningful fixture and contract coverage; final release testing does not replace incremental verification.
 
