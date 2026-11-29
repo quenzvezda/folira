@@ -18,15 +18,27 @@ public sealed record OwnedIdentity(int Pid, long StartedUtcTicks, string Executa
     public static OwnedIdentity From(Process p) => new(p.Id, p.StartTime.ToUniversalTime().Ticks, p.MainModule!.FileName!);
     public Process? Open()
     {
+        Process? process = null; bool retained = false;
         try
         {
-            var p = Process.GetProcessById(Pid);
-            _ = p.SafeHandle; // Bind identity checks and Kill to this opened process object.
-            if (p.StartTime.ToUniversalTime().Ticks == StartedUtcTicks && string.Equals(p.MainModule!.FileName, Executable, StringComparison.OrdinalIgnoreCase)) return p;
-            p.Dispose();
+            process = Process.GetProcessById(Pid);
+            _ = process.SafeHandle; // bind every identity check to the same retained process
+            if (process.HasExited) return null;
+            if (process.StartTime.ToUniversalTime().Ticks == StartedUtcTicks && string.Equals(process.MainModule!.FileName, Executable, StringComparison.OrdinalIgnoreCase))
+            {
+                retained = true; return process;
+            }
         }
-        catch (ArgumentException) { }
+        catch (ArgumentException) when (process is null) { } // PID is absent
+        catch (InvalidOperationException) when (ProvenExited(process)) { }
+        catch (System.ComponentModel.Win32Exception) when (ProvenExited(process)) { }
+        finally { if (!retained) process?.Dispose(); }
         return null;
+    }
+    static bool ProvenExited(Process? process)
+    {
+        if (process is null) return false;
+        try { return process.HasExited; } catch { return false; }
     }
     public bool Stop()
     {
@@ -289,7 +301,7 @@ public sealed class NativeExcel : IDisposable
             }
         }
     }
-    static int Preflight(string path, bool recalculate)
+    internal static int Preflight(string path, bool recalculate)
     {
         using var z = ReadingPackage.Open(path);
         // Connections may refresh on open independently of UpdateLinks. Refuse these

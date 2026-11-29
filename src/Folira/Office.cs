@@ -33,10 +33,10 @@ public static class Office
     public static bool Busy => Lane.CurrentCount == 0 || NativeQuarantined;
     public static async Task<string> RunAsync(string kind, string input, string output, string range, bool benchmark = false,
         string? requestId = null, CancellationToken cancellationToken = default, Action? onLateCompletion = null,
-        TimeSpan? timeoutOverride = null, bool testWorker = false, bool testUnknown = false)
+        TimeSpan? timeoutOverride = null, bool testWorker = false, bool testUnknown = false, NativeRenderPlan? renderPlan = null)
     {
         requestId ??= Guid.NewGuid().ToString("N");
-        string Failure(string code, bool running = false, int? pid = null) => JsonSerializer.Serialize(new { success = false, requestId, code, workMayStillBeRunning = running, workerPid = pid, state = code == "cleanup_unknown" ? "quarantined-cleanup-unknown" : running ? "quarantined-until-worker-exit" : "stopped-or-not-started" });
+        string Failure(string code, bool running = false, int? pid = null) => JsonSerializer.Serialize(new { success = false, requestId, code, workMayStillBeRunning = running, resourcesRetained = running && pid.HasValue && onLateCompletion is not null, workerPid = pid, state = code == "cleanup_unknown" ? "quarantined-cleanup-unknown" : running ? "quarantined-until-worker-exit" : "stopped-or-not-started" });
         if (!testWorker && (Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1" || Type.GetTypeFromProgID(kind == "excel" ? "Excel.Application" : "Word.Application") is null))
         {
             return Failure("backend_unavailable");
@@ -49,7 +49,7 @@ public static class Office
         Process? process = null;
         try
         {
-            process = Process.Start(testWorker ? StartInfo("test-worker", input) : StartInfo("office-worker", kind, input, output, range, benchmark ? "benchmark" : "render", requestId))!;
+            process = Process.Start(testWorker ? StartInfo("test-worker", input) : StartInfo("office-worker", kind, input, output, range, renderPlan is null ? (benchmark ? "benchmark" : "render") : "general", requestId, JsonSerializer.Serialize(renderPlan)))!;
         }
         catch { Lane.Release(); throw; }
         int workerPid = process.Id;
@@ -84,15 +84,17 @@ public static class Office
                 {
                     using var doc = JsonDocument.Parse(result);
                     bool success = doc.RootElement.GetProperty("success").GetBoolean();
+                    if (!testWorker && (!doc.RootElement.TryGetProperty("requestId", out var echoed) || echoed.GetString() != requestId)) return Unknown();
                     if (!testWorker) Capabilities.Record(kind, success);
                     if (!testWorker && doc.RootElement.TryGetProperty("ownershipProven", out var ownership) && ownership.GetBoolean()
                         && doc.RootElement.GetProperty("ownedProcessExited").ValueKind != JsonValueKind.True)
                     {
                         // The worker ended but its owned application has not: keep the lane and
                         // source/artifact leases until that exact process exits, without killing it.
-                        int officePid = doc.RootElement.GetProperty("officePid").GetInt32();
-                        try { using var owned = Process.GetProcessById(officePid); await owned.WaitForExitAsync(); }
-                        catch (ArgumentException) { }
+                        var identity = doc.RootElement.GetProperty("officeIdentity").Deserialize<OwnedIdentity>();
+                        if (identity is null) return Unknown();
+                        using var owned = identity.Open();
+                        if (owned is not null) await owned.WaitForExitAsync();
                         return Failure("native_cleanup_delayed");
                     }
                     if (!testWorker && doc.RootElement.GetProperty("ownedProcessExited").ValueKind != JsonValueKind.True)
@@ -136,11 +138,14 @@ public static class Office
         dynamic? app = null;
         dynamic? document = null;
         uint pid = 0;
+        OwnedIdentity? officeIdentity = null;
+        Process? retainedOfficeProcess = null;
         bool success = false;
-        string? error = null;
+        string? error = null, errorCode = null;
         object? previousSecurity = null, previousVisible = null, previousAlerts = null, previousAsk = null, previousEvents = null;
         string? version = null;
         bool macrosDisabled = false, linksDisabled = false;
+        bool? printLinkUpdatesDisabled = null, printFieldUpdatesDisabled = null;
         double openMs = 0, exportMs = 0;
         var readMs = new List<double>();
         long officePeak = 0, workerPeak = 0;
@@ -148,7 +153,7 @@ public static class Office
         long nativeIdle = 0, nativePrivate = 0;
         int? sourcePageCount = null;
         dynamic? wordOptions = null;
-        bool? previousUpdateLinks = null;
+        bool? previousUpdateLinks = null, previousPrintLinks = null, previousPrintFields = null;
         var before = Process.GetProcesses().Select(p =>
         {
             using (p)
@@ -164,9 +169,10 @@ public static class Office
 
         try
         {
-            if (args.Length != 6)
+            if (args.Length is not (6 or 7))
                 throw new ArgumentException("Worker expects kind,input,output,range");
             bool excel = args[0] == "excel";
+            NativeRenderPlan? plan = args[4] == "general" ? JsonSerializer.Deserialize<NativeRenderPlan>(args[6]) ?? throw new ArgumentException("Missing render plan") : null;
             string input = Path.GetFullPath(args[1]);
             if (!Path.GetExtension(input).Equals(excel ? ".xlsx" : ".docx", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Only .xlsx/.docx accepted");
@@ -189,6 +195,9 @@ public static class Office
 
             if (pid == 0 || before.Contains((int)pid))
                 throw new InvalidOperationException("Cannot prove newly created Office process ownership; native work refused");
+            retainedOfficeProcess = Process.GetProcessById((int)pid);
+            _ = retainedOfficeProcess.SafeHandle;
+            officeIdentity = OwnedIdentity.From(retainedOfficeProcess);
             version = (string)app.Version;
             previousSecurity ??= app.AutomationSecurity;
             previousVisible = app.Visible;
@@ -208,14 +217,15 @@ public static class Office
                 document = Keep((object)books.Open(input, UpdateLinks: 0, ReadOnly: true, IgnoreReadOnlyRecommended: true, AddToMru: false));
                 openMs = opening.Elapsed.TotalMilliseconds;
                 dynamic sheets = Keep((object)document.Worksheets);
-                dynamic sheet = Keep((object)sheets[1]);
+                dynamic sheet = Keep((object)(plan is null ? sheets[1] : sheets[plan.sheet!]));
+                if (plan is not null && (int)sheet.Visible != -1) throw new FoliraException("sheet_not_visible", "Hidden sheets cannot be printed without changing visibility.", "Choose a visible worksheet.");
                 if (args[4] != "benchmark") Contract.Range(args[3]);
                 if (!Regex.IsMatch(args[3], @"^[A-Z]{1,3}[1-9][0-9]{0,5}:[A-Z]{1,3}[1-9][0-9]{0,5}$"))
                     throw new ArgumentException("Range must be a bounded A1:B10 rectangle");
                 dynamic range = Keep((object)sheet.Range[args[3]]);
                 if ((double)range.CountLarge > 10000)
                     throw new ArgumentException("Render limit 10000 cells");
-                for (int i = 0; i < 5; i++)
+                for (int i = 0; i < (plan is null ? 5 : 0); i++)
                 {
                     var reading = Stopwatch.StartNew();
                     object values = range.Value2;
@@ -236,11 +246,13 @@ public static class Office
 
                 dynamic setup = Keep((object)sheet.PageSetup);
                 setup.PrintArea = args[4] == "benchmark" ? "A1:L20" : args[3];
+                if (plan is not null) { setup.PrintTitleRows = ""; setup.PrintTitleColumns = ""; sheet.ResetAllPageBreaks(); }
                 setup.Zoom = false;
                 setup.FitToPagesWide = 1;
                 setup.FitToPagesTall = 1;
                 var exporting = Stopwatch.StartNew();
-                sheet.ExportAsFixedFormat(0, output, 0, true, false, 1, 1, false);
+                if (plan is null) sheet.ExportAsFixedFormat(0, output, 0, true, false, 1, 1, false);
+                else sheet.ExportAsFixedFormat(0, output, 0, true, false);
                 exportMs = exporting.Elapsed.TotalMilliseconds;
             }
             else
@@ -249,6 +261,12 @@ public static class Office
                 wordOptions = Keep((object)app.Options);
                 previousUpdateLinks = (bool)wordOptions.UpdateLinksAtOpen;
                 wordOptions.UpdateLinksAtOpen = false;
+                if (plan is not null)
+                {
+                    previousPrintLinks = (bool)wordOptions.UpdateLinksAtPrint; previousPrintFields = (bool)wordOptions.UpdateFieldsAtPrint;
+                    wordOptions.UpdateLinksAtPrint = false; wordOptions.UpdateFieldsAtPrint = false;
+                    printLinkUpdatesDisabled = !(bool)wordOptions.UpdateLinksAtPrint; printFieldUpdatesDisabled = !(bool)wordOptions.UpdateFieldsAtPrint;
+                }
                 linksDisabled = !(bool)wordOptions.UpdateLinksAtOpen;
                 dynamic documents = Keep((object)app.Documents);
                 var opening = Stopwatch.StartNew();
@@ -256,7 +274,7 @@ public static class Office
                 openMs = opening.Elapsed.TotalMilliseconds;
                 sourcePageCount = (int)document.ComputeStatistics(2);
                 var exporting = Stopwatch.StartNew();
-                document.ExportAsFixedFormat(output, 17, false, 0, 3, 1, 1, 0, true, true, 0, true, true, false);
+                document.ExportAsFixedFormat(output, 17, false, 0, plan is null ? 3 : 0, 1, 1, 0, true, true, 0, true, true, false);
                 exportMs = exporting.Elapsed.TotalMilliseconds;
             }
 
@@ -278,6 +296,7 @@ public static class Office
         catch (Exception e)
         {
             error = "Native operation failed (" + e.GetType().Name + ")";
+            errorCode = e is FoliraException f ? f.Code : "native_failed";
         }
         finally
         {
@@ -296,6 +315,8 @@ public static class Office
                 try
                 {
                     wordOptions.UpdateLinksAtOpen = previousUpdateLinks.Value;
+                    if (previousPrintLinks.HasValue) wordOptions.UpdateLinksAtPrint = previousPrintLinks.Value;
+                    if (previousPrintFields.HasValue) wordOptions.UpdateFieldsAtPrint = previousPrintFields.Value;
                 }
                 catch (Exception)
                 {
@@ -315,7 +336,7 @@ public static class Office
                 catch { success = false; error = "Restore Office settings failed"; }
 
             // Quit only an application whose process did not exist before activation.
-            if (app is not null && pid != 0 && !before.Contains((int)pid))
+            if (app is not null && officeIdentity is not null)
                 try
                 {
                     app!.Quit();
@@ -344,24 +365,24 @@ public static class Office
         }
 
         bool? exited = null;
-        if (pid != 0 && !before.Contains((int)pid))
+        if (officeIdentity is not null)
             try
             {
-                using var owned = Process.GetProcessById((int)pid);
-                exited = owned.WaitForExit(10000);
+                exited = retainedOfficeProcess!.WaitForExit(10000);
             }
             catch (ArgumentException)
             {
                 exited = true;
             }
 
+        retainedOfficeProcess?.Dispose();
         if (exited != true)
         {
             success = false;
             error ??= "Owned Office process exit was not confirmed; cleanup incomplete";
         }
 
-        Console.WriteLine(JsonSerializer.Serialize(new { success, requestId = args.LastOrDefault(), workMayStillBeRunning = false, activation = success ? "tested" : "failed", application = args.FirstOrDefault(), version, officePid = pid, ownershipProven = pid != 0 && !before.Contains((int)pid), ownedProcessExited = exited, elapsedMs = clock.Elapsed.TotalMilliseconds, apartment = Thread.CurrentThread.GetApartmentState().ToString(), macrosDisabled, externalLinkUpdatesDisabled = linksDisabled, openMs, repeatedReadMs = readMs, exportMs, officePeakWorkingSetBytes = officePeak, workerPeakWorkingSetBytes = workerPeak, officeIdleWorkingSetBytes = nativeIdle, officePrivateBytes = nativePrivate, observedValues = observed, sourcePageCount, clipboard = "never accessed", error }));
+        Console.WriteLine(JsonSerializer.Serialize(new { success, requestId = args.Length > 5 ? args[5] : null, workMayStillBeRunning = false, activation = success ? "tested" : "failed", application = args.FirstOrDefault(), version, officePid = pid, officeIdentity, code = errorCode, ownershipProven = officeIdentity is not null, ownedProcessExited = exited, elapsedMs = clock.Elapsed.TotalMilliseconds, apartment = Thread.CurrentThread.GetApartmentState().ToString(), macrosDisabled, externalLinkUpdatesDisabled = linksDisabled, printLinkUpdatesDisabled, printFieldUpdatesDisabled, openMs, repeatedReadMs = readMs, exportMs, officePeakWorkingSetBytes = officePeak, workerPeakWorkingSetBytes = workerPeak, officeIdleWorkingSetBytes = nativeIdle, officePrivateBytes = nativePrivate, observedValues = observed, sourcePageCount, clipboard = "never accessed", error }));
         return success && exited == true ? 0 : 1;
     }
 }

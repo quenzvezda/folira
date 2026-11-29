@@ -8,7 +8,7 @@ public partial class Tools
 {
     readonly ReadSessions sessions = new(policy);
     readonly ReadPagination pagination = new();
-    public void Dispose() { lock (writeGate) { if (toolsDisposed) return; toolsDisposed = true; writeService?.Dispose(); } sessions.Dispose(); nativeExcel.Dispose(); }
+    public void Dispose() { lock (writeGate) { if (toolsDisposed) return; toolsDisposed = true; writeService?.Dispose(); } sessions.Dispose(); renders.Dispose(); nativeExcel.Dispose(); }
     [McpServerTool(Name = "open_read_session"), Description("Opt in to SHA256 reuse for repeated direct reads of one saved source. Holds source read lock (normal writes/replacement blocked), maximum 2 sessions, absolute 30-second expiry. Close promptly. No native Office cache.")]
     public CallToolResult OpenReadSession(string path, string? expectedRevision = null)
         => Guard(() => sessions.Open(path, expectedRevision));

@@ -14,6 +14,8 @@ try {
     if ($LASTEXITCODE) { throw "M3 native tests failed" }
     & $binaryPath writing-test (Join-Path $output 'writing') @native
     if ($LASTEXITCODE) { throw 'M4 writing tests failed' }
+    & $binaryPath render-test (Join-Path $output 'render') @native
+    if ($LASTEXITCODE) { throw 'M5 render tests failed' }
     & $binaryPath selftest (Join-Path $output 'smoke') @native
     if ($LASTEXITCODE) { throw 'Smoke test failed' }
     & $binaryPath benchmark (Join-Path $output 'baseline') @native

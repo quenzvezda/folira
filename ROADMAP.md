@@ -2,7 +2,7 @@
 
 This roadmap defines the intended first release and the evidence required to ship it. It is not a list of implemented features or a date commitment.
 
-**Current state:** M0 experimental implementation is locally exercised. Official MCP handshake/read/render, direct readers, isolated STA Office workers and baseline measurements pass on the development host. M0 is complete as a locally validated prototype by project decision on 2026-11-28. Actual clean-host validation is deferred to the M6 release gate. M1 is complete as a locally validated foundation; M2 is complete as a locally validated reading preview. M3 is complete as a locally validated native preview; M4 is complete as a locally validated bounded creation/editing preview; M5–M6 remain pending. See [M4 evidence](docs/M4-EVIDENCE.md) for supported authoring, preservation and checkpoint limits. See [M3 evidence](docs/M3-EVIDENCE.md) for native cache/calculation/recovery limits. See [M2 evidence](docs/M2-EVIDENCE.md) for selected extraction, continuation, session and comparison limits. See [M1 evidence](docs/M1-EVIDENCE.md) for policy, lifecycle, and diagnostic verification limits. See [M0 evidence](docs/M0-EVIDENCE.md) and [sanitized baseline](docs/m0-baseline.json).
+**Current state:** M0 experimental implementation is locally exercised. Official MCP handshake/read/render, direct readers, isolated STA Office workers and baseline measurements pass on the development host. M0 is complete as a locally validated prototype by project decision on 2026-11-28. Actual clean-host validation is deferred to the M6 release gate. M1 is complete as a locally validated foundation; M2 is complete as a locally validated reading preview. M3 is complete as a locally validated native preview; M4 is complete as a locally validated bounded creation/editing preview; M5 is complete as a locally validated bounded render/review preview; M6 remains pending. See [M5 evidence](docs/M5-EVIDENCE.md) for explicit Word/PDF page selection, native print-layout range limits, artifact/cache semantics and visual evidence. See [M4 evidence](docs/M4-EVIDENCE.md) for supported authoring, preservation and checkpoint limits. See [M3 evidence](docs/M3-EVIDENCE.md) for native cache/calculation/recovery limits. See [M2 evidence](docs/M2-EVIDENCE.md) for selected extraction, continuation, session and comparison limits. See [M1 evidence](docs/M1-EVIDENCE.md) for policy, lifecycle, and diagnostic verification limits. See [M0 evidence](docs/M0-EVIDENCE.md) and [sanitized baseline](docs/m0-baseline.json).
 
 ## Product direction
 
@@ -132,7 +132,9 @@ Acceptance:
 - Formula changes are recalculated where required; document features outside the validated edit scope are preserved or the operation is refused.
 - Save failures do not falsely report success; partial outcomes include recovery information.
 
-## M5 - Render and review
+## M5 - Render and review (complete locally)
+
+Locally validated 2026-11-29 with explicit Word/PDF page selection, native nonoverwrite PDF export, bounded PNG retrieval and revision-aware cache reuse/invalidation. Excel uses the exact requested visible worksheet and bounded top-of-sheet print area, including native charts/merges; arbitrary deep rows remain refused before activation after the M0 pagination hang. This experimental milestone does not claim arbitrary-range/exact-crop fidelity or production lifecycle hardening. M4 preset families and a deliberate clipping→same-copy revision fixture receive visual review. See [M5 evidence](docs/M5-EVIDENCE.md).
 
 Work:
 

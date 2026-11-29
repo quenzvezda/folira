@@ -54,7 +54,7 @@ public static class Contract
         int a = Col(m.Groups[1].Value), b = int.Parse(m.Groups[2].Value), c = Col(m.Groups[3].Value), d = int.Parse(m.Groups[4].Value);
         // Pagination of deep Excel rows is unbounded even for tiny selections (M0 evidence).
         if (a > c || b > d || c > 256 || d > 200 || (long)(c - a + 1) * (d - b + 1) > 10000)
-            throw new FoliraException("selection_limit", "Preview is limited to the first 200 rows, 256 columns and 10000 cells.", "Use a small top-of-sheet rectangle; general rendering is M5 work.");
+            throw new FoliraException("selection_limit", "Preview is limited to the first 200 rows, 256 columns and 10000 cells.", "Choose an explicit rectangle within absolute row200/column256 and10000cells; deep Excel pagination remains unsupported.");
     }
 }
 
@@ -82,6 +82,12 @@ public sealed class FilePolicy
         if (!Roots.Any(root => path.Equals(root, StringComparison.OrdinalIgnoreCase) || path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
             throw new FoliraException("out_of_root", "The requested path is outside configured roots.", "Choose a file inside a server-authorized root.");
         return path;
+    }
+    public SourceLease OpenRenderSource(string path, string? expectedRevision = null)
+    {
+        path = Authorize(path);
+        if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx" or ".pdf")) throw new ArgumentException("Only .xlsx/.docx/.pdf supported for rendering");
+        return new SourceLease(path, expectedRevision);
     }
     public SourceLease OpenSource(string path, string? expectedRevision = null)
     {
@@ -212,7 +218,7 @@ public sealed class ArtifactLease : IDisposable
         {
             if (Retain) { directoryGuard.Dispose(); guard.Dispose(); return; }
             // Delete only our known outputs, never enumerate or recursively follow a tree.
-            foreach (string name in new[] { "preview.pdf", "preview.png", "working.xlsx", "working.docx", "source.xlsx", "source.docx", "calculated.xlsx", "working-" + Id + ".xlsx" }) File.Delete(Path.Combine(DirectoryPath, name));
+            foreach (string name in new[] { "page-0.png", "page-1.png", "page-2.png", "page-3.png", "page-4.png", "page-5.png", "page-6.png", "page-7.png", "source.pdf", "preview.pdf", "preview.png", "working.xlsx", "working.docx", "source.xlsx", "source.docx", "calculated.xlsx", "working-" + Id + ".xlsx" }) File.Delete(Path.Combine(DirectoryPath, name));
             directoryGuard.Dispose();
             System.IO.Directory.Delete(DirectoryPath, false);
         }

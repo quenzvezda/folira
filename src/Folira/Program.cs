@@ -61,6 +61,7 @@ public static class Program
                     }
                     Console.WriteLine(JsonSerializer.Serialize(Capabilities.Report(), Json));
                     return ok ? 0 : 1;
+                case "render-test": await RenderVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"), args.Contains("--clipping-only"), args.Contains("--lease-only")); return 0;
                 case "writing-test": await WritingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "native-test": await NativeVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"), args.Contains("--skip-benchmark"), args.Contains("--skip-long-idle")); return 0;
                 case "native-parent-harness": await NativeVerification.Harness(Path.GetFullPath(args[1])); return 0;
@@ -73,7 +74,7 @@ public static class Program
                 case "reading-test": await ReadingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--skip-benchmark")); return 0;
                 case "benchmark": await Verification.BenchmarkAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "help":
-                    Console.WriteLine("Folira M4 creation/editing preview: serve --root <directory> | doctor [--test-office] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | native-test <directory> [--office] | writing-test <directory> [--office] | benchmark <directory> [--office]");
+                    Console.WriteLine("Folira M5 render/review preview: serve --root <directory> | doctor [--test-office] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | native-test <directory> [--office] | writing-test <directory> [--office] | render-test <directory> [--office] | benchmark <directory> [--office]");
                     return 0;
                 default: throw new ArgumentException("Unknown command");
             }
@@ -92,20 +93,21 @@ public static class Capabilities
     public static void Record(string kind, bool success) => outcomes[kind] = success ? "tested" : "failed";
     public static object Report() => new
     {
-        milestone = "M4",
+        milestone = "M5",
         scope = "process-local; standalone doctor does not inspect another running MCP server cache",
         runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
         runtimeDirectory = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(),
         processMemory = Memory(),
+        renderReview = new { state = "available", semantics = "explicit Word/PDF pages; bounded selected Excel worksheet print area; server-local revision-bound artifacts; native nonoverwrite PDF exports; no general deep-row or exact pixel crop claim" },
         creationEditing = new { state = "available", semantics = "bounded XLSX/DOCX authoring; conservative preservation subset; formula outputs require native Excel; retained checkpoints for same-copy revisions" },
         directXlsx = new { state = "available", semantics = "stored values/formulas; not recalculated" },
         directDocx = new { state = "available", semantics = "main-body headings/paragraphs/structural tables; original embedded PNG/JPEG; not page layout" },
         excel = State("excel", "Excel.Application"),
         word = State("word", "Word.Application"),
-        pdfImage = new { state = "available", test = "not-tested in this process", backend = "Windows.Data.Pdf" },
+        pdfImage = new { state = "available", test = outcomes.GetValueOrDefault("pdf", "not-tested in this process"), backend = "Windows.Data.Pdf" },
         nativeLane = Office.Busy ? "busy-or-quarantined" : "idle",
         officeDisabled = Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1",
-        limits = new { sourceBytes = Contract.MaxSourceBytes, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, nativeConcurrent = 1, readingPageItems = 200, readingPageJsonBytes = 220000, readSessions = 2, readSessionAbsoluteSeconds = 30, nativeCachedWorkbooks = 2, nativeControllerWorkbooks = 1, nativeIdleSeconds = 30, nativeReadCells = 200, formulaErrorLocations = 200, writingRequestedSheets = 20, writingCells = 10000, writingTables = 32, writingTextCharacters = 1000000, writingExpandedPackageBytes = 64000000, writingPartBytes = 16000000 },
+        limits = new { sourceBytes = Contract.MaxSourceBytes, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, nativeConcurrent = 1, renderSelectedPages = 8, renderMaxDimension = 2400, renderCacheJobs = 16, renderCacheBytes = RenderService.MaxCacheBytes, renderCacheSeconds = 120, readingPageItems = 200, readingPageJsonBytes = 220000, readSessions = 2, readSessionAbsoluteSeconds = 30, nativeCachedWorkbooks = 2, nativeControllerWorkbooks = 1, nativeIdleSeconds = 30, nativeReadCells = 200, formulaErrorLocations = 200, writingRequestedSheets = 20, writingCells = 10000, writingTables = 32, writingTextCharacters = 1000000, writingExpandedPackageBytes = 64000000, writingPartBytes = 16000000 },
         limitations = new[] { "Windows 10 build 19041+ x64 experimental", "Native Excel cache max2 source snapshots plus empty controller; idle30s", "M3 Excel recovery requires proven PID/start/executable; unknown cleanup quarantines all native work", "M1 Word/render timeout retains conservative quarantine; restart is not cleanup evidence" }
     };
     static object Memory()
@@ -129,6 +131,7 @@ public partial class Tools(FilePolicy policy) : IDisposable
     {
         var report = JsonSerializer.SerializeToNode(Capabilities.Report())!.AsObject();
         report["nativeExcel"] = JsonSerializer.SerializeToNode(nativeExcel.State);
+        report["renderCache"] = JsonSerializer.SerializeToNode(renders.State);
         return new { success = true, requestId = Guid.NewGuid().ToString("N"), data = report, error = (object?)null };
     }
     [McpServerTool(Name = "read_document"), Description("Read bounded stored XLSX cells or DOCX main-body paragraphs from configured local roots. Formula caches are not recalculated. expectedRevision optionally enforces the prior SHA256 revision.")]
@@ -166,7 +169,7 @@ public partial class Tools(FilePolicy policy) : IDisposable
             string result = await Office.RunAsync(kind, source.Path, pdf, range, requestId: id, cancellationToken: cancellationToken,
                 onLateCompletion: () => { retainedSource.Dispose(); retainedArtifacts.Dispose(); });
             using var native = JsonDocument.Parse(result);
-            if (native.RootElement.TryGetProperty("workMayStillBeRunning", out var running) && running.GetBoolean()) { source = null; artifacts = null; }
+            if (native.RootElement.TryGetProperty("resourcesRetained", out var running) && running.GetBoolean()) { source = null; artifacts = null; }
             if (!native.RootElement.GetProperty("success").GetBoolean())
                 return Contract.Result(id, new { native = native.RootElement.Clone() }, new FoliraException(native.RootElement.TryGetProperty("code", out var code) ? code.GetString()! : "native_failed", "Native preview did not complete successfully.", "Check capabilities/doctor; if work may still be running, wait for that worker to exit before retrying."));
             source!.Verify();

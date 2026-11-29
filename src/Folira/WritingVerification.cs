@@ -191,6 +191,7 @@ public static class WritingVerification
         Check(Revision(x) == original && Revision(w) == wordRevision, "all source document hashes unchanged");
         Console.WriteLine("M4 writing verification complete; synthetic local/official SDK evidence, no product-client or clean-host claim.");
     }
+    internal static void WriteColorFixture(string path) => ColorFixture(path);
     static void ColorFixture(string path)
     {
         // Tiny deterministic PNG without a graphics dependency; colored bands make
@@ -229,4 +230,3 @@ public static class WritingVerification
         Check(Data(await client.CallToolAsync("read_word", new Dictionary<string, object?> { ["path"] = w })).ToString().Contains("Structured Word input"), "official SDK Word creation/read round trip");
     }
 }
-
