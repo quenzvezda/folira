@@ -1,8 +1,8 @@
-# Folira MCP
+# Folira — MCP server for Excel and Word on Windows
 
-A local-first MCP server for AI agents to read, search, create, edit, and render Office documents.
+Folira is a local-first Model Context Protocol (MCP) server that gives AI agents tools to read, search, compare, create, and edit Microsoft Excel (`.xlsx`) and Word (`.docx`) files on Windows.
 
-Folira aims to give agents structured document tools instead of requiring a new PowerShell or Python script for each task. It will combine direct file processing with native Microsoft Office automation when calculation or application layout is required.
+Use Folira to find spreadsheet rows by key, inspect formulas and formatting, or make targeted edits to working copies. With Microsoft Office desktop installed, Folira can also recalculate Excel formulas, report cell errors, render Word pages and worksheet print layouts, and export documents to PDF. Folira can render PDF page previews without Microsoft Office.
 
 > **Status: unsigned 0.1.0-preview.6 M6 readiness candidate; external release gates remain pending.** Structured reading/comparison, native Excel reuse/calculation, bounded authoring and checkpointed edits, explicit Word/PDF page previews, bounded Excel worksheet print-layout previews and native PDF export are available. Excel deep-row rendering remains refused. See [M5 evidence and limits](docs/M5-EVIDENCE.md), [M4 evidence and limits](docs/M4-EVIDENCE.md), [M3 evidence](docs/M3-EVIDENCE.md), [M2 evidence](docs/M2-EVIDENCE.md), [M1 evidence](docs/M1-EVIDENCE.md), [M0 evidence](docs/M0-EVIDENCE.md) and the [roadmap](ROADMAP.md). See [preview.3 changes and checks](docs/PREVIEW3-EVIDENCE.md), [M6 readiness evidence](docs/M6-EVIDENCE.md) and [portable installation](docs/INSTALL.md). The actual Office-free Windows test was waived by maintainer decision; no pass is claimed. Remaining advertised-client and hardening gates are tracked in M6 evidence.
 
