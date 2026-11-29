@@ -76,7 +76,7 @@ public static class Program
                 case "reading-test": await ReadingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--skip-benchmark")); return 0;
                 case "benchmark": await Verification.BenchmarkAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "help":
-                    Console.WriteLine($"Folira {Diagnostics.Version} M6 readiness candidate: compact-reading-test <fresh-directory> | date-lookup-test <fresh-directory> | native-output-test <fresh-directory> [--office] | version | config --root <directory> | hardening-test <fresh-directory> [--office] [--load] | readiness-test <fresh-directory> [--office] | serve [--access local|restricted] [--allow <directory>] [--deny <directory>] [--root <directory>] | doctor [--test-office] [--report <new-absolute-json-path>] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | native-test <directory> [--office] | writing-test <directory> [--office] | render-test <directory> [--office] | benchmark <directory> [--office]");
+                    Console.WriteLine($"Folira {Diagnostics.Version} M6 readiness candidate: compact-reading-test <fresh-directory> | date-lookup-test <fresh-directory> | native-output-test <fresh-directory> [--office] | version | config [serve options] | hardening-test <fresh-directory> [--office] [--load] | readiness-test <fresh-directory> [--office] | serve [--access local|restricted] [--allow <directory>] [--deny <directory>] [--root <directory>] [--max-source-bytes <bytes>] | doctor [--test-office] [--report <new-absolute-json-path>] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | native-test <directory> [--office] | writing-test <directory> [--office] | render-test <directory> [--office] | benchmark <directory> [--office]");
                     return 0;
                 default: throw new ArgumentException("Unknown command");
             }
@@ -94,7 +94,7 @@ public static class Capabilities
 {
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> outcomes = new();
     public static void Record(string kind, bool success) => outcomes[kind] = success ? "tested" : "failed";
-    public static object Report() => new
+    public static object Report(long maxSourceBytes = Contract.DefaultMaxSourceBytes) => new
     {
         milestone = "M6-readiness-candidate",
         version = Diagnostics.Version,
@@ -112,7 +112,7 @@ public static class Capabilities
         pdfImage = new { state = "available", test = outcomes.GetValueOrDefault("pdf", "not-tested in this process"), backend = "Windows.Data.Pdf" },
         nativeLane = Office.Busy ? "busy-or-quarantined" : "idle",
         officeDisabled = Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1",
-        limits = new { sourceBytes = Contract.MaxSourceBytes, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, nativeConcurrent = 1, renderSelectedPages = 8, renderMaxDimension = 2400, renderCacheJobs = 16, renderCacheBytes = RenderService.MaxCacheBytes, renderCacheSeconds = 120, readingPageItems = 200, readingPageJsonBytes = 220000, readSessions = 2, readSessionAbsoluteSeconds = 30, nativeCachedWorkbooks = 2, nativeControllerWorkbooks = 1, nativeIdleSeconds = 30, nativeReadCells = 200, formulaErrorLocations = 200, writingRequestedSheets = 20, writingCells = 10000, writingTables = 32, writingTextCharacters = 1000000, writingExpandedPackageBytes = 64000000, writingPartBytes = 16000000 },
+        limits = new { sourceBytes = maxSourceBytes, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, nativeConcurrent = 1, renderSelectedPages = 8, renderMaxDimension = 2400, renderCacheJobs = 16, renderCacheBytes = RenderService.MaxCacheBytes, renderCacheSeconds = 120, readingPageItems = 200, readingPageJsonBytes = 220000, readSessions = 2, readSessionAbsoluteSeconds = 30, nativeCachedWorkbooks = 2, nativeControllerWorkbooks = 1, nativeIdleSeconds = 30, nativeReadCells = 200, formulaErrorLocations = 200, writingRequestedSheets = 20, writingCells = 10000, writingTables = 32, writingTextCharacters = 1000000, writingExpandedPackageBytes = 64000000, writingPartBytes = 16000000 },
         limitations = new[] { "Windows 10 build 19041+ x64 experimental", "Native Excel cache max2 source snapshots plus empty controller; idle30s", "M3 Excel recovery requires proven PID/start/executable; unknown cleanup quarantines all native work", "M1 Word/render timeout retains conservative quarantine; restart is not cleanup evidence" }
     };
     static object Memory()
@@ -134,7 +134,7 @@ public partial class Tools(FilePolicy policy) : IDisposable
     [McpServerTool(Name = "capabilities"), Description("Report registration separately from live backend tests; does not activate Office.")]
     public object GetCapabilities()
     {
-        var report = JsonSerializer.SerializeToNode(Capabilities.Report())!.AsObject();
+        var report = JsonSerializer.SerializeToNode(Capabilities.Report(policy.MaxSourceBytes))!.AsObject();
         report["fileAccess"] = JsonSerializer.SerializeToNode(new { mode = policy.LocalAccess ? "local" : "restricted", allowCount = policy.Roots.Length, denyCount = policy.Denied.Length, unc = "refused", reparse = "refused", officeOwnership = "unchanged" });
         report["nativeExcel"] = JsonSerializer.SerializeToNode(nativeExcel.State);
         report["renderCache"] = JsonSerializer.SerializeToNode(renders.State);

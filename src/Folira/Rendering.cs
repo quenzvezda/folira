@@ -124,7 +124,7 @@ public sealed class RenderService : IDisposable
                 Preflight(source.Path, excel);
                 string snapshot = Path.Combine(artifacts.DirectoryPath, "source" + extension);
                 using (var copy = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { source.Stream.Position = 0; await source.Stream.CopyToAsync(copy, ct); }
-                SourceLease? snapshotLease = new SourceLease(snapshot, source.Revision);
+                SourceLease? snapshotLease = new SourceLease(snapshot, source.Revision, policy.MaxSourceBytes);
                 try
                 {
                     snapshotLease.Verify(); SnapshotReady?.Invoke(snapshot);

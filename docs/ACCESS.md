@@ -22,7 +22,7 @@ The portable ZIP includes `scripts/register-claude.ps1`; PowerShell7 and install
 ```powershell
 ./scripts/register-claude.ps1 -WhatIf
 ./scripts/register-claude.ps1
-./scripts/register-claude.ps1 -Access restricted -Allow D:\Documents -Deny D:\Documents\Private
+./scripts/register-claude.ps1 -Access restricted -Allow D:\Documents -Deny D:\Documents\Private -MaxSourceBytes 250000000
 ./scripts/register-claude.ps1 -Scope project -ProjectDirectory C:\Folira-Test
 ```
 

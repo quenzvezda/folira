@@ -16,7 +16,12 @@ public sealed class FoliraException(string code, string message, string action) 
 public static class Contract
 {
     public const int MaxJsonBytes = 512_000;
-    public const long MaxSourceBytes = 128_000_000;
+    public const long DefaultMaxSourceBytes = 128_000_000;
+    internal static void CheckSourceSize(long length, long limit)
+    {
+        if (length > limit)
+            throw new FoliraException("invalid_document", FormattableString.Invariant($"File exceeds the configured limit of {limit} bytes."), "Use a smaller file or raise --max-source-bytes in the MCP server launch arguments.");
+    }
     public static CallToolResult Result(string requestId, object? data = null, Exception? error = null, ImageContentBlock? image = null)
     {
         object? problem = null;
@@ -63,10 +68,13 @@ public sealed class FilePolicy
     public string[] Roots { get; }
     public string[] Denied { get; }
     public bool LocalAccess { get; }
+    public long MaxSourceBytes { get; }
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> internalPaths = new(StringComparer.OrdinalIgnoreCase);
     public FilePolicy(IEnumerable<string> roots) : this(false, roots, []) { }
-    public FilePolicy(bool localAccess, IEnumerable<string> allow, IEnumerable<string> deny)
+    public FilePolicy(bool localAccess, IEnumerable<string> allow, IEnumerable<string> deny, long maxSourceBytes = Contract.DefaultMaxSourceBytes)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxSourceBytes);
+        MaxSourceBytes = maxSourceBytes;
         LocalAccess = localAccess;
         Roots = allow.Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         Denied = deny.Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -108,13 +116,13 @@ public sealed class FilePolicy
     {
         path = Authorize(path);
         if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx" or ".pdf")) throw new ArgumentException("Only .xlsx/.docx/.pdf supported for rendering");
-        return new SourceLease(path, expectedRevision);
+        return new SourceLease(path, expectedRevision, MaxSourceBytes);
     }
     public SourceLease OpenSource(string path, string? expectedRevision = null)
     {
         path = Authorize(path);
         if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx")) throw new ArgumentException("Only .xlsx/.docx supported");
-        return new SourceLease(path, expectedRevision);
+        return new SourceLease(path, expectedRevision, MaxSourceBytes);
     }
 }
 
@@ -186,14 +194,14 @@ public sealed class SourceLease : IDisposable
     public FileStream Stream { get; }
     public string Path { get; }
     public string Revision { get; }
-    public SourceLease(string path, string? expected)
+    public SourceLease(string path, string? expected, long maxSourceBytes = Contract.DefaultMaxSourceBytes)
     {
         Path = path;
         guard = PathGuard.Open(path, false);
         try
         {
             Stream = PathGuard.OpenRead(path);
-            if (Stream.Length > Contract.MaxSourceBytes) throw new InvalidDataException("Source exceeds 128 MB");
+            Contract.CheckSourceSize(Stream.Length, maxSourceBytes);
             Interlocked.Increment(ref HashPasses);
             Revision = "sha256:" + Convert.ToHexString(SHA256.HashData(Stream)).ToLowerInvariant();
             heldFingerprint = PathGuard.Fingerprint(Stream);

@@ -100,7 +100,7 @@ public static class WritingVerification
         string ancestor = Path.Combine(directory, "guarded"); Directory.CreateDirectory(ancestor); string renamed = ancestor + "-renamed";
         using (var guard = PathGuard.Open(ancestor, true)) { bool blocked = false; try { Directory.Move(ancestor, renamed); } catch (IOException) { blocked = true; } Check(blocked, "held ancestor directory handle blocks rename substitution"); }
         Directory.Move(ancestor, renamed); Directory.Move(renamed, ancestor);
-        using (var held = new RevisionTarget(copy, Revision(copy)))
+        using (var held = new RevisionTarget(copy, Revision(copy), new FileInfo(copy).Length))
         {
             bool writeBlocked = false, renameBlocked = false;
             try { using var stream = File.OpenWrite(copy); } catch (IOException) { writeBlocked = true; }

@@ -40,7 +40,7 @@ internal sealed class RevisionTarget : IDisposable
     static extern bool GetFileInformationByHandle(SafeFileHandle handle, out Info information);
     [StructLayout(LayoutKind.Sequential)]
     struct Info { public uint Attributes; public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written; public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow; }
-    public RevisionTarget(string path, string expected)
+    public RevisionTarget(string path, string expected, long maxSourceBytes)
     {
         var handle = CreateFile(path, 0x80010000, 0, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
         if (handle.IsInvalid) { handle.Dispose(); throw new IOException("Cannot exclusively lock revision target"); }
@@ -48,7 +48,7 @@ internal sealed class RevisionTarget : IDisposable
         {
             if (!GetFileInformationByHandle(handle, out var info) || (info.Attributes & 0x410) != 0) throw new FoliraException("reparse_point", "Revision target must be a regular file.", "Choose a regular saved working copy.");
             stream = new FileStream(handle, FileAccess.Read);
-            if (stream.Length > Contract.MaxSourceBytes) throw new InvalidDataException("Target too large");
+            Contract.CheckSourceSize(stream.Length, maxSourceBytes);
             string revision = "sha256:" + Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
             if (revision != expected) throw new FoliraException("stale_revision", "Working copy changed before publication.", "Read the current file and use its revision.");
         }
@@ -126,7 +126,7 @@ public sealed class DocumentWrites(FilePolicy policy, NativeExcel native) : IDis
             if (same)
             {
                 checkpoint = policy.Authorize(Path.Combine(Path.GetDirectoryName(destination)!, ".folira-checkpoint-" + Guid.NewGuid().ToString("N") + extension));
-                using (var held = new RevisionTarget(destination, expectedRevision!))
+                using (var held = new RevisionTarget(destination, expectedRevision!, policy.MaxSourceBytes))
                 {
                     held.Checkpoint(checkpoint);
                     checkpointed = true;

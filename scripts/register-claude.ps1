@@ -7,6 +7,7 @@ param(
     [string[]]$Allow = @(),
     [string[]]$Deny = @(),
     [string[]]$Root = @(),
+    [ValidateRange(1, [long]::MaxValue)][long]$MaxSourceBytes,
     [string]$ProjectDirectory,
     [string]$ClaudeExecutable
 )
@@ -29,6 +30,10 @@ foreach ($rule in @(@{Flag='--allow';Values=$Allow}, @{Flag='--deny';Values=$Den
         $serverArgs.Add($rule.Flag); $serverArgs.Add($path)
     }
 }
+if ($PSBoundParameters.ContainsKey('MaxSourceBytes')) {
+    $serverArgs.Add('--max-source-bytes')
+    $serverArgs.Add($MaxSourceBytes.ToString([Globalization.CultureInfo]::InvariantCulture))
+}
 $config = [ordered]@{ type='stdio'; command=$Executable; args=$serverArgs.ToArray() }
 $descriptor = [pscustomobject]@{ server='folira'; scope=$Scope; workingDirectory=$workDirectory; configuration=$config; lifecycle='one stdio process per client/session; user scope shares registration, not a server process' }
 if (-not $PSCmdlet.ShouldProcess("Claude Code $Scope registration", 'Add or update only the folira MCP entry')) { $descriptor; return }
@@ -38,7 +43,7 @@ if ($env:CLAUDECODE -eq '1' -or $env:CLAUDE_CODE_CHILD_SESSION -eq '1') {
 # Validate the same engine policy before any registration mutation; config never starts Office.
 $policyArguments = @($serverArgs.ToArray() | Select-Object -Skip 1)
 & $Executable config @policyArguments | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Folira rejected the access configuration; no MCP registration was changed.' }
+if ($LASTEXITCODE -ne 0) { throw 'Folira rejected the server configuration; no MCP registration was changed.' }
 if (-not $ClaudeExecutable) {
     $found = Get-Command claude.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($found) {

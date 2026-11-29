@@ -16,14 +16,14 @@ Desktop writes and revisions, client cancellation, and adverse lifecycle handlin
 
 ## Configure a local stdio client
 
-The following launch shapes were exercised through temporary CLI configurations. Substitute the extracted executable and an existing narrow document root. Apply the example in the client configuration for the surface you use. Keep the client's normal approval settings enabled.
+Substitute the extracted executable and an existing narrow document root. Set `--max-source-bytes` in the server's `args` to override the default of 128,000,000 bytes for that entry. The examples set 250,000,000 bytes. Restart the client or start a new session to apply the change. Use `capabilities` and check `limits.sourceBytes` to confirm the effective limit.
 
 Codex uses a TOML server entry (or equivalent invocation overrides):
 
 ```toml
 [mcp_servers.folira]
 command = 'C:\Tools\Folira\0.1.0-preview.6\folira.exe'
-args = ['serve', '--root', 'D:\Documents\Working']
+args = ['serve', '--root', 'D:\Documents\Working', '--max-source-bytes', '250000000']
 ```
 
 Claude Code's temporary JSON uses:
@@ -33,7 +33,7 @@ Claude Code's temporary JSON uses:
   "mcpServers": {
     "folira": {
       "command": "C:\\Tools\\Folira\\0.1.0-preview.6\\folira.exe",
-      "args": ["serve", "--root", "D:\\Documents\\Working"]
+      "args": ["serve", "--root", "D:\\Documents\\Working", "--max-source-bytes", "250000000"]
     }
   }
 }

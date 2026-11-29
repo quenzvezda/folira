@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Globalization;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Client;
 
@@ -69,9 +70,34 @@ public static class AccessVerification
         {
             var caps = Data(await client.CallToolAsync("capabilities", new Dictionary<string, object?>()));
             Check(caps.GetProperty("fileAccess").GetProperty("mode").GetString() == "local", "actual stdio no-root defaults local");
+            Check(caps.GetProperty("limits").GetProperty("sourceBytes").GetInt64() == Contract.DefaultMaxSourceBytes, "actual stdio advertises default source limit");
             Data(await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = source, ["ranges"] = new[] { new RangeSelection("Data", "A1:B2") } }));
             Data(await client.CallToolAsync("create_working_copy", new Dictionary<string, object?> { ["path"] = source, ["outputPath"] = Path.Combine(b, "sdk-default-copy.xlsx"), ["expectedRevision"] = revision }));
             Check(File.ReadAllBytes(source).SequenceEqual(File.ReadAllBytes(Path.Combine(b, "sdk-default-copy.xlsx"))), "actual broad stdio cross-folder copy preserves bytes");
+        }
+        long limit = new FileInfo(source).Length;
+        string limitArgument = limit.ToString(CultureInfo.InvariantCulture);
+        var sizedOptions = AccessOptions.Parse(["--root", a, "--max-source-bytes", limitArgument]);
+        Check(AccessOptions.Parse(sizedOptions.Arguments).CreatePolicy().MaxSourceBytes == limit, "configured source limit survives descriptor round-trip");
+        Refused(() => AccessOptions.Parse(["--max-source-bytes"]), "invalid_source_limit");
+        foreach (string invalid in new[] { "0", "-1", "1.5", "9223372036854775808" })
+            Refused(() => AccessOptions.Parse(["--max-source-bytes", invalid]), "invalid_source_limit");
+        Refused(() => AccessOptions.Parse(["--max-source-bytes", "1", "--max-source-bytes", "2"]), "invalid_source_limit");
+
+        string oversized = Path.Combine(a, "oversized.xlsx");
+        File.Copy(source, oversized);
+        using (var file = File.OpenWrite(oversized)) file.SetLength(limit + 1);
+        Refused(() => { using var target = new RevisionTarget(oversized, revision, limit); }, "invalid_document");
+        var sizedStart = Office.StartInfo("serve", "--root", a, "--max-source-bytes", limitArgument);
+        await using (var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira configured source limit", Command = sizedStart.FileName, Arguments = sizedStart.ArgumentList.ToArray() })))
+        {
+            var caps = Data(await client.CallToolAsync("capabilities", new Dictionary<string, object?>()));
+            Check(caps.GetProperty("limits").GetProperty("sourceBytes").GetInt64() == limit, "actual stdio advertises configured source limit");
+            Data(await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = source }));
+            var refused = await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = oversized });
+            Error(refused, "invalid_document");
+            using var problem = JsonDocument.Parse(refused.Content.OfType<TextContentBlock>().First().Text);
+            Check(problem.RootElement.GetProperty("error").GetProperty("message").GetString()!.Contains(limitArgument + " bytes", StringComparison.Ordinal), "oversized source error reports configured limit");
         }
         await File.WriteAllTextAsync(Path.Combine(directory, "access.json"), JsonSerializer.Serialize(new { status = "pass", localDefault = true, denyPrecedence = true, emptyRestrictedRefused = true, crossFolderCopyCompare = true, renderRetrieveSeparateCache = true, legacyRoot = true, uncAndReparse = "UNC rejected; existing reparse guards unchanged; no OneDrive hydration" }, Program.Json));
     }
