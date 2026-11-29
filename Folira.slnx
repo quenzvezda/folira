@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Folira.Desktop/Folira.Desktop.csproj" />
+    <Project Path="src/Folira/Folira.csproj" />
+  </Folder>
+</Solution>
