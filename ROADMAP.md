@@ -2,7 +2,7 @@
 
 This roadmap defines the intended first release and the evidence required to ship it. It is not a list of implemented features or a date commitment.
 
-**Current state:** M0 experimental implementation is locally exercised. Official MCP handshake/read/render, direct readers, isolated STA Office workers and baseline measurements pass on the development host. M0 is complete as a locally validated prototype by project decision on 2026-11-28. Actual clean-host validation was deferred from M0 to M6; the actual Office-free host requirement was subsequently waived by maintainer decision on2026-11-29 (not recorded as a pass; see M6 evidence). M1 is complete as a locally validated foundation; M2 is complete as a locally validated reading preview. M3 is complete as a locally validated native preview; M4 is complete as a locally validated bounded creation/editing preview; M5 is complete as a locally validated bounded render/review preview; M6 is in progress as an unsigned 0.1.0-preview.1 readiness candidate; mandatory external gates remain pending. See [M6 evidence](docs/M6-EVIDENCE.md). See [M5 evidence](docs/M5-EVIDENCE.md) for explicit Word/PDF page selection, native print-layout range limits, artifact/cache semantics and visual evidence. See [M4 evidence](docs/M4-EVIDENCE.md) for supported authoring, preservation and checkpoint limits. See [M3 evidence](docs/M3-EVIDENCE.md) for native cache/calculation/recovery limits. See [M2 evidence](docs/M2-EVIDENCE.md) for selected extraction, continuation, session and comparison limits. See [M1 evidence](docs/M1-EVIDENCE.md) for policy, lifecycle, and diagnostic verification limits. See [M0 evidence](docs/M0-EVIDENCE.md) and [sanitized baseline](docs/m0-baseline.json).
+**Current state** · The engine and portable ZIP are at unsigned preview.6. The desktop companion and Inno Setup installer are in development. See [validation and release status](docs/VALIDATION.md) for recorded results and open checks.
 
 ## Product direction
 
@@ -43,7 +43,7 @@ Acceptance:
 
 - A client can invoke one document read and retrieve one rendered artifact.
 - COM registration and actual activation tests produce distinct results.
-- Direct-only startup and capability reporting pass with Office disabled in the prototype. The actual Office-free host requirement, originally deferred to M6, was waived by maintainer decision on2026-11-29; no actual absence test is claimed.
+- Direct-only startup and capability reporting passed with Office disabled in the prototype. See [validation status](docs/VALIDATION.md) for host coverage.
 - Baseline measurements and library decisions are recorded with machine and fixture details.
 - Performance targets are chosen from the baseline; no unmeasured speed or memory promises.
 
@@ -67,7 +67,7 @@ Acceptance:
 
 ## M2 - Reading, search, and selected comparison (complete locally)
 
-Locally validated 2026-11-28 with synthetic fixtures and official SDK protocol calls; see [M2 evidence](docs/M2-EVIDENCE.md). This is the reading preview milestone, with explicit supported-subset limits. Native sessions/calculation, editing/creation, general rendering and product-client/clean-host validation remain M3–M6.
+Locally validated 2026-11-28 with synthetic fixtures and official SDK protocol calls. This is the reading preview milestone, with explicit supported-subset limits. Native sessions/calculation, editing/creation, general rendering and product-client/clean-host validation remain M3–M6.
 
 Work:
 
@@ -89,7 +89,7 @@ Acceptance:
 
 ## M3 - Native Office sessions and calculation (complete locally)
 
-Locally validated 2026-11-28 on synthetic fixtures. Excel native reads use bounded immutable snapshots with fresh source revision validation, explicit working-copy calculation and ownership-safe recovery. Existing Word/render lifecycle stays at the disclosed M1 conservative policy. Real modal/adverse-document and product/clean-host matrices remain M6 gates. See [M3 evidence](docs/M3-EVIDENCE.md).
+Locally validated 2026-11-28 on synthetic fixtures. Excel native reads use bounded immutable snapshots with fresh source revision validation, explicit working-copy calculation and ownership-safe recovery. Existing Word/render lifecycle stays at the disclosed M1 conservative policy. Real modal/adverse-document and product/clean-host matrices remain M6 gates.
 
 Work:
 
@@ -110,7 +110,7 @@ Acceptance:
 
 ## M4 - Create, edit, and revise working copies (complete locally)
 
-Locally validated 2026-11-29 with synthetic structured authoring, official SDK calls, stale-revision/checkpoint/failure tests and a small native Excel/Word creation smoke. Scope is an explicit simple OpenXML subset; advanced unsupported transformations are refused. Formula-bearing workbooks require native recalculation with verified scalar cache transplantation. Same-copy revision retains the previous file and has a documented recoverable path gap, without an atomic CAS/crash-durability claim. Full visual review and actual product-client/clean-host matrices remain M5/M6. See [M4 evidence](docs/M4-EVIDENCE.md).
+Locally validated 2026-11-29 with synthetic structured authoring, official SDK calls, stale-revision/checkpoint/failure tests and a small native Excel/Word creation smoke. Scope is an explicit simple OpenXML subset; advanced unsupported transformations are refused. Formula-bearing workbooks require native recalculation with verified scalar cache transplantation. Same-copy revision retains the previous file and has a documented recoverable path gap, without an atomic CAS/crash-durability claim. Full visual review and actual product-client/clean-host matrices remain M5/M6.
 
 
 Work:
@@ -134,7 +134,7 @@ Acceptance:
 
 ## M5 - Render and review (complete locally)
 
-Locally validated 2026-11-29 with explicit Word/PDF page selection, native nonoverwrite PDF export, bounded PNG retrieval and revision-aware cache reuse/invalidation. Excel uses the exact requested visible worksheet and bounded top-of-sheet print area, including native charts/merges; arbitrary deep rows remain refused before activation after the M0 pagination hang. This experimental milestone does not claim arbitrary-range/exact-crop fidelity or production lifecycle hardening. M4 preset families and a deliberate clipping→same-copy revision fixture receive visual review. See [M5 evidence](docs/M5-EVIDENCE.md).
+Locally validated 2026-11-29 with explicit Word/PDF page selection, native nonoverwrite PDF export, bounded PNG retrieval and revision-aware cache reuse/invalidation. Excel uses the exact requested visible worksheet and bounded top-of-sheet print area, including native charts/merges; arbitrary deep rows remain refused before activation after the M0 pagination hang. This experimental milestone does not claim arbitrary-range/exact-crop fidelity or production lifecycle hardening. M4 preset families and a deliberate clipping→same-copy revision fixture receive visual review.
 
 Work:
 
@@ -168,7 +168,7 @@ Work:
 Acceptance:
 
 - Users can install a release without Git, Python, Node.js, or the .NET SDK.
-- The original actual Office-free Windows installation gate, deferred from M0 on2026-11-28, was WAIVED by the maintainer on2026-11-29 because no such host was available. Keep disabled-Office checks and capability reporting; do not claim actual absence testing. Bundled-runtime startup and a second-PC native run pass, while absence of a separately installed runtime remains unestablished. See the M6 evidence amendment.
+- Validate missing-Office behavior with Office disabled. A separate Office-free host check was waived for the preview. See [validation status](docs/VALIDATION.md).
 - Missing Office reduces capabilities without misrepresenting native functionality.
 - Working-copy creation, reads, search, comparison, edits, recalculation, rendering, and revision all pass end-to-end checks.
 - Repeated operations show no sustained unbounded memory growth, and idle/exit cleanup leaves no owned Office processes behind in tested scenarios.
@@ -177,20 +177,20 @@ Acceptance:
 
 ## M7 - Optional desktop setup and diagnostics
 
-Approved direction2026-11-29. Build after the engine/portable path is sufficiently stable; this approval records scope, not completed implementation.
+The Windows desktop companion is in development. The portable engine remains the standalone MCP and CLI entry point.
 
 - Keep `folira.exe` as the independent MCP stdio/CLI host and reuse the same engine in portable and installed distributions.
 - Add an optional `Folira.Desktop.exe` companion for version/install location, backend registration, explicit COM activation tests, access policy, client registration and sanitized diagnostics export.
-- Initial client selection: Claude Code (including its local desktop Code surface), Codex and Google Antigravity, reflecting the maintainer's three active clients. Let users select one or several clients; detect installed clients and allow explicit executable/config locations. Verify each client surface and supported configuration scope independently; current support is not implied by this planned selection.
+- Initial client selection: Claude Code (including its local desktop Code surface), Codex and Google Antigravity. Let users select one or several clients; detect installed clients and allow explicit executable/config locations. Verify each client surface and supported configuration scope independently; current support is not implied by this planned selection.
 - Clearly distinguish Office registration detected from successful activation; activate Office only for an explicit live test or document operation.
 - GUI closes independently of MCP client sessions; no required tray, autostart, Windows service, HTTP listener or shared daemon.
 - Installation health is available independently. Live per-session worker/cache status requires a deliberately designed local communication channel and ownership checks; standalone doctor is not evidence about another process.
 
-Acceptance: GUI/CLI diagnostics agree for the same tested scope, no unintended Office startup, no GUI requirement for MCP operation, other MCP entries preserved and per-session stdio lifecycle explained. Choose GUI framework/IPC only after prototype evidence; this milestone does not select a vendor/toolkit.
+Acceptance: GUI/CLI diagnostics agree for the same tested scope, no unintended Office startup, no GUI requirement for MCP operation, other MCP entries preserved and per-session stdio lifecycle explained.
 
 ## M8 - Installer, upgrade and uninstall pilot
 
-Approved direction2026-11-29. Provide an installer for general users and retain portable ZIP using the same versioned engine/runtime payload. Initial installation should be per user with no administrator requirement for ordinary use. Installer technology and final package extension remain to be selected.
+The Inno Setup installer is in development. The installer targets per-user installation and uses the same engine as the portable ZIP.
 
 - Install/uninstall entry visible in Windows Settings > Apps > Installed apps (Add/Remove Programs), appropriate shortcuts and a clear installed version/location.
 - Offer optional registration targets for Claude Code, Codex and Google Antigravity, selectable individually or together; installing the engine without client registration remains possible. Never install an agent application or change an unselected client implicitly.
@@ -200,9 +200,7 @@ Approved direction2026-11-29. Provide an installer for general users and retain 
 - Track installation-owned Folira registration separately for each selected client. Show per-client install/update/remove results; a failure in one target must not silently remove another target's valid registration. Detect missing clients, explain unsupported scopes and permit retry or skipping that target. Preserve unrelated entries and revalidate client/version-specific configuration adapters before advertising support.
 - Portable and installed copies can coexist without silently hijacking each other's registration. Signing/provenance and publisher verification remain explicit distribution decisions.
 
-The maintainer's current test PC (reported Windows11Pro build26200/Office16) is the designated installation pilot. Exact client/build inventory is recorded at execution, not assumed from earlier reports. This is an existing working PC, not a clean-host claim; the separately waived Office-free test remains waived.
-
-Required pilot sequence: inspect current state/back up affected settings; install; check Windows app entry and GUI/doctor; register and use MCP from a new ordinary project/Code desktop session; upgrade/repair; uninstall through Windows Apps; verify owned app/registration removal plus unchanged documents/checkpoints/unrelated MCP settings; reinstall and repeat a small read/edit/render smoke. Repeat registration/use/removal checks separately for Claude Code, Codex and Antigravity, including a multi-client installation and a missing/unselected-client case. Keep version/hash and before/after evidence. A failed/cancelled install/update must leave a recoverable state. No install/uninstall has been performed merely by approving this roadmap.
+Required pilot sequence: inspect current state/back up affected settings; install; check Windows app entry and GUI/doctor; register and use MCP from a new ordinary project/Code desktop session; upgrade/repair; uninstall through Windows Apps; verify owned app/registration removal plus unchanged documents/checkpoints/unrelated MCP settings; reinstall and repeat a small read/edit/render smoke. Repeat registration/use/removal checks separately for Claude Code, Codex and Antigravity, including a multi-client installation and a missing/unselected-client case. Keep version/hash and before/after evidence. A failed/cancelled install/update must leave a recoverable state.
 
 ## Release progression
 

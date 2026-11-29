@@ -20,7 +20,8 @@ try {
     New-Item -ItemType Directory (Join-Path $destination 'docs') | Out-Null
     New-Item -ItemType Directory (Join-Path $destination 'scripts') | Out-Null
     Copy-Item scripts/register-claude.ps1 (Join-Path $destination 'scripts')
-    Copy-Item docs/* (Join-Path $destination 'docs')
+    $publicDocs = @('docs/ACCESS.md', 'docs/CLIENT-COMPATIBILITY.md', 'docs/INSTALL.md', 'docs/TOOLS.md', 'docs/VALIDATION.md')
+    Copy-Item -LiteralPath $publicDocs -Destination (Join-Path $destination 'docs')
     Copy-Item third_party/* (Join-Path $destination 'licenses')
     $assets = Get-Content src/Folira/obj/project.assets.json -Raw | ConvertFrom-Json -AsHashtable
     $deps = Get-Content (Join-Path $destination 'folira.deps.json') -Raw | ConvertFrom-Json -AsHashtable
@@ -66,7 +67,7 @@ try {
     [xml]$project = Get-Content src/Folira/Folira.csproj
     $version = [string]$project.Project.PropertyGroup.Version
     $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $destination 'folira.exe')
-    $manifest = [ordered]@{ schemaVersion=1; product='Folira MCP'; version=$version; runtimeIdentifier='win-x64'; selfContained=$true; runtimeVersion=$runtimeVersion; sdkVersion=$sdk; sourceCommit=$commit; sourceDirty=$dirty; sourceInventory='source-files.json'; sourceInventorySha256=(Get-FileHash (Join-Path $destination 'source-files.json')).Hash.ToLowerInvariant(); builtUtc=[DateTime]::UtcNow.ToString('o'); signing=[string]$signature.Status; provenance='unsigned local build; source hash inventory, no CI attestation, no bit-for-bit ZIP reproducibility claim'; mandatoryReleaseGates='See docs/M6-EVIDENCE.md for current release gates, scoped evidence and explicit maintainer waivers.' }
+    $manifest = [ordered]@{ schemaVersion=1; product='Folira MCP'; version=$version; runtimeIdentifier='win-x64'; selfContained=$true; runtimeVersion=$runtimeVersion; sdkVersion=$sdk; sourceCommit=$commit; sourceDirty=$dirty; sourceInventory='source-files.json'; sourceInventorySha256=(Get-FileHash (Join-Path $destination 'source-files.json')).Hash.ToLowerInvariant(); builtUtc=[DateTime]::UtcNow.ToString('o'); signing=[string]$signature.Status; provenance='unsigned local build; source hash inventory, no CI attestation, no bit-for-bit ZIP reproducibility claim'; mandatoryReleaseGates='See docs/VALIDATION.md for recorded checks and pending release validation.' }
     $manifest | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $destination 'build-manifest.json') -Encoding utf8NoBOM
     $files = Get-ChildItem -LiteralPath $destination -File -Recurse | Sort-Object FullName
     $files | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetRelativePath($destination,$_.FullName).Replace('\','/') } | Set-Content (Join-Path $destination 'SHA256SUMS') -Encoding utf8NoBOM

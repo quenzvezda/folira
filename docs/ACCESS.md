@@ -1,4 +1,4 @@
-# Local access and registration (preview.4)
+# Local access and registration
 
 `folira.exe serve` defaults to broad local access under the Windows account that starts it. Folira does not elevate privileges, disable client tool approvals or escape an inherited OS sandbox. MCP tool permission and client sandbox enforcement belong to the launching client; Folira does not claim to import a client's separate filesystem rules automatically. Use explicit restricted Folira policy where directory confinement is required.
 

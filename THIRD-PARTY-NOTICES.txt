@@ -21,4 +21,4 @@ Windows.Data.Pdf itself is supplied by Windows, not bundled with Folira.
 Microsoft Office is neither included nor licensed by Folira.
 No Python, Poppler, Ghostscript or PDFium runtime is included or required.
 The local candidate binary is unsigned. build-manifest.json records actual runtime/version/source/signing state; source-files.json records source hashes. No signed CI provenance is claimed. This inventory is not a claim of
-compatibility beyond tested surfaces; see docs/M6-EVIDENCE.md and docs/CLIENT-COMPATIBILITY.md.
+compatibility beyond tested surfaces; see docs/VALIDATION.md and docs/CLIENT-COMPATIBILITY.md.
