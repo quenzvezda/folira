@@ -182,7 +182,7 @@ public sealed class NativeExcel : IDisposable
         try { await CloseCoreAsync(); if (quarantined || Office.NativeQuarantined) throw Error("cleanup_unknown", "Owned Excel cleanup is unconfirmed; native cache is quarantined."); return State; }
         finally { Office.Lane.Release(); }
     }
-    public async Task<object> ReadAsync(string path, string sheet, string range, bool appearance, string? expected, CancellationToken ct = default, string? outputPath = null)
+    public async Task<object> ReadAsync(string path, string sheet, string range, bool appearance, string? expected, CancellationToken ct = default, string? outputPath = null, bool numberFormatHints = false)
     {
         ReadingPackage.Kind(path, ".xlsx");
         var rect = ReadingPackage.Rectangle(range);
@@ -225,7 +225,7 @@ public sealed class NativeExcel : IDisposable
                     using var copy = new FileStream(snapshot.Path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                     source.Stream.Position = 0; await source.Stream.CopyToAsync(copy); await copy.FlushAsync();
                 }
-                JsonElement result = await SendAsync(new { operation = destination is null ? "read" : "recalculate", path = snapshot.Path, sheet, range, appearance, saveCalculation });
+                JsonElement result = await SendAsync(new { operation = destination is null ? "read" : "recalculate", path = snapshot.Path, sheet, range, appearance, saveCalculation, numberFormatHints });
                 source.Verify();
                 object? output = null;
                 if (destination is not null)
@@ -347,8 +347,8 @@ public partial class Tools
 {
     readonly NativeExcel nativeExcel = new(policy);
     readonly NativeReadCache nativeReadCache = new();
-    [McpServerTool(Name = "read_native_range"), Description("Optional Excel native Value2/display inspection; starts owned Excel only on demand. Manual-calculation immutable snapshots, at most 2 cached source workbooks, 30-second idle shutdown; source rehashed on each call, no source locks between calls. Max 200 selected cells. Default format compact moves shared semantics/dimensions to native.schema; detailed preserves full cell fields. skipBlanks is opt-in. pageSize1..200/maxPageBytes1024..220000(default20000) bound returned items; continuations reuse the first observation for up to 120 seconds if retained, recheck source revision, and never start Excel. Repeat every query option unchanged. appearance adds displayed text/effective format/merge/view. Formula results may be stale; use recalculate_workbook for fresh internal calculation.")]
-    public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, string format = "compact", bool skipBlanks = false, int pageSize = 200, int maxPageBytes = 20000, string? continuation = null)
+    [McpServerTool(Name = "read_native_range"), Description("Optional Excel native Value2/display inspection; starts owned Excel only on demand. Manual-calculation immutable snapshots, at most 2 cached source workbooks, 30-second idle shutdown; source rehashed on each call, no source locks between calls. Max 200 selected cells. Default format compact moves shared semantics/dimensions to native.schema; detailed preserves full cell fields. skipBlanks is opt-in. pageSize1..200/maxPageBytes1024..220000(default20000) bound returned items; continuations reuse the first observation for up to 120 seconds if retained, recheck source revision, and never start Excel. Repeat every query option unchanged. appearance adds displayed text/effective format/merge/view. numberFormatHints=true adds base Excel number format and supported date/time interpretations for numeric cells without requiring appearance. Formula results may be stale; use recalculate_workbook for fresh internal calculation.")]
+    public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, string format = "compact", bool skipBlanks = false, int pageSize = 200, int maxPageBytes = 20000, string? continuation = null, bool numberFormatHints = false)
     {
         string id = Guid.NewGuid().ToString("N");
         try
@@ -362,17 +362,17 @@ public partial class Tools
                     throw new FoliraException("invalid_cursor", "Native continuation is invalid.", "Use a continuation returned by this server.");
                 string observationId = continuation[..32];
                 string cursor = continuation[33..];
-                var query = NativeReadOutput.Query(source.Path, sheet, range, appearance, format, skipBlanks, observationId);
+                var query = NativeReadOutput.Query(source.Path, sheet, range, appearance, format, skipBlanks, observationId, numberFormatHints);
                 pagination.Validate(query, source.Revision, pageSize, cursor, maxPageBytes);
                 using var observed = JsonDocument.Parse(nativeReadCache.Get(observationId));
-                var continued = NativeReadOutput.Project(observed.RootElement, pagination, source.Path, sheet, range, appearance, format, skipBlanks, pageSize, maxPageBytes, cursor, cancellationToken, observationId);
+                var continued = NativeReadOutput.Project(observed.RootElement, pagination, source.Path, sheet, range, appearance, format, skipBlanks, pageSize, maxPageBytes, cursor, cancellationToken, observationId, numberFormatHints);
                 source.Verify();
                 cancellationToken.ThrowIfCancellationRequested();
                 return Contract.Result(id, continued);
             }
 
-            var response = await nativeExcel.ReadAsync(path, sheet, range, appearance, expectedRevision, cancellationToken);
-            var first = NativeReadOutput.Project(response, pagination, path, sheet, range, appearance, format, skipBlanks, pageSize, maxPageBytes, null, cancellationToken, id);
+            var response = await nativeExcel.ReadAsync(path, sheet, range, appearance, expectedRevision, cancellationToken, numberFormatHints: numberFormatHints);
+            var first = NativeReadOutput.Project(response, pagination, path, sheet, range, appearance, format, skipBlanks, pageSize, maxPageBytes, null, cancellationToken, id, numberFormatHints);
             var result = Contract.Result(id, first);
             if (result.IsError != true && first["native"]!["pagination"]!["next"] is not null)
                 nativeReadCache.Store(id, JsonSerializer.SerializeToUtf8Bytes(response));

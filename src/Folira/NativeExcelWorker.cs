@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -119,6 +121,7 @@ public static class NativeExcelWorker
                     string address = request.GetProperty("range").GetString()!;
                     var rectangle = ReadingPackage.Rectangle(address);
                     bool appearance = request.GetProperty("appearance").GetBoolean();
+                    bool numberFormatHints = request.GetProperty("numberFormatHints").GetBoolean();
                     stage = "read";
                     if (appearance) sheet.Activate();
                     string sheetName = (string)sheet.Name;
@@ -126,6 +129,8 @@ public static class NativeExcelWorker
                     int height = rectangle.R2 - rectangle.R1 + 1;
                     int width = rectangle.C2 - rectangle.C1 + 1;
                     object? values = selection.Value2;
+                    string? uniformNumberFormat = numberFormatHints ? selection.NumberFormat as string : null;
+                    bool date1904 = numberFormatHints && (bool)workbook.Date1904;
                     bool? hasFormula = selection.HasFormula is bool flag ? flag : null;
                     object? formulas = hasFormula == false ? null : selection.Formula;
                     bool bulk = HasRangeShape(values, height, width) &&
@@ -147,25 +152,42 @@ public static class NativeExcelWorker
                             bool checkError = !bulk || value is int or ErrorWrapper;
                             if (bulk && hasFormula is null && !checkFormula) formula = null;
                             bool isError = false;
+                            string? numberFormat = uniformNumberFormat;
                             object? display = null;
                             string? errorText = null;
-                            if (appearance || checkFormula || checkError)
+                            if (appearance || checkFormula || checkError || numberFormatHints && numberFormat is null && value is double)
                             {
                                 dynamic cell = Keep((object)sheet.Range[a]);
                                 if (!bulk) value = cell.Value2;
                                 if (checkFormula) formula = (bool)cell.HasFormula ? cell.Formula : null;
                                 if (checkError) isError = (bool)functions.IsError(cell);
+                                if (numberFormatHints && numberFormat is null && !isError && value is double)
+                                    numberFormat = cell.NumberFormat as string;
                                 if (isError || appearance) errorText = (string)cell.Text;
                                 if (appearance)
                                 {
                                     dynamic format = Keep((object)cell.DisplayFormat);
                                     dynamic fill = Keep((object)format.Interior), font = Keep((object)format.Font);
-                                    dynamic merge = Keep((object)cell.MergeArea);
-                                    display = new { text = errorText, numberFormat = (string)format.NumberFormat, fillColor = (object)fill.Color, fontColor = (object)font.Color, bold = (object)font.Bold, wrapText = (object)cell.WrapText, colorEncoding = "raw Office OLE_COLOR; low byte red (BGR integer layout)", merged = (bool)cell.MergeCells, mergeArea = (string)merge.Address[false, false], columnWidth = (object)cell.ColumnWidth, rowHeight = (object)cell.RowHeight };
+                                    bool merged = (bool)cell.MergeCells;
+                                    string mergeArea = a;
+                                    if (merged)
+                                    {
+                                        dynamic merge = Keep((object)cell.MergeArea);
+                                        mergeArea = (string)merge.Address[false, false];
+                                    }
+                                    display = new { text = errorText, numberFormat = (string)format.NumberFormat, fillColor = (object)fill.Color, fontColor = (object)font.Color, bold = (object)font.Bold, wrapText = (object)cell.WrapText, colorEncoding = "raw Office OLE_COLOR; low byte red (BGR integer layout)", merged, mergeArea, columnWidth = (object)cell.ColumnWidth, rowHeight = (object)cell.RowHeight };
                                 }
                                 ReleaseRequest(retained);
                             }
-                            items.Add(new { sheet = sheetName, address = a, nativeValue = isError ? new { error = errorText } : Scalar(value), nativeValueType = isError ? "error" : value is null ? "blank" : value is bool ? "boolean" : value is string ? "text" : "number", formula, semantics = recalc ? "fresh internal calculation" : "native in-memory value; manual calculation, not guaranteed stored cache", display });
+                            var item = new { sheet = sheetName, address = a, nativeValue = isError ? new { error = errorText } : Scalar(value), nativeValueType = isError ? "error" : value is null ? "blank" : value is bool ? "boolean" : value is string ? "text" : "number", formula, semantics = recalc ? "fresh internal calculation" : "native in-memory value; manual calculation, not guaranteed stored cache", display };
+                            if (numberFormatHints && !isError && value is double number)
+                            {
+                                var (interpretation, status) = WorkbookReader.Interpret(number.ToString("R", CultureInfo.InvariantCulture), numberFormat, date1904);
+                                var withHint = JsonSerializer.SerializeToNode(item)!.AsObject();
+                                withHint["numberFormatHint"] = JsonSerializer.SerializeToNode(new { code = numberFormat, dateSystem = date1904 ? "1904" : "1900", interpretation, status });
+                                items.Add(withHint);
+                            }
+                            else items.Add(item);
                         }
                     object? view = null;
                     if (appearance)

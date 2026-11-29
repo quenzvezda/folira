@@ -234,6 +234,16 @@ public static class NativeVerification
                 cells["C3"].GetProperty("nativeValue").GetProperty("error").GetString() == "#N/A" &&
                 cells["E3"].GetProperty("nativeValue").GetDouble() == -2146826281, "bulk mixed read distinguishes error values from HRESULT-shaped numbers");
             Check(cells["D2"].GetProperty("formula").GetString() == "=B2*2", "bulk mixed read preserves the native formula expression");
+            var hinted = Json(await n.ReadAsync(source, "Data", "A2:E2", false, null, numberFormatHints: true));
+            var hintedCells = hinted.GetProperty("native").GetProperty("items").EnumerateArray().ToDictionary(x => x.GetProperty("address").GetString()!);
+            var dateHint = hintedCells["E2"].GetProperty("numberFormatHint");
+            Check(hintedCells["E2"].GetProperty("nativeValue").GetDouble() == 1462 &&
+                hintedCells["E2"].GetProperty("display").ValueKind == JsonValueKind.Null &&
+                dateHint.GetProperty("dateSystem").GetString() == "1900" &&
+                dateHint.GetProperty("interpretation").GetString()!.StartsWith("1904-01-01", StringComparison.Ordinal), "native mixed-range format hints identify dates without appearance or changing raw values");
+            Check(hintedCells["B2"].GetProperty("numberFormatHint").GetProperty("interpretation").ValueKind == JsonValueKind.Null, "unformatted number remains uninterpreted");
+            var uniform = Json(await n.ReadAsync(source, "Data", "E2", false, null, numberFormatHints: true));
+            Check(uniform.GetProperty("native").GetProperty("items")[0].GetProperty("numberFormatHint").GetRawText() == dateHint.GetRawText(), "single-cell format hint agrees with mixed selection");
             // Copy/replacement is allowed between calls; fresh hash invalidates cache.
             string previous = first.GetProperty("source").GetProperty("revision").GetString()!;
             using (var z = ZipFile.Open(source, ZipArchiveMode.Update))
@@ -274,9 +284,36 @@ public static class NativeVerification
             Check(tools.Any(t => t.Name == "read_native_range") && tools.Any(t => t.Name == "recalculate_workbook"), "official SDK discovers native tool schemas");
             var response = await client.CallToolAsync("read_native_range", new Dictionary<string, object?> { ["path"] = source, ["sheet"] = "Data", ["range"] = "B2" });
             Check(response.IsError != true, "official SDK real native read");
+            var hintArgs = new Dictionary<string, object?> { ["path"] = source, ["sheet"] = "Data", ["range"] = "D2:E2", ["pageSize"] = 1, ["numberFormatHints"] = true };
+            var hintFirst = await client.CallToolAsync("read_native_range", hintArgs);
+            using var hintJson = JsonDocument.Parse(hintFirst.Content.OfType<TextContentBlock>().Single().Text);
+            hintArgs["continuation"] = hintJson.RootElement.GetProperty("data").GetProperty("native").GetProperty("pagination").GetProperty("next").GetString();
+            var hintSecond = await client.CallToolAsync("read_native_range", hintArgs);
+            using var secondJson = JsonDocument.Parse(hintSecond.Content.OfType<TextContentBlock>().Single().Text);
+            Check(hintSecond.IsError != true && secondJson.RootElement.GetProperty("data").GetProperty("native").GetProperty("items")[0].GetProperty("numberFormatHint").GetProperty("interpretation").GetString()!.StartsWith("1904-01-01", StringComparison.Ordinal), "official SDK continuation retains native date hints");
+            hintArgs["numberFormatHints"] = false;
+            var wrongHints = await client.CallToolAsync("read_native_range", hintArgs);
+            using var wrongJson = JsonDocument.Parse(wrongHints.Content.OfType<TextContentBlock>().Single().Text);
+            Check(wrongHints.IsError == true && wrongJson.RootElement.GetProperty("error").GetProperty("code").GetString() == "invalid_cursor", "native continuation binds the hint option");
+            string source1904 = Path.Combine(root, "date1904.xlsx");
+            File.Copy(source, source1904);
+            using (var zip = ZipFile.Open(source1904, ZipArchiveMode.Update))
+            {
+                const string part = "xl/workbook.xml";
+                string xml;
+                using (var reader = new StreamReader(zip.GetEntry(part)!.Open())) xml = reader.ReadToEnd();
+                Put(zip, part, xml.Replace("<bookViews>", "<workbookPr date1904='1'/><bookViews>"));
+            }
+            var hint1904 = await client.CallToolAsync("read_native_range", new Dictionary<string, object?> { ["path"] = source1904, ["sheet"] = "Data", ["range"] = "E2", ["numberFormatHints"] = true });
+            using var json1904 = JsonDocument.Parse(hint1904.Content.OfType<TextContentBlock>().Single().Text);
+            var cell1904 = json1904.RootElement.GetProperty("data").GetProperty("native").GetProperty("items")[0];
+            var format1904 = cell1904.GetProperty("numberFormatHint");
+            Check(hint1904.IsError != true && cell1904.GetProperty("nativeValue").GetDouble() == 1462 &&
+                format1904.GetProperty("dateSystem").GetString() == "1904" &&
+                format1904.GetProperty("interpretation").GetString()!.StartsWith("1908-01-02", StringComparison.Ordinal), "official SDK hint honors the workbook 1904 date system");
             var caps = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
             var cap = JsonDocument.Parse(caps.Content.OfType<TextContentBlock>().Single().Text).RootElement;
-            Check(cap.GetProperty("data").GetProperty("nativeExcel").GetProperty("running").GetBoolean() && cap.GetProperty("data").GetProperty("nativeExcel").GetProperty("cachedWorkbooks").GetInt32() == 1, "capabilities expose running native cache without activation");
+            Check(cap.GetProperty("data").GetProperty("nativeExcel").GetProperty("running").GetBoolean() && cap.GetProperty("data").GetProperty("nativeExcel").GetProperty("cachedWorkbooks").GetInt32() == 2, "capabilities expose running native cache without activation");
             var close = await client.CallToolAsync("close_native_session", new Dictionary<string, object?>()); Check(close.IsError != true, "official SDK explicit native close");
             caps = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
             cap = JsonDocument.Parse(caps.Content.OfType<TextContentBlock>().Single().Text).RootElement;

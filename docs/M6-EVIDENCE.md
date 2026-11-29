@@ -1,6 +1,6 @@
 # M6 readiness evidence
 
-Status: **in progress; unsigned local 0.1.0-preview.5 readiness candidate**, recorded2026-11-29. This is not a first public release and does not satisfy every M6 gate. Synthetic saved files only. No user Office documents, internal business data, global installs, user MCP configuration changes, pushes or public publication were part of this work.
+Status: **in progress; unsigned local 0.1.0-preview.6 readiness candidate**, recorded2026-11-29. This is not a first public release and does not satisfy every M6 gate. Synthetic saved files only. No user Office documents, internal business data, global installs, user MCP configuration changes, pushes or public publication were part of this work.
 
 ## Gate checklist
 
@@ -223,3 +223,9 @@ The maintainer supplied a same-machine stdio comparison of preview.4 and preview
 Direct reads stayed around 5–10 ms median with no reported failures. Excel cold start and stdio initialization each have only one observation per version, so they do not establish a regression. The first appearance page still reads the full requested selection and uses per-cell calls for Excel-specific display properties. The source observation's `native.elapsedMs` is intentionally preserved on continuation. A separate request timing field would also help distinguish render cache hits from original render jobs.
 
 Open design work includes a bounded plain-read date/format hint, appearance optimization with parity for mixed and conditional formatting, hash-only display interpretation, and content-focused render output. Exact coordinate preservation still motivates the current `skipBlanks` default. Item limits, transport encoding and Office reuse for rendering remain separate proposals that need client or fidelity measurements. The report records results and suggestions only.
+
+## Preview.6 native format hints and appearance
+
+Native reads accept `numberFormatHints: true` to include the base Excel number format and supported date and time interpretation alongside the original numeric value. The worker reads one format for a uniform selection and checks numeric cells individually when formats differ. Interpretation uses the workbook's date system and the direct reader's rules. Conditional formatting and displayed text remain available with `appearance`. The pagination cursor binds the hint option and continuations reuse the same observation.
+
+For unmerged cells, the worker uses the known cell address as `mergeArea` and skips the COM calls for `MergeArea` and its address. Merged cells still use the area reported by Excel. In five warm samples per mode on one synthetic 192-cell workbook, median appearance round trip fell from 1151.7 ms on preview.5 to 965.7 ms. Plain reads with hints off took 58.5 ms and 59.8 ms respectively. Cell records matched exactly for the tested scalar, row, column and rectangle probes with hints off. The native regression also checks merged location and effective conditional fill.
