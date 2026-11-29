@@ -33,7 +33,7 @@ public static class Office
     public static bool Busy => Lane.CurrentCount == 0 || NativeQuarantined;
     public static async Task<string> RunAsync(string kind, string input, string output, string range, bool benchmark = false,
         string? requestId = null, CancellationToken cancellationToken = default, Action? onLateCompletion = null,
-        TimeSpan? timeoutOverride = null, bool testWorker = false, bool testUnknown = false, NativeRenderPlan? renderPlan = null)
+        TimeSpan? timeoutOverride = null, bool testWorker = false, bool testUnknown = false, NativeRenderPlan? renderPlan = null, bool encryptedFixture = false)
     {
         requestId ??= Guid.NewGuid().ToString("N");
         string Failure(string code, bool running = false, int? pid = null) => JsonSerializer.Serialize(new { success = false, requestId, code, workMayStillBeRunning = running, resourcesRetained = running && pid.HasValue && onLateCompletion is not null, workerPid = pid, state = code == "cleanup_unknown" ? "quarantined-cleanup-unknown" : running ? "quarantined-until-worker-exit" : "stopped-or-not-started" });
@@ -49,7 +49,7 @@ public static class Office
         Process? process = null;
         try
         {
-            process = Process.Start(testWorker ? StartInfo("test-worker", input) : StartInfo("office-worker", kind, input, output, range, renderPlan is null ? (benchmark ? "benchmark" : "render") : "general", requestId, JsonSerializer.Serialize(renderPlan)))!;
+            process = Process.Start(testWorker ? StartInfo("test-worker", input) : StartInfo("office-worker", kind, input, output, range, renderPlan is null ? (encryptedFixture ? "encrypted-fixture" : benchmark ? "benchmark" : "render") : "general", requestId, JsonSerializer.Serialize(renderPlan)))!;
         }
         catch { Lane.Release(); throw; }
         int workerPid = process.Id;
@@ -172,6 +172,8 @@ public static class Office
             if (args.Length is not (6 or 7))
                 throw new ArgumentException("Worker expects kind,input,output,range");
             bool excel = args[0] == "excel";
+            bool fixture = args[4] == "encrypted-fixture";
+            if (fixture && File.Exists(args[2])) throw new IOException("Fixture output must be new");
             NativeRenderPlan? plan = args[4] == "general" ? JsonSerializer.Deserialize<NativeRenderPlan>(args[6]) ?? throw new ArgumentException("Missing render plan") : null;
             string input = Path.GetFullPath(args[1]);
             if (!Path.GetExtension(input).Equals(excel ? ".xlsx" : ".docx", StringComparison.OrdinalIgnoreCase))
@@ -216,44 +218,52 @@ public static class Office
                 var opening = Stopwatch.StartNew();
                 document = Keep((object)books.Open(input, UpdateLinks: 0, ReadOnly: true, IgnoreReadOnlyRecommended: true, AddToMru: false));
                 openMs = opening.Elapsed.TotalMilliseconds;
-                dynamic sheets = Keep((object)document.Worksheets);
-                dynamic sheet = Keep((object)(plan is null ? sheets[1] : sheets[plan.sheet!]));
-                if (plan is not null && (int)sheet.Visible != -1) throw new FoliraException("sheet_not_visible", "Hidden sheets cannot be printed without changing visibility.", "Choose a visible worksheet.");
-                if (args[4] != "benchmark") Contract.Range(args[3]);
-                if (!Regex.IsMatch(args[3], @"^[A-Z]{1,3}[1-9][0-9]{0,5}:[A-Z]{1,3}[1-9][0-9]{0,5}$"))
-                    throw new ArgumentException("Range must be a bounded A1:B10 rectangle");
-                dynamic range = Keep((object)sheet.Range[args[3]]);
-                if ((double)range.CountLarge > 10000)
-                    throw new ArgumentException("Render limit 10000 cells");
-                for (int i = 0; i < (plan is null ? 5 : 0); i++)
+                if (fixture)
                 {
-                    var reading = Stopwatch.StartNew();
-                    object values = range.Value2;
-                    readMs.Add(reading.Elapsed.TotalMilliseconds);
+                    // Synthetic test-only source; never open the encrypted result in Office.
+                    document.SaveAs(output, FileFormat: 51, Password: "Folira synthetic fixture only 2026");
                 }
-
-                if (args[4] == "benchmark")
+                else
                 {
-                    dynamic known = Keep((object)sheet.Range["B2:D2"]);
-                    object[,] knownValues = known.Value2;
-                    observed = new object?[]
+                    dynamic sheets = Keep((object)document.Worksheets);
+                    dynamic sheet = Keep((object)(plan is null ? sheets[1] : sheets[plan.sheet!]));
+                    if (plan is not null && (int)sheet.Visible != -1) throw new FoliraException("sheet_not_visible", "Hidden sheets cannot be printed without changing visibility.", "Choose a visible worksheet.");
+                    if (args[4] != "benchmark") Contract.Range(args[3]);
+                    if (!Regex.IsMatch(args[3], @"^[A-Z]{1,3}[1-9][0-9]{0,5}:[A-Z]{1,3}[1-9][0-9]{0,5}$"))
+                        throw new ArgumentException("Range must be a bounded A1:B10 rectangle");
+                    dynamic range = Keep((object)sheet.Range[args[3]]);
+                    if ((double)range.CountLarge > 10000)
+                        throw new ArgumentException("Render limit 10000 cells");
+                    for (int i = 0; i < (plan is null ? 5 : 0); i++)
                     {
+                        var reading = Stopwatch.StartNew();
+                        object values = range.Value2;
+                        readMs.Add(reading.Elapsed.TotalMilliseconds);
+                    }
+
+                    if (args[4] == "benchmark")
+                    {
+                        dynamic known = Keep((object)sheet.Range["B2:D2"]);
+                        object[,] knownValues = known.Value2;
+                        observed = new object?[]
+                        {
                         knownValues[1, 1],
                         knownValues[1, 2],
                         knownValues[1, 3]
-                    };
-                }
+                        };
+                    }
 
-                dynamic setup = Keep((object)sheet.PageSetup);
-                setup.PrintArea = args[4] == "benchmark" ? "A1:L20" : args[3];
-                if (plan is not null) { setup.PrintTitleRows = ""; setup.PrintTitleColumns = ""; sheet.ResetAllPageBreaks(); }
-                setup.Zoom = false;
-                setup.FitToPagesWide = 1;
-                setup.FitToPagesTall = 1;
-                var exporting = Stopwatch.StartNew();
-                if (plan is null) sheet.ExportAsFixedFormat(0, output, 0, true, false, 1, 1, false);
-                else sheet.ExportAsFixedFormat(0, output, 0, true, false);
-                exportMs = exporting.Elapsed.TotalMilliseconds;
+                    dynamic setup = Keep((object)sheet.PageSetup);
+                    setup.PrintArea = args[4] == "benchmark" ? "A1:L20" : args[3];
+                    if (plan is not null) { setup.PrintTitleRows = ""; setup.PrintTitleColumns = ""; sheet.ResetAllPageBreaks(); }
+                    setup.Zoom = false;
+                    setup.FitToPagesWide = 1;
+                    setup.FitToPagesTall = 1;
+                    var exporting = Stopwatch.StartNew();
+                    if (plan is null) sheet.ExportAsFixedFormat(0, output, 0, true, false, 1, 1, false);
+                    else sheet.ExportAsFixedFormat(0, output, 0, true, false);
+                    exportMs = exporting.Elapsed.TotalMilliseconds;
+                }
             }
             else
             {
@@ -272,10 +282,18 @@ public static class Office
                 var opening = Stopwatch.StartNew();
                 document = Keep((object)documents.Open(input, ConfirmConversions: false, ReadOnly: true, AddToRecentFiles: false, Visible: false, OpenAndRepair: false, NoEncodingDialog: true));
                 openMs = opening.Elapsed.TotalMilliseconds;
-                sourcePageCount = (int)document.ComputeStatistics(2);
-                var exporting = Stopwatch.StartNew();
-                document.ExportAsFixedFormat(output, 17, false, 0, plan is null ? 3 : 0, 1, 1, 0, true, true, 0, true, true, false);
-                exportMs = exporting.Elapsed.TotalMilliseconds;
+                if (fixture)
+                {
+                    // SaveAs2 open-password encryption, rather than editing restrictions.
+                    document.SaveAs2(output, FileFormat: 12, Password: "Folira synthetic fixture only 2026", AddToRecentFiles: false);
+                }
+                else
+                {
+                    sourcePageCount = (int)document.ComputeStatistics(2);
+                    var exporting = Stopwatch.StartNew();
+                    document.ExportAsFixedFormat(output, 17, false, 0, plan is null ? 3 : 0, 1, 1, 0, true, true, 0, true, true, false);
+                    exportMs = exporting.Elapsed.TotalMilliseconds;
+                }
             }
 
             if (!File.Exists(output) || new FileInfo(output).Length == 0)

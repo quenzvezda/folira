@@ -6,6 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>folira</AssemblyName>
+    <Version>0.1.0-preview.3</Version>
+    <FoliraRuntimeVersion>10.0.15</FoliraRuntimeVersion>
+    <Deterministic>true</Deterministic>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <EnableDynamicLoading>true</EnableDynamicLoading>
   </PropertyGroup>
@@ -13,4 +16,10 @@
     <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.0" />
   </ItemGroup>
+  <Target Name="PinServicedRuntime" BeforeTargets="ProcessFrameworkReferences">
+    <ItemGroup>
+      <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="$(FoliraRuntimeVersion)" />
+      <KnownAppHostPack Update="Microsoft.NETCore.App" AppHostPackVersion="$(FoliraRuntimeVersion)" />
+    </ItemGroup>
+  </Target>
 </Project>

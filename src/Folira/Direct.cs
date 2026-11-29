@@ -16,6 +16,7 @@ public static class Direct
         if (startRow < 1 || rowCount is < 1 or > 100)
             throw new ArgumentOutOfRangeException(nameof(rowCount), "startRow >= 1, rowCount 1..100");
         var info = new FileInfo(path);
+        ReadingPackage.RefuseCompoundContainer(path);
         using var zip = ZipFile.OpenRead(path);
         if (zip.Entries.Count > 20000 || zip.Entries.Sum(e => e.Length) > 1_000_000_000)
             throw new InvalidDataException("Package exceeds M0 limits");

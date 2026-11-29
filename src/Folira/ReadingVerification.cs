@@ -50,7 +50,7 @@ public static class ReadingVerification
         Check(dataSheet.GetProperty("storedCellArea").GetString() == "A1:J8" && dataSheet.GetProperty("declaredDimension").GetString() == "A1:Z99", "actual stored area distinguished from declared dimension");
         Check(inspect.EnumerateArray().Any(i => i.GetProperty("sheet").GetString() == "Chart" && i.GetProperty("supported").GetBoolean() == false), "unsupported chartsheet reported");
         Check(inspect.EnumerateArray().Any(i => i.GetProperty("sheet").GetString() == "EmptyHidden" && i.GetProperty("state").GetString() == "hidden" && i.GetProperty("storedCellArea").ValueKind == JsonValueKind.Null), "empty hidden worksheet inspected");
-        var cells = Items(tools.ReadRanges(x, [new("Data", "A2:J6")], 200)).EnumerateArray().ToDictionary(i => i.GetProperty("cell").GetProperty("Address").GetString()!, i => i.GetProperty("cell"));
+        var cells = Items(tools.ReadRanges(x, [new("Data", "A2:J6")], 200, format: "detailed", maxPageBytes: 220000)).EnumerateArray().ToDictionary(i => i.GetProperty("cell").GetProperty("Address").GetString()!, i => i.GetProperty("cell"));
         Check(cells["G2"].GetProperty("RawValue").GetString() == "0" && cells["G2"].GetProperty("Value").GetString() == "Rich value" && cells["H2"].GetProperty("Value").GetString() == "Inline Rich", "shared and inline rich strings decoded, raw index retained");
         Check(cells["E2"].GetProperty("Value").GetString() == "true" && cells["F2"].GetProperty("ValueType").GetString() == "error" && cells["I2"].GetProperty("ValueType").GetString() == "iso-date", "stored boolean/error/ISO date types preserved");
         Check(cells["B2"].GetProperty("Interpretation").GetString()!.StartsWith("1904-01-01") && cells["B3"].GetProperty("Interpretation").GetString()!.StartsWith("1900-02-28") && cells["B5"].GetProperty("Interpretation").GetString()!.StartsWith("1900-03-01"), "1900 date serials and leap discontinuity correct");
@@ -73,18 +73,18 @@ public static class ReadingVerification
         var locators = new List<string>();
         do
         {
-            var page = Result(tools.ReadRanges(x, ranges, 3, cursor));
+            var page = Result(tools.ReadRanges(x, ranges, 3, cursor, format: "detailed", maxPageBytes: 220000));
             locators.AddRange(page.GetProperty("result").GetProperty("items").EnumerateArray().Select(i => i.GetProperty("locator").GetString()!));
             cursor = page.GetProperty("result").GetProperty("pagination").GetProperty("next").GetString();
         } while (cursor is not null);
         Check(locators.Count == 12 && locators.Distinct().Count() == 12, "multiple range pages cover blanks exactly once");
-        var first = Result(tools.ReadRanges(x, ranges, 1));
+        var first = Result(tools.ReadRanges(x, ranges, 1, format: "detailed", maxPageBytes: 220000));
         cursor = first.GetProperty("result").GetProperty("pagination").GetProperty("next").GetString()!;
-        Error(tools.ReadRanges(x, ranges, 1, cursor[..^2] + "aa"), "invalid_cursor");
+        Error(tools.ReadRanges(x, ranges, 1, cursor[..^2] + "aa", format: "detailed", maxPageBytes: 220000), "invalid_cursor");
         using (var otherServer = new Tools(policy))
-            Error(otherServer.ReadRanges(x, ranges, 1, cursor), "invalid_cursor");
-        Error(tools.ReadRanges(x, [new("Data", "A1:A2")], 1, cursor), "invalid_cursor");
-        Error(tools.ReadRanges(x, ranges, 1, expectedRevision: "sha256:stale"), "stale_revision");
+            Error(otherServer.ReadRanges(x, ranges, 1, cursor, format: "detailed", maxPageBytes: 220000), "invalid_cursor");
+        Error(tools.ReadRanges(x, [new("Data", "A1:A2")], 1, cursor, format: "detailed", maxPageBytes: 220000), "invalid_cursor");
+        Error(tools.ReadRanges(x, ranges, 1, expectedRevision: "sha256:stale", format: "detailed", maxPageBytes: 220000), "stale_revision");
         // Byte-bounded pages continue whole items rather than shortening raw text.
         using (var z = ZipFile.Open(x, ZipArchiveMode.Update))
         {
@@ -94,18 +94,18 @@ public static class ReadingVerification
             string row = string.Concat(Enumerable.Range(1, 5).Select(i => $"<c r='{ReadingPackage.Column(i)}1' t='inlineStr'><is><t>{new string('x', 60000)}</t></is></c>"));
             ReadingFixtures.Put(z, "xl/worksheets/sheet5.xml", xml.Replace("<sheetData/>", "<sheetData><row r='1'>" + row + "</row></sheetData>"));
         }
-        Error(tools.ReadRanges(x, ranges, 1, cursor), "stale_revision");
-        var bytePage = Result(tools.ReadRanges(x, [new("EmptyHidden", "A1:E1")], 200));
+        Error(tools.ReadRanges(x, ranges, 1, cursor, format: "detailed", maxPageBytes: 220000), "stale_revision");
+        var bytePage = Result(tools.ReadRanges(x, [new("EmptyHidden", "A1:E1")], 200, format: "detailed", maxPageBytes: 220000));
         Check(bytePage.GetProperty("result").GetProperty("pagination").GetProperty("reason").GetString() == "page_byte_limit" && bytePage.GetProperty("result").GetProperty("items")[0].GetProperty("cell").GetProperty("Value").GetString()!.Length == 60000, "byte limit returns whole raw strings with explicit continuation");
         var byteNext = bytePage.GetProperty("result").GetProperty("pagination").GetProperty("next").GetString();
-        Check(Items(tools.ReadRanges(x, [new("EmptyHidden", "A1:E1")], 200, byteNext)).GetArrayLength() + bytePage.GetProperty("result").GetProperty("items").GetArrayLength() == 5, "byte-bounded continuation recovers all five complete strings");
+        Check(Items(tools.ReadRanges(x, [new("EmptyHidden", "A1:E1")], 200, byteNext, format: "detailed", maxPageBytes: 220000)).GetArrayLength() + bytePage.GetProperty("result").GetProperty("items").GetArrayLength() == 5, "byte-bounded continuation recovers all five complete strings");
         byte[] afterFixtureChange = SHA256.HashData(File.ReadAllBytes(x));
         string oversized = Path.Combine(directory, "oversized.xlsx");
         File.Copy(x, oversized);
         using (var z = ZipFile.Open(oversized, ZipArchiveMode.Update))
             ReadingFixtures.Put(z, "xl/worksheets/sheet5.xml", $"<worksheet xmlns='{ReadingPackage.S}'><sheetData><row r='1'><c r='A1' t='inlineStr'><is><t>{new string('x', 64001)}</t></is></c></row></sheetData></worksheet>");
-        Error(tools.ReadRanges(oversized, [new("EmptyHidden", "A1")]), "item_limit");
-        Error(tools.ReadRanges(x, [new("Data", "A1:XFD1048576")]), "invalid_input");
+        Error(tools.ReadRanges(oversized, [new("EmptyHidden", "A1")], format: "detailed", maxPageBytes: 220000), "item_limit");
+        Error(tools.ReadRanges(x, [new("Data", "A1:XFD1048576")], format: "detailed", maxPageBytes: 220000), "invalid_input");
         var word = Result(tools.ReadWord(w));
         var blocks = word.GetProperty("result").GetProperty("items");
         Check(blocks[0].GetProperty("type").GetString() == "heading" && blocks[0].GetProperty("headingLevel").GetInt32() == 1 && blocks.EnumerateArray().Any(i => i.GetProperty("type").GetString() == "table"), "Word headings and structural tables with stable locators");
@@ -150,8 +150,8 @@ public static class ReadingVerification
         string sid = Result(tools.OpenReadSession(x)).GetProperty("sessionId").GetString()!;
         Check(SourceLease.HashPasses == before + 1, "session establishes one cryptographic revision");
         WriterBlocked(x, true);
-        Result(tools.ReadRanges(x, [new("Data", "A2:B3")], sessionId: sid));
-        Result(tools.ReadRanges(x, [new("Data", "A3:B4")], sessionId: sid));
+        Result(tools.ReadRanges(x, [new("Data", "A2:B3")], sessionId: sid, format: "detailed", maxPageBytes: 220000));
+        Result(tools.ReadRanges(x, [new("Data", "A3:B4")], sessionId: sid, format: "detailed", maxPageBytes: 220000));
         Check(SourceLease.HashPasses == before + 1, "repeated session operations reuse validated held-handle SHA256 without hashing");
         Error(tools.ReadWord(w, sessionId: sid), "session_mismatch");
         string other = Result(tools.OpenReadSession(w)).GetProperty("sessionId").GetString()!;
@@ -159,7 +159,7 @@ public static class ReadingVerification
         Result(tools.CloseReadSession(other));
         Result(tools.CloseReadSession(sid));
         WriterBlocked(x, false);
-        Error(tools.ReadRanges(x, [new("Data", "A2")], sessionId: sid), "session_expired");
+        Error(tools.ReadRanges(x, [new("Data", "A2")], sessionId: sid, format: "detailed", maxPageBytes: 220000), "session_expired");
         using (var shortSessions = new ReadSessions(policy, TimeSpan.FromMilliseconds(100)))
         {
             string shortId = JsonSerializer.SerializeToElement(shortSessions.Open(x, null)).GetProperty("sessionId").GetString()!;
@@ -227,12 +227,12 @@ public static class ReadingVerification
         RangeSelection[] range = [new("Data", "A99990:L99999")];
         long startHashes = SourceLease.HashPasses;
         var timer = Stopwatch.StartNew();
-        Result(tools.ReadRanges(path, range, 200));
+        Result(tools.ReadRanges(path, range, 200, format: "detailed", maxPageBytes: 220000));
         double first = timer.Elapsed.TotalMilliseconds;
         for (int i = 0; i < stateless.Length; i++)
         {
             timer.Restart();
-            Result(tools.ReadRanges(path, range, 200));
+            Result(tools.ReadRanges(path, range, 200, format: "detailed", maxPageBytes: 220000));
             stateless[i] = timer.Elapsed.TotalMilliseconds;
         }
         long statelessHashes = SourceLease.HashPasses - startHashes;
@@ -244,7 +244,7 @@ public static class ReadingVerification
         for (int i = 0; i < reuse.Length; i++)
         {
             timer.Restart();
-            Result(tools.ReadRanges(path, range, 200, sessionId: id));
+            Result(tools.ReadRanges(path, range, 200, sessionId: id, format: "detailed", maxPageBytes: 220000));
             reuse[i] = timer.Elapsed.TotalMilliseconds;
         }
         long reusedHashes = SourceLease.HashPasses - heldHashes;

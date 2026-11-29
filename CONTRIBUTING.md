@@ -1,0 +1,28 @@
+# Contributing
+
+Use Windows x64 with the .NET SDK pinned in global.json (10.0.402). Microsoft Office desktop is optional for direct tests and required for native tests. Office is not bundled. No Python, Node.js or Git is required by packaged users; Git and PowerShell7 are build tooling.
+
+```powershell
+dotnet restore src/Folira/Folira.csproj -r win-x64 --locked-mode
+dotnet build src/Folira/Folira.csproj -c Release --no-restore
+dotnet format src/Folira/Folira.csproj --no-restore --verify-no-changes
+./scripts/build.ps1 -Output artifacts/publish/review-candidate
+./scripts/verify.ps1 -Binary artifacts/publish/review-candidate/folira.exe
+artifacts/publish/review-candidate/folira.exe readiness-test artifacts/readiness-review --office
+artifacts/publish/review-candidate/folira.exe hardening-test artifacts/hardening-review --office --load
+./scripts/package.ps1 -Output artifacts/publish/release-candidate
+./scripts/verify-package.ps1 -Zip artifacts/folira-0.1.0-preview.3-win-x64.zip -Destination artifacts/extracted-review
+git diff --check
+```
+
+Choose fresh output/test/extraction directories. Build outputs must be absent. Packaging refuses an existing ZIP/checksum unless explicitly passed `-Force`; it never deletes existing build directories. The runtime/apphost pack is pinned separately to .NET10.0.15 without modifying the installed SDK. Windows SDK WinRT redistribution remains on its independently resolved version. Restore uses the committed dependency lock file. Only synthetic fixtures may be submitted publicly.
+
+`verify.ps1` exercises foundation policy, selected reading, controlled native fault/lifecycle simulations, creation/edit/checkpoint and PDF rendering/cache contracts, SDK protocol checks, the M6 two-instance integration harness, and the M0-method direct benchmark. `-Office` also activates isolated disposable Office sessions. `readiness-test` adds two independent SDK stdio instances, full workflows, bounded load and measured memory batches; its `--office` mode waits for actual default idle cleanup. An SDK test is not named product-client compatibility. Failed or unrun real modal/activation/clean-host cases must remain explicit in the evidence checklist.
+
+`hardening-test <fresh-directory>` adds compound-container refusals across direct/native/write/render/export routes and separate sheet/Word editing-protection regressions. `--office` deliberately activates owned Excel/Word to save real open-password fixtures; their encrypted results are never opened in Office. `--load` adds twelve paced batches totaling300direct reads and300PDF renders (plus300native reads with `--office`), three workbook sources against the two-source cache, process counters and settled default idle cleanup. It takes several minutes and is opt-in; `verify.ps1` runs the refusal/protection coverage without this longer load. Failed checks return nonzero and retain their evidence. CFB magic identifies an unsupported container, not proof that every compound file is encrypted.
+
+Preserve revision checks, root/reparse/ancestor read guards, nonoverwrite publication, retained failure checkpoints, immutable native snapshots, true encoded image bounds, quarantine, and exact PID/start/executable/process-handle ownership. Do not attach to user Office sessions or terminate Office by executable name. Never weaken a content refusal merely to make a fixture pass.
+
+The local build produces a version, commit plus dirty marker, hashes of source files, resolved dependency/license inventory, file checksums and an unsigned build manifest. This records local provenance, not a signed CI attestation or bit-identical ZIP reproducibility. Review source changes and licensing before any publication. Contributions are under Apache-2.0; preserve third-party terms.
+
+Distribution packaging requires a clean committed tree by default. `scripts/build.ps1` still permits dirty development builds and labels them accurately; `scripts/package.ps1 -AllowDirty` is an explicit exception for experimental local packages. Preview.3 adds `compact-reading-test`, `date-lookup-test` and `native-output-test [--office]`; the default verify script includes them.

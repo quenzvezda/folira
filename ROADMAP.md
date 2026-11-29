@@ -2,7 +2,7 @@
 
 This roadmap defines the intended first release and the evidence required to ship it. It is not a list of implemented features or a date commitment.
 
-**Current state:** M0 experimental implementation is locally exercised. Official MCP handshake/read/render, direct readers, isolated STA Office workers and baseline measurements pass on the development host. M0 is complete as a locally validated prototype by project decision on 2026-11-28. Actual clean-host validation is deferred to the M6 release gate. M1 is complete as a locally validated foundation; M2 is complete as a locally validated reading preview. M3 is complete as a locally validated native preview; M4 is complete as a locally validated bounded creation/editing preview; M5 is complete as a locally validated bounded render/review preview; M6 remains pending. See [M5 evidence](docs/M5-EVIDENCE.md) for explicit Word/PDF page selection, native print-layout range limits, artifact/cache semantics and visual evidence. See [M4 evidence](docs/M4-EVIDENCE.md) for supported authoring, preservation and checkpoint limits. See [M3 evidence](docs/M3-EVIDENCE.md) for native cache/calculation/recovery limits. See [M2 evidence](docs/M2-EVIDENCE.md) for selected extraction, continuation, session and comparison limits. See [M1 evidence](docs/M1-EVIDENCE.md) for policy, lifecycle, and diagnostic verification limits. See [M0 evidence](docs/M0-EVIDENCE.md) and [sanitized baseline](docs/m0-baseline.json).
+**Current state:** M0 experimental implementation is locally exercised. Official MCP handshake/read/render, direct readers, isolated STA Office workers and baseline measurements pass on the development host. M0 is complete as a locally validated prototype by project decision on 2026-11-28. Actual clean-host validation was deferred from M0 to M6; the actual Office-free host requirement was subsequently waived by maintainer decision on2026-11-29 (not recorded as a pass; see M6 evidence). M1 is complete as a locally validated foundation; M2 is complete as a locally validated reading preview. M3 is complete as a locally validated native preview; M4 is complete as a locally validated bounded creation/editing preview; M5 is complete as a locally validated bounded render/review preview; M6 is in progress as an unsigned 0.1.0-preview.1 readiness candidate; mandatory external gates remain pending. See [M6 evidence](docs/M6-EVIDENCE.md). See [M5 evidence](docs/M5-EVIDENCE.md) for explicit Word/PDF page selection, native print-layout range limits, artifact/cache semantics and visual evidence. See [M4 evidence](docs/M4-EVIDENCE.md) for supported authoring, preservation and checkpoint limits. See [M3 evidence](docs/M3-EVIDENCE.md) for native cache/calculation/recovery limits. See [M2 evidence](docs/M2-EVIDENCE.md) for selected extraction, continuation, session and comparison limits. See [M1 evidence](docs/M1-EVIDENCE.md) for policy, lifecycle, and diagnostic verification limits. See [M0 evidence](docs/M0-EVIDENCE.md) and [sanitized baseline](docs/m0-baseline.json).
 
 ## Product direction
 
@@ -43,7 +43,7 @@ Acceptance:
 
 - A client can invoke one document read and retrieve one rendered artifact.
 - COM registration and actual activation tests produce distinct results.
-- Direct-only startup and capability reporting pass with Office disabled in the prototype. Validation on an actual Office-free clean Windows host is required before M6 release.
+- Direct-only startup and capability reporting pass with Office disabled in the prototype. The actual Office-free host requirement, originally deferred to M6, was waived by maintainer decision on2026-11-29; no actual absence test is claimed.
 - Baseline measurements and library decisions are recorded with machine and fixture details.
 - Performance targets are chosen from the baseline; no unmeasured speed or memory promises.
 
@@ -168,7 +168,7 @@ Work:
 Acceptance:
 
 - Users can install a release without Git, Python, Node.js, or the .NET SDK.
-- Installation is reproduced on a clean Windows host with neither Office nor a separately installed .NET runtime. This release gate was explicitly deferred from M0 on 2026-11-28; disabled-Office simulation is not a substitute.
+- The original actual Office-free Windows installation gate, deferred from M0 on2026-11-28, was WAIVED by the maintainer on2026-11-29 because no such host was available. Keep disabled-Office checks and capability reporting; do not claim actual absence testing. Bundled-runtime startup and a second-PC native run pass, while absence of a separately installed runtime remains unestablished. See the M6 evidence amendment.
 - Missing Office reduces capabilities without misrepresenting native functionality.
 - Working-copy creation, reads, search, comparison, edits, recalculation, rendering, and revision all pass end-to-end checks.
 - Repeated operations show no sustained unbounded memory growth, and idle/exit cleanup leaves no owned Office processes behind in tested scenarios.

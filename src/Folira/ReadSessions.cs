@@ -144,11 +144,13 @@ public sealed class ReadPagination
     sealed record Cursor(string Query, string Revision, int Offset);
     static FoliraException BadCursor() => new("invalid_cursor", "Continuation token is invalid or belongs to another query/server.", "Use the unchanged query and a token returned by this server; begin again after server restart.");
     static string Digest(object query) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(query)));
-    public object Page(IEnumerable<object> sequence, object query, string revision, int pageSize, string? continuation, string[] limitations, CancellationToken ct)
+    public int Validate(object query, string revision, int pageSize, string? continuation, int maxPageBytes = 220000)
     {
         if (pageSize is < 1 or > 200)
             throw new ArgumentException("pageSize 1..200");
-        string digest = Digest(query);
+        if (maxPageBytes is < 1024 or > 220000)
+            throw new ArgumentException("maxPageBytes 1024..220000");
+        string digest = Digest(new { query, pageSize, maxPageBytes });
         int offset = 0;
         if (continuation is not null)
         {
@@ -171,24 +173,36 @@ public sealed class ReadPagination
             }
             catch (Exception e) when (e is FormatException or JsonException) { throw BadCursor(); }
         }
+        return offset;
+    }
+    public object Page(IEnumerable<object> sequence, object query, string revision, int pageSize, string? continuation, string[] limitations, CancellationToken ct, int maxPageBytes = 220000, object? metadata = null)
+    {
+        int offset = Validate(query, revision, pageSize, continuation, maxPageBytes);
+        string digest = Digest(new { query, pageSize, maxPageBytes });
         var items = new List<object>();
-        int index = 0, bytes = 0;
+        int index = 0, bytes = 2; // JSON array brackets, plus commas below
         bool more = false;
         foreach (var item in sequence)
         {
             ct.ThrowIfCancellationRequested();
             if (index++ < offset)
                 continue;
-            int size = JsonSerializer.SerializeToUtf8Bytes(item).Length;
-            if (size > 220000)
-                throw new FoliraException("item_limit", "One structured item exceeds the 220 KB page budget; it has not been silently truncated.", "Select fewer columns or a smaller supported Word block.");
-            if (items.Count == pageSize || bytes + size > 220000)
+            if (items.Count == pageSize)
             {
                 more = true;
                 break;
             }
+            int size = JsonSerializer.SerializeToUtf8Bytes(item).Length;
+            int addedBytes = size + (items.Count == 0 ? 0 : 1);
+            if (bytes + addedBytes > maxPageBytes)
+            {
+                if (items.Count == 0)
+                    throw new FoliraException("item_limit", "One complete structured item exceeds maxPageBytes; it has not been silently truncated.", "Increase maxPageBytes up to 220000, select fewer columns or a smaller block. Restart the query when changing its budget.");
+                more = true;
+                break;
+            }
             items.Add(item);
-            bytes += size;
+            bytes += addedBytes;
         }
         string? next = null;
         if (more)
@@ -208,10 +222,13 @@ public sealed class ReadPagination
                 next,
                 pageSize,
                 itemJsonBytes = bytes,
+                maxPageBytes,
+                byteScope = "UTF-8 items array including brackets/commas; envelope and metadata add bytes; not a token guarantee",
                 reason = more ? items.Count == pageSize ? "item_count_limit" : "page_byte_limit" : null,
                 scope = "continuation stays within the original selection; not the entire document"
             },
-            limitations
+            limitations,
+            metadata
         };
     }
 }

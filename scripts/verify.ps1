@@ -16,6 +16,16 @@ try {
     if ($LASTEXITCODE) { throw 'M4 writing tests failed' }
     & $binaryPath render-test (Join-Path $output 'render') @native
     if ($LASTEXITCODE) { throw 'M5 render tests failed' }
+    & $binaryPath readiness-test (Join-Path $output 'readiness') @native
+    if ($LASTEXITCODE) { throw 'M6 readiness tests failed' }
+    & $binaryPath hardening-test (Join-Path $output 'hardening') @native
+    if ($LASTEXITCODE) { throw 'M6 hardening tests failed' }
+    & $binaryPath compact-reading-test (Join-Path $output 'compact-reading')
+    if ($LASTEXITCODE) { throw 'Compact reading tests failed' }
+    & $binaryPath date-lookup-test (Join-Path $output 'date-lookup')
+    if ($LASTEXITCODE) { throw 'Date lookup tests failed' }
+    & $binaryPath native-output-test (Join-Path $output 'native-output') @native
+    if ($LASTEXITCODE) { throw 'Native output tests failed' }
     & $binaryPath selftest (Join-Path $output 'smoke') @native
     if ($LASTEXITCODE) { throw 'Smoke test failed' }
     & $binaryPath benchmark (Join-Path $output 'baseline') @native

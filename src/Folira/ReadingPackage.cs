@@ -30,6 +30,7 @@ public static class ReadingPackage
     }
     internal static ZipArchive Open(string path)
     {
+        RefuseCompoundContainer(path);
         var z = ZipFile.OpenRead(path);
         if (z.Entries.Count > 20000 || z.Entries.Sum(e => e.Length) > 1_000_000_000 || z.Entries.Select(e => e.FullName).Distinct(StringComparer.Ordinal).Count() != z.Entries.Count)
         {
@@ -37,6 +38,15 @@ public static class ReadingPackage
             throw new InvalidDataException("Package bounds/duplicate names");
         }
         return z;
+    }
+    internal static void RefuseCompoundContainer(string path)
+    {
+        // A CFB signature identifies a container, not encryption. Legacy/other CFB
+        // renamed to .xlsx/.docx must receive the same truthful refusal.
+        using var stream = File.OpenRead(path);
+        Span<byte> header = stackalloc byte[8];
+        if (stream.Read(header) == 8 && header.SequenceEqual(new byte[] { 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1 }))
+            throw new FoliraException("unsupported_container", "Compound-file Office containers are unsupported; password-encrypted Office packages also use this container.", "For encrypted files, save an unencrypted .xlsx/.docx copy in Office before using Folira. Legacy or other compound files require conversion; no password prompt or Office activation was attempted.");
     }
     internal static string Resolve(string owner, XElement relation)
     {

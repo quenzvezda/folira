@@ -77,7 +77,14 @@ public sealed class NativeExcel : IDisposable
     }
     internal Func<CancellationToken, Task>? BeforePublication { get; set; }
     internal int? WorkerPid => worker?.Id;
-    public object State => new { running = worker is not null, quarantined, cachedWorkbooks = snapshots.Count, maxCachedWorkbooks = 2, idleSeconds = idle.TotalSeconds, sourceLocksBetweenCalls = false, lastCleanup };
+    public object State => new { running = worker is not null, quarantined, cachedWorkbooks = snapshots.Count, maxCachedWorkbooks = 2, idleSeconds = idle.TotalSeconds, sourceLocksBetweenCalls = false, lastCleanup, workerMemory = Memory(worker) };
+    static object? Memory(Process? process)
+    {
+        if (process is null) return null;
+        try { process.Refresh(); return new { pid = process.Id, startedUtcTicks = process.StartTime.ToUniversalTime().Ticks, workingSetBytes = process.WorkingSet64, privateBytes = process.PrivateMemorySize64 }; }
+        catch (InvalidOperationException) { return null; }
+        catch (Win32Exception) { return null; }
+    }
     static FoliraException Error(string code, string message) => new(code, message, "Inspect capabilities; close the native cache or retry after recovery. Sources are unchanged; after failed writes inspect the requested outputPath before retrying.");
     void Sweep()
     {
@@ -175,7 +182,7 @@ public sealed class NativeExcel : IDisposable
         try { await CloseCoreAsync(); if (quarantined || Office.NativeQuarantined) throw Error("cleanup_unknown", "Owned Excel cleanup is unconfirmed; native cache is quarantined."); return State; }
         finally { Office.Lane.Release(); }
     }
-    public async Task<object> ReadAsync(string path, string sheet, string range, bool appearance, string? expected, CancellationToken ct = default, string? outputPath = null)
+    public async Task<object> ReadAsync(string path, string sheet, string range, bool appearance, string? expected, CancellationToken ct = default, string? outputPath = null, Action<string>? beforeNativeRead = null)
     {
         ReadingPackage.Kind(path, ".xlsx");
         var rect = ReadingPackage.Rectangle(range);
@@ -191,6 +198,7 @@ public sealed class NativeExcel : IDisposable
             using var outputGuard = destination is null ? null : PathGuard.Open(Path.GetDirectoryName(destination)!, true);
             if (destination is not null && File.Exists(destination)) throw Error("output_exists", "Output already exists; overwriting is not supported.");
             int saveCalculation = Preflight(source.Path, destination is not null);
+            beforeNativeRead?.Invoke(source.Revision);
             budget.Token.ThrowIfCancellationRequested();
             // Source lock persists through validation/publication only, never across calls.
             async Task<object> Operation()
@@ -339,11 +347,16 @@ public sealed class NativeExcel : IDisposable
 public partial class Tools
 {
     readonly NativeExcel nativeExcel = new(policy);
-    [McpServerTool(Name = "read_native_range"), Description("Optional Excel native Value2/display inspection; starts owned Excel only on demand. Manual-calculation immutable snapshots, at most 2 cached source workbooks, 30-second idle shutdown; source rehashed on each call, no source locks between calls. Max 200 cells. appearance adds displayed text/effective format/merge/view. Formula results may be stale; use recalculate_workbook for fresh internal calculation.")]
-    public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "read_native_range"), Description("Optional Excel native Value2/display inspection; starts owned Excel only on demand. Manual-calculation immutable snapshots, at most 2 cached source workbooks, 30-second idle shutdown; source rehashed on each call, no source locks between calls. Max 200 selected cells. Default format compact moves shared semantics/dimensions to native.schema; detailed preserves full cell fields. skipBlanks is opt-in. pageSize1..200/maxPageBytes1024..220000(default20000) bound returned items; follow continuation with every query option unchanged. appearance adds displayed text/effective format/merge/view. Formula results may be stale; use recalculate_workbook for fresh internal calculation.")]
+    public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, string format = "compact", bool skipBlanks = false, int pageSize = 200, int maxPageBytes = 20000, string? continuation = null)
     {
         string id = Guid.NewGuid().ToString("N");
-        try { return Contract.Result(id, await nativeExcel.ReadAsync(path, sheet, range, appearance, expectedRevision, cancellationToken)); }
+        try
+        {
+            NativeReadOutput.Validate(format, pageSize, maxPageBytes);
+            var response = await nativeExcel.ReadAsync(path, sheet, range, appearance, expectedRevision, cancellationToken, beforeNativeRead: revision => pagination.Validate(NativeReadOutput.Query(path, sheet, range, appearance, format, skipBlanks), revision, pageSize, continuation, maxPageBytes));
+            return Contract.Result(id, NativeReadOutput.Project(response, pagination, path, sheet, range, appearance, format, skipBlanks, pageSize, maxPageBytes, continuation, cancellationToken));
+        }
         catch (Exception e) { return Contract.Result(id, error: e); }
     }
     [McpServerTool(Name = "recalculate_workbook"), Description("Recalculate a new explicit .xlsx working copy with native Excel CalculateFullRebuild, save/close/verify, then publish to outputPath inside configured roots. Source unchanged; output must differ and must not exist. UpdateLinks=0; no explicit refresh; macros/connections refused; external caches may remain stale. Returns formula-error cell locations (max 200, explicit truncation) and selected fresh values (max 200 cells).")]

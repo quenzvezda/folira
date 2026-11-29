@@ -190,7 +190,8 @@ public static class PackageWriter
                 Require((cell.text is null ? 0 : 1) + (cell.number is null ? 0 : 1) + (cell.boolean is null ? 0 : 1) + (cell.formula is null ? 0 : 1) <= 1, "Cell may contain exactly one value kind");
                 if (cell.number is not null) Require(double.IsFinite(cell.number.Value), "Finite numbers required");
                 Require(!cell.clear || cell.text is null && cell.number is null && cell.boolean is null && cell.formula is null, "clear cannot accompany value");
-                if (cell.formula is not null) Require(cell.formula.Length > 0 && !cell.formula.StartsWith('='), "Formula excludes leading equals");
+                string? formula = cell.formula is not null && cell.formula.StartsWith('=') ? cell.formula[1..] : cell.formula;
+                if (formula is not null) Require(formula.Length > 0 && !formula.StartsWith('='), "Formula requires an expression with at most one optional leading equals");
                 var row = data.Elements(S + "row").SingleOrDefault(r => (int?)r.Attribute("r") == address.Row);
                 if (row is null) { row = E(S, "row", new XAttribute("r", address.Row)); var next = data.Elements(S + "row").FirstOrDefault(r => (int?)r.Attribute("r") > address.Row); if (next is null) data.Add(row); else next.AddBeforeSelf(row); }
                 var existing = row.Elements(S + "c").SingleOrDefault(c => (string?)c.Attribute("r") == cell.address);
@@ -205,7 +206,7 @@ public static class PackageWriter
                     if (cell.text is not null) { result.SetAttributeValue("t", "inlineStr"); result.Add(E(S, "is", E(S, "t", new XAttribute(XNamespace.Xml + "space", "preserve"), cell.text))); }
                     if (cell.number is not null) result.Add(E(S, "v", N(cell.number.Value)));
                     if (cell.boolean is not null) { result.SetAttributeValue("t", "b"); result.Add(E(S, "v", cell.boolean.Value ? "1" : "0")); }
-                    if (cell.formula is not null) result.Add(E(S, "f", cell.formula));
+                    if (formula is not null) result.Add(E(S, "f", formula));
                 }
                 if (cell.style is not null || source is null) result.SetAttributeValue("s", styles.Style(cell.style, oldStyle, source is null && address.Row == 1, source is null));
                 if (existing is not null) existing.ReplaceWith(result); else { var next = row.Elements(S + "c").FirstOrDefault(c => ReadingPackage.Address((string)c.Attribute("r")!).Col > address.Col); if (next is null) row.Add(result); else next.AddBeforeSelf(result); }
@@ -390,6 +391,8 @@ public static class PackageWriter
             Put(parts, "word/document.xml", Doc(E(W, "document", new XAttribute(XNamespace.Xmlns + "w", W), new XAttribute(XNamespace.Xmlns + "r", R), E(W, "body", E(W, "sectPr", E(W, "pgSz", Attr(W, "w", 11906), Attr(W, "h", 16838)))))));
             Put(parts, "word/_rels/document.xml.rels", Doc(E(P, "Relationships")));
         }
+        if (parts.ContainsKey("word/settings.xml") && Get(parts, "word/settings.xml").Descendants().Any(e => e.Name == W + "documentProtection" || e.Name == W + "writeProtection"))
+            Refuse("Word document/editing protection is outside targeted editing support; protection is not removed or bypassed.");
         var doc = Get(parts, "word/document.xml");
         var body = doc.Root!.Element(W + "body") ?? throw new InvalidDataException("No Word body");
         ValidateWord(doc);
@@ -556,7 +559,7 @@ public static class PackageWriter
             int numId = numbering.Root.Elements(W + "num").Select(e => (int)e.Attribute(W + "numId")!).DefaultIfEmpty(0).Max() + 1;
             var definition = E(W, "abstractNum", Attr(W, "abstractNumId", abstractId), E(W, "multiLevelType", Attr(W, "val", "multilevel")));
             for (int level = 0; level < 6; level++)
-                definition.Add(E(W, "lvl", Attr(W, "ilvl", level), E(W, "start", Attr(W, "val", 1)), E(W, "numFmt", Attr(W, "val", bullet ? "bullet" : "decimal")), E(W, "lvlText", Attr(W, "val", bullet ? "•" : "%" + (level + 1) + ".")), E(W, "lvlJc", Attr(W, "val", "left")), E(W, "pPr", E(W, "ind", Attr(W, "left", (level + 1) * 720), Attr(W, "hanging", 360)))));
+                definition.Add(E(W, "lvl", Attr(W, "ilvl", level), E(W, "start", Attr(W, "val", 1)), E(W, "numFmt", Attr(W, "val", bullet ? "bullet" : "decimal")), E(W, "lvlText", Attr(W, "val", bullet ? "â€¢" : "%" + (level + 1) + ".")), E(W, "lvlJc", Attr(W, "val", "left")), E(W, "pPr", E(W, "ind", Attr(W, "left", (level + 1) * 720), Attr(W, "hanging", 360)))));
             var firstNum = numbering.Root.Element(W + "num"); if (firstNum is null) numbering.Root.Add(definition); else firstNum.AddBeforeSelf(definition);
             numbering.Root.Add(E(W, "num", Attr(W, "numId", numId), E(W, "abstractNumId", Attr(W, "val", abstractId))));
             if (bullet) bullets = numId; else numbers = numId;

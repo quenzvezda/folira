@@ -37,7 +37,15 @@ public static class Program
                         await host.RunAsync();
                         return 0;
                     }
+                case "version": Console.WriteLine(Diagnostics.Version); return 0;
+                case "config": return Diagnostics.Config(args.Skip(1).ToArray());
+                case "compact-reading-test": await CompactReadingVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
+                case "date-lookup-test": await DateLookupVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
+                case "native-output-test": await NativeCompactVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
+                case "hardening-test": await HardeningVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"), args.Contains("--load")); return 0;
+                case "readiness-test": await ReadinessVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "doctor":
+                    Diagnostics.ValidateDoctor(args.Skip(1).ToArray());
                     bool live = args.Contains("--test-office");
                     bool ok = true;
                     if (live)
@@ -59,7 +67,7 @@ public static class Program
                             else Console.WriteLine(JsonSerializer.Serialize(new { probeArtifacts = root, retention = "retained: worker may still be running; do not delete until actual completion", workMayStillBeRunning = true }));
                         }
                     }
-                    Console.WriteLine(JsonSerializer.Serialize(Capabilities.Report(), Json));
+                    await Diagnostics.DoctorReport(args.Skip(1).ToArray(), ok);
                     return ok ? 0 : 1;
                 case "render-test": await RenderVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"), args.Contains("--clipping-only"), args.Contains("--lease-only")); return 0;
                 case "writing-test": await WritingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
@@ -74,13 +82,14 @@ public static class Program
                 case "reading-test": await ReadingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--skip-benchmark")); return 0;
                 case "benchmark": await Verification.BenchmarkAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "help":
-                    Console.WriteLine("Folira M5 render/review preview: serve --root <directory> | doctor [--test-office] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | native-test <directory> [--office] | writing-test <directory> [--office] | render-test <directory> [--office] | benchmark <directory> [--office]");
+                    Console.WriteLine($"Folira {Diagnostics.Version} M6 readiness candidate: compact-reading-test <fresh-directory> | date-lookup-test <fresh-directory> | native-output-test <fresh-directory> [--office] | version | config --root <directory> | hardening-test <fresh-directory> [--office] [--load] | readiness-test <fresh-directory> [--office] | serve --root <directory> | doctor [--test-office] [--report <new-absolute-json-path>] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | native-test <directory> [--office] | writing-test <directory> [--office] | render-test <directory> [--office] | benchmark <directory> [--office]");
                     return 0;
                 default: throw new ArgumentException("Unknown command");
             }
         }
         catch (Exception e)
         {
+            if (args.FirstOrDefault() is "readiness-test" or "hardening-test" or "compact-reading-test" or "date-lookup-test" or "native-output-test") Console.Error.WriteLine(e.ToString());
             Console.Error.WriteLine(JsonSerializer.Serialize(new { success = false, code = e is FoliraException f ? f.Code : "command_failed", message = e is FoliraException fe ? fe.Message : "Command failed; check arguments and environment." }));
             return 1;
         }
@@ -93,7 +102,8 @@ public static class Capabilities
     public static void Record(string kind, bool success) => outcomes[kind] = success ? "tested" : "failed";
     public static object Report() => new
     {
-        milestone = "M5",
+        milestone = "M6-readiness-candidate",
+        version = Diagnostics.Version,
         scope = "process-local; standalone doctor does not inspect another running MCP server cache",
         runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
         runtimeDirectory = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(),
@@ -101,6 +111,7 @@ public static class Capabilities
         renderReview = new { state = "available", semantics = "explicit Word/PDF pages; bounded selected Excel worksheet print area; server-local revision-bound artifacts; native nonoverwrite PDF exports; no general deep-row or exact pixel crop claim" },
         creationEditing = new { state = "available", semantics = "bounded XLSX/DOCX authoring; conservative preservation subset; formula outputs require native Excel; retained checkpoints for same-copy revisions" },
         directXlsx = new { state = "available", semantics = "stored values/formulas; not recalculated" },
+        readingOutput = new { rangeDefaultFormat = "compact", nativeDefaultFormat = "compact", rangeDefaultPageJsonBytes = 20000, nativeDefaultPageJsonBytes = 20000, minPageJsonBytes = 1024, maxPageJsonBytes = 220000, byteScope = "complete items array; envelope/metadata add bytes; other structured tools retain legacy220000 budget" },
         directDocx = new { state = "available", semantics = "main-body headings/paragraphs/structural tables; original embedded PNG/JPEG; not page layout" },
         excel = State("excel", "Excel.Application"),
         word = State("word", "Word.Application"),
@@ -177,7 +188,7 @@ public partial class Tools(FilePolicy policy) : IDisposable
             var artifact = await Pdf.RenderAsync(pdf, Path.Combine(artifacts!.DirectoryPath, "preview.png"));
             source.Verify();
             cancellationToken.ThrowIfCancellationRequested();
-            return Contract.Result(id, new { source = new { path = source.Path, revision = source.Revision, location = kind == "word" ? "page:1" : "sheet:1!" + range }, artifact = new { id = artifacts.Id, mimeType = "image/png", artifact.Width, artifact.Height, artifact.PageCount, retention = "inline only; temporary files deleted after response construction" }, native = native.RootElement.Clone(), method = "native print-layout first page → PDF → Windows.Data.Pdf" }, image: ImageContentBlock.FromBytes(await File.ReadAllBytesAsync(artifact.Path), "image/png"));
+            return Contract.Result(id, new { source = new { path = source.Path, revision = source.Revision, location = kind == "word" ? "page:1" : "sheet:1!" + range }, artifact = new { id = artifacts.Id, mimeType = "image/png", artifact.Width, artifact.Height, artifact.PageCount, retention = "inline only; temporary files deleted after response construction" }, native = native.RootElement.Clone(), method = "native print-layout first page â†’ PDF â†’ Windows.Data.Pdf" }, image: ImageContentBlock.FromBytes(await File.ReadAllBytesAsync(artifact.Path), "image/png"));
         }
         catch (Exception e) { return Contract.Result(id, error: e); }
         finally { source?.Dispose(); artifacts?.Dispose(); }

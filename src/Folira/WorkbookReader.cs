@@ -259,8 +259,9 @@ public sealed partial class WorkbookReader : IDisposable
         }
         return result;
     }
-    public IEnumerable<object> Ranges(RangeSelection[] selections, CancellationToken ct)
+    public IEnumerable<object> Ranges(RangeSelection[] selections, CancellationToken ct, string format = "detailed", bool skipBlanks = false)
     {
+        ValidateRangeOptions(selections, format);
         if (selections is null || selections.Any(s => s is null) || selections.Length is < 1 or > 8 || selections.Sum(s => { var x = Rectangle(s.Range); return (x.C2 - x.C1 + 1) * (x.R2 - x.R1 + 1); }) > 20000)
             throw new ArgumentException("1..8 ranges / 20000 total coordinates");
         var selected = new Dictionary<(string Sheet, string Address), StoredCell>();
@@ -291,15 +292,55 @@ public sealed partial class WorkbookReader : IDisposable
                 for (int col = rect.C1; col <= rect.C2; col++)
                 {
                     string address = Column(col) + row;
-                    yield return new
+                    var cell = selected.GetValueOrDefault((s.Sheet, address)) ?? Blank(address);
+                    if (skipBlanks && cell.ValueType == "blank" && cell.FormulaType is null)
+                        continue;
+                    yield return format == "compact" ? new { selection = i, cell = CompactCell(cell) } : (object)new
                     {
                         selection = i,
                         sheet = s.Sheet,
                         locator = Sheet(s.Sheet).Part + "#" + address,
-                        cell = selected.GetValueOrDefault((s.Sheet, address)) ?? Blank(address)
+                        cell
                     };
                 }
         }
+    }
+    static void ValidateRangeOptions(RangeSelection[] selections, string format)
+    {
+        if (format is not ("compact" or "detailed")) throw new ArgumentException("format compact/detailed");
+        if (selections is null || selections.Any(s => s is null) || selections.Length is < 1 or > 8 || selections.Sum(s => { var x = Rectangle(s.Range); return (x.C2 - x.C1 + 1) * (x.R2 - x.R1 + 1); }) > 20000)
+            throw new ArgumentException("1..8 ranges / 20000 total coordinates");
+    }
+    public object RangeMetadata(RangeSelection[] selections, string format, bool skipBlanks)
+    {
+        ValidateRangeOptions(selections, format);
+        var metadata = new Dictionary<string, object?>
+        {
+            ["format"] = format,
+            ["skipBlanks"] = skipBlanks,
+            ["dateSystem"] = Date1904 ? "1904" : "1900",
+            ["selections"] = selections.Select((s, i) => new { selection = i, sheet = s.Sheet, range = s.Range, locatorPrefix = Sheet(s.Sheet).Part + "#" }).ToArray(),
+            ["valueSemantics"] = "Stored values or formula caches; not recalculated. FormulaType means a formula exists; a missing Value means no stored value/cache. Shared followers are not expanded."
+        };
+        if (format == "compact") metadata["compactDefaults"] = new { NumberFormat = "General when omitted; NumberFormatAbsent=true means no format available", RawValue = "same as Value when omitted, except RawValueAbsent=true means no raw v element", InterpretationStatus = "numeric; display formatting not applied when omitted on a number without Interpretation", locator = "metadata.selections[selection].locatorPrefix + cell.Address", nullFields = "omitted; empty strings/zero/false retained" };
+        return metadata;
+    }
+
+    static Dictionary<string, object?> CompactCell(StoredCell cell)
+    {
+        var result = new Dictionary<string, object?> { ["Address"] = cell.Address, ["ValueType"] = cell.ValueType };
+        void Add(string name, object? value) { if (value is not null) result.Add(name, value); }
+        Add("Value", cell.Value);
+        if (cell.RawValue != cell.Value)
+        {
+            if (cell.RawValue is null) result.Add("RawValueAbsent", true); else result.Add("RawValue", cell.RawValue);
+        }
+        Add("Formula", cell.Formula); Add("FormulaType", cell.FormulaType); Add("FormulaReference", cell.FormulaReference); Add("SharedFormulaIndex", cell.SharedFormulaIndex);
+        if (cell.NumberFormat is null) result.Add("NumberFormatAbsent", true);
+        else if (cell.NumberFormat != "General") result.Add("NumberFormat", cell.NumberFormat);
+        Add("Interpretation", cell.Interpretation);
+        if (cell.InterpretationStatus != "numeric; display formatting not applied") Add("InterpretationStatus", cell.InterpretationStatus);
+        return result;
     }
     public void Dispose() => zip.Dispose();
 }

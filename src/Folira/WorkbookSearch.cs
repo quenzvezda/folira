@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using static Folira.ReadingPackage;
@@ -52,10 +54,15 @@ public sealed partial class WorkbookReader
             };
         }
     }
-    public IEnumerable<object> Find(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct)
+    public IEnumerable<object> Find(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct, string keyType = "stored")
     {
         if (sheets is null || columns is null || key is null || sheets.Length is < 1 or > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) || columns.Length > 32 || string.IsNullOrWhiteSpace(keyHeader) || keyHeader.Length > 128 || key.Length > 64000 || columns.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 128))
             throw new ArgumentException("Invalid lookup bounds");
+        if (keyType is not ("stored" or "date")) throw new ArgumentException("keyType stored/date");
+        DateOnly dateKey = default;
+        if (keyType == "date" && (key.Length != 10 || !DateOnly.TryParseExact(key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dateKey)))
+            throw new ArgumentException("Date key must be a real Gregorian yyyy-MM-dd date");
+        bool Matches(StoredCell cell) => keyType == "stored" ? cell.Value == key : LookupCalendarDate(cell) == dateKey;
         foreach (string sheet in sheets)
         {
             var needed = new[] { keyHeader }.Concat(columns).Distinct(StringComparer.Ordinal).ToArray();
@@ -88,7 +95,7 @@ public sealed partial class WorkbookReader
             int matches = 0;
             foreach (var row in Rows(sheet, ct, found.Row + 1, selectedColumns: new HashSet<int> { found.Map[keyHeader][0] }))
             {
-                if (row.Cells.Any(c => Address(c.Address).Col == found.Map[keyHeader][0] && c.Value == key))
+                if (row.Cells.Any(c => Address(c.Address).Col == found.Map[keyHeader][0] && Matches(c)))
                     matches++;
             }
             yield return new
@@ -97,12 +104,12 @@ public sealed partial class WorkbookReader
                 status = matches > 1 ? "duplicate_key" : matches == 1 ? "unique_key" : "key_not_found",
                 headerRow = found.Row,
                 matchCount = matches,
-                matching = "exact ordinal decoded stored/cached values; not displayed text",
+                matching = keyType == "stored" ? "exact ordinal decoded stored/cached values; not displayed text" : "whole calendar day from supported stored/cache date interpretations or timezone-free ISO date cells; no timezone conversion; formula caches may be stale",
                 summary = true
             };
             foreach (var row in Rows(sheet, ct, found.Row + 1, selectedColumns: needed.Select(h => found.Map[h][0]).ToHashSet()))
             {
-                if (!row.Cells.Any(c => Address(c.Address).Col == found.Map[keyHeader][0] && c.Value == key))
+                if (!row.Cells.Any(c => Address(c.Address).Col == found.Map[keyHeader][0] && Matches(c)))
                     continue;
                 var values = columns.Distinct(StringComparer.Ordinal).Select(header => new { header, cell = row.Cells.SingleOrDefault(c => Address(c.Address).Col == found.Map[header][0]) ?? Blank(Column(found.Map[header][0]) + row.Row) }).ToArray();
                 yield return new
@@ -114,6 +121,23 @@ public sealed partial class WorkbookReader
                 };
             }
         }
+    }
+    static readonly string[] lookupDateFormats = ["yyyy-MM-dd", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF"];
+    static DateOnly? LookupCalendarDate(StoredCell cell)
+    {
+        string? value;
+        if (cell.ValueType == "number" &&
+            (cell.InterpretationStatus?.StartsWith("date_serial_1900;", StringComparison.Ordinal) == true || cell.InterpretationStatus?.StartsWith("date_serial_1904;", StringComparison.Ordinal) == true))
+            value = cell.Interpretation;
+        else if (cell.ValueType == "iso-date")
+            value = cell.Value;
+        else return null;
+        // Conservative ISO subset: date or local date-time including seconds, at most
+        // seven fractional digits. A Z/offset is deliberately not converted or ignored.
+        if (value is null || !Regex.IsMatch(value, @"^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?)?$", RegexOptions.CultureInvariant) ||
+            !DateTime.TryParseExact(value, lookupDateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+            return null;
+        return DateOnly.FromDateTime(date);
     }
     public IEnumerable<object> Comments(string sheet, CancellationToken ct)
     {

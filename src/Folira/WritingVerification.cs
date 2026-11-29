@@ -80,6 +80,16 @@ public static class WritingVerification
         string copiedUnsupported = Path.Combine(directory, "unsupported-copy.xlsx"); Data(await tools.CreateWorkingCopy(unsafeX, copiedUnsupported, Revision(unsafeX))); Check(Revision(copiedUnsupported) == Revision(unsafeX), "unknown features preserved in exact working copy");
         string shared = Path.Combine(directory, "shared.xlsx"); File.Copy(x, shared); Modify(shared, "xl/worksheets/sheet1.xml", xml => { xml.Descendants(s + "c").First(e => (string?)e.Attribute("r") == "C2").Add(new XElement(s + "f", new XAttribute("t", "shared"), new XAttribute("si", 0), "B2*2")); return xml; });
         Error(await tools.EditWorkbook(shared, Path.Combine(directory, "shared-refused.xlsx"), Revision(shared), changes), "unsupported_edit");
+        string normalizedFormula = Path.Combine(directory, "formula-normalization.xlsx");
+        PackageWriter.Workbook(null, normalizedFormula, new([new("Data", [new("A1", formula: "=1+2"), new("A2", formula: "1+2"), new("A3", formula: "=IF(TRUE,\"=text\",\"No\")")])]), false);
+        var normalized = Part(normalizedFormula, "xl/worksheets/sheet1.xml").Descendants(s + "f").Select(f => f.Value).ToArray();
+        Check(normalized.SequenceEqual(new[] { "1+2", "1+2", "IF(TRUE,\"=text\",\"No\")" }), "optional leading equals canonicalized without changing formula string literals");
+        foreach (string invalidFormula in new[] { "=", "==1+2", "" })
+        {
+            string invalidOutput = Path.Combine(directory, "invalid-formula-" + Guid.NewGuid().ToString("N") + ".xlsx");
+            Error(await tools.CreateWorkbook(invalidOutput, new([new("Data", [new("A1", formula: invalidFormula)])])), "invalid_input");
+            Check(!File.Exists(invalidOutput), "empty or repeated leading equals cannot publish output");
+        }
         // An apparent function-case equivalence must never hide a changed string literal.
         string transferA = Path.Combine(directory, "transfer-original.xlsx"), transferB = Path.Combine(directory, "transfer-changed.xlsx");
         PackageWriter.Workbook(null, transferA, new([new("Data", [new("A1", formula: "IF(TRUE,\"Case\",\"No\")")])]), false); File.Copy(transferA, transferB);
@@ -175,9 +185,9 @@ public static class WritingVerification
             cell = Data(tools.ReadRanges(formulaPath, [new("Data", "C2")])).GetProperty("result").GetProperty("items")[0].GetProperty("cell");
             Check(cell.GetProperty("Value").GetString() == "36" && Revision(updated.GetProperty("checkpoint").GetProperty("path").GetString()!) == formulaRevision, "cache-transplanted workbook revises and recalculates same copy with checkpoint");
             string typesPath = Path.Combine(directory, "formula-types.xlsx");
-            Data(await tools.CreateWorkbook(typesPath, new([new("Data", [new("A1", formula: "1+2"), new("A2", formula: "IF(TRUE,\"Ready\",\"No\")"), new("A3", formula: "1=1"), new("A4", formula: "1/0")])])));
+            Data(await tools.CreateWorkbook(typesPath, new([new("Data", [new("A1", formula: "=1+2"), new("A2", formula: "IF(TRUE,\"Ready\",\"No\")"), new("A3", formula: "1=1"), new("A4", formula: "1/0")])])));
             var types = Data(tools.ReadRanges(typesPath, [new("Data", "A1:A4")])).GetProperty("result").GetProperty("items").EnumerateArray().Select(i => i.GetProperty("cell")).ToArray();
-            Check(types[0].GetProperty("Value").GetString() == "3" && types[1].GetProperty("Value").GetString() == "Ready" && types[2].GetProperty("Value").GetString() == "true" && types[3].GetProperty("Value").GetString() == "#DIV/0!", "native scalar numeric/string/boolean/error caches transplanted with type semantics");
+            Check(types[0].GetProperty("Value").GetString() == "3" && types[1].GetProperty("Value").GetString() == "Ready" && types[2].GetProperty("Value").GetString() == "true" && types[3].GetProperty("Value").GetString() == "#DIV/0!", "native optional-equals numeric/string/boolean/error caches transplanted with type semantics");
             Data(await tools.CloseNativeSession());
             foreach (var path in new[] { x, w })
             {

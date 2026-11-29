@@ -3,29 +3,70 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 Push-Location $repo
 try {
+    $destination = [IO.Path]::GetFullPath($Output)
+    if (Test-Path -LiteralPath $destination) { throw 'Build output must be absent; choose a fresh directory to avoid stale distribution files.' }
     dotnet restore src/Folira/Folira.csproj -r win-x64 --locked-mode
     if ($LASTEXITCODE) { throw 'Restore failed' }
-    dotnet publish src/Folira/Folira.csproj -c Release -r win-x64 --self-contained true --no-restore -p:PublishSingleFile=false -o $Output
+    $commit = (git rev-parse HEAD).Trim()
+    if ($LASTEXITCODE) { throw 'Cannot establish source commit' }
+    $status = @(git status --porcelain --untracked-files=all)
+    $dirty = $status.Count -gt 0
+    $sdk = (dotnet --version).Trim()
+    $suffix = $commit; if ($dirty) { $suffix += '.dirty' }
+    dotnet publish src/Folira/Folira.csproj -c Release -r win-x64 --self-contained true --no-restore -p:PublishSingleFile=false "-p:SourceRevisionId=$suffix" -o $destination
     if ($LASTEXITCODE) { throw 'Publish failed' }
-    $destination = [IO.Path]::GetFullPath($Output)
-    New-Item -ItemType Directory -Force (Join-Path $destination 'licenses') | Out-Null
-    Copy-Item LICENSE,THIRD-PARTY-NOTICES.txt,README.md,ROADMAP.md $destination
-    New-Item -ItemType Directory -Force (Join-Path $destination "docs") | Out-Null
-    Copy-Item docs/* (Join-Path $destination "docs")
+    New-Item -ItemType Directory (Join-Path $destination 'licenses') | Out-Null
+    Copy-Item LICENSE,THIRD-PARTY-NOTICES.txt,README.md,ROADMAP.md,CONTRIBUTING.md $destination
+    New-Item -ItemType Directory (Join-Path $destination 'docs') | Out-Null
+    Copy-Item docs/* (Join-Path $destination 'docs')
     Copy-Item third_party/* (Join-Path $destination 'licenses')
     $assets = Get-Content src/Folira/obj/project.assets.json -Raw | ConvertFrom-Json -AsHashtable
-    $keys = @($assets.libraries.Keys) + @('Microsoft.NETCore.App.Runtime.win-x64/10.0.13','Microsoft.Windows.SDK.NET.Ref/10.0.19041.57')
+    $deps = Get-Content (Join-Path $destination 'folira.deps.json') -Raw | ConvertFrom-Json -AsHashtable
+    $runtimeConfig = Get-Content (Join-Path $destination 'folira.runtimeconfig.json') -Raw | ConvertFrom-Json -AsHashtable
+    $framework = @($runtimeConfig.runtimeOptions.includedFrameworks | Where-Object name -EQ 'Microsoft.NETCore.App')
+    if ($framework.Count -ne 1) { throw 'Expected one self-contained .NET runtime framework' }
+    $runtimeVersion = $framework[0].version
+    $windowsSdk = @($assets.project.frameworks.Values.downloadDependencies | Where-Object name -EQ 'Microsoft.Windows.SDK.NET.Ref')
+    if ($windowsSdk.Count -ne 1) { throw 'Cannot resolve Windows SDK dependency version' }
+    $sdkVersion = $windowsSdk[0].version.Trim('[',']').Split(',')[0].Trim()
+    $keys = @($assets.libraries.Keys) + @("Microsoft.NETCore.App.Runtime.win-x64/$runtimeVersion", "Microsoft.NETCore.App.Host.win-x64/$runtimeVersion", "Microsoft.Windows.SDK.NET.Ref/$sdkVersion")
     $inventory = foreach ($key in $keys | Sort-Object -Unique) {
-        $folder = Join-Path $env:USERPROFILE ('.nuget/packages/' + $key.ToLower())
+        $folder = $null
+        foreach ($cache in $assets.packageFolders.Keys) {
+            $candidate = Join-Path $cache $key.ToLowerInvariant()
+            if (Test-Path -LiteralPath $candidate) { $folder = $candidate; break }
+        }
+        if (-not $folder) { throw "Missing resolved package: $key" }
         $nuspec = Get-ChildItem -LiteralPath $folder -Filter '*.nuspec' | Select-Object -First 1
         if (-not $nuspec) { throw "Missing package metadata: $key" }
-        [xml]$metadata = Get-Content $nuspec.FullName
+        [xml]$metadata = Get-Content -LiteralPath $nuspec.FullName
         $noticeFolder = Join-Path $destination ('licenses/' + $key.Replace('/','-'))
-        New-Item -ItemType Directory -Force $noticeFolder | Out-Null
-        Copy-Item $nuspec.FullName $noticeFolder
-        Get-ChildItem -LiteralPath $folder -File | Where-Object Name -Match 'LICENSE|NOTICE' | Copy-Item -Destination $noticeFolder
-        [pscustomobject]@{ package=$key; license=$metadata.package.metadata.license.'#text'; licenseUrl=$metadata.package.metadata.licenseUrl; copyright=$metadata.package.metadata.copyright }
+        New-Item -ItemType Directory $noticeFolder | Out-Null
+        Copy-Item -LiteralPath $nuspec.FullName -Destination $noticeFolder
+        $notices = @(Get-ChildItem -LiteralPath $folder -Recurse -File | Where-Object { $_.Name -match '(^|[._-])(LICENSE|LICENCE|NOTICE|THIRD.PARTY)' -and $_.Extension -ne '.dll' })
+        foreach ($notice in $notices) {
+            $relative = [IO.Path]::GetRelativePath($folder, $notice.FullName)
+            $target = Join-Path $noticeFolder $relative
+            New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
+            Copy-Item -LiteralPath $notice.FullName -Destination $target
+        }
+        $license = [string]$metadata.package.metadata.license.InnerText
+        if (-not $license) { if ($metadata.package.metadata.licenseUrl) { $license = 'Custom terms; see licenseUrl and bundled notices' } else { throw "Missing license metadata: $key" } }
+        $shipped = @($deps.libraries.Keys | Where-Object { $_ -eq $key -or $_ -eq "runtimepack.$key" }).Count -gt 0
+        [pscustomobject]@{ package=$key; scope= $(if ($key -like 'Microsoft.Windows.SDK.NET.Ref/*') { 'two redistributable WinRT assemblies; SDK reference pack otherwise build-only' } elseif ($shipped) { 'runtime dependency' } elseif ($key -like 'Microsoft.NETCore.App.Host.*') { 'apphost template compiled into folira.exe' } else { 'restored dependency; may be reference/build-only' }); license=$license; licenseUrl=[string]$metadata.package.metadata.licenseUrl; copyright=[string]$metadata.package.metadata.copyright; noticeFiles=@($notices | ForEach-Object { [IO.Path]::GetRelativePath($folder,$_.FullName).Replace('\','/') }) }
     }
-    $inventory | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $destination 'dependencies.json')
-    Write-Host "Experimental unsigned self-contained output: $destination"
+    $inventory | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $destination 'dependencies.json') -Encoding utf8NoBOM
+    # Hash every tracked and untracked source file reported by Git, including dirty content.
+    # This binds a dirty candidate to reviewable bytes; it is not a signed attestation.
+    $sourceFiles = @(git ls-files --cached --others --exclude-standard | Sort-Object -Unique)
+    $sourceInventory = foreach ($file in $sourceFiles) { if (Test-Path -LiteralPath $file -PathType Leaf) { [pscustomobject]@{ path=$file.Replace('\','/'); sha256=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() } } }
+    $sourceInventory | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $destination 'source-files.json') -Encoding utf8NoBOM
+    [xml]$project = Get-Content src/Folira/Folira.csproj
+    $version = [string]$project.Project.PropertyGroup.Version
+    $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $destination 'folira.exe')
+    $manifest = [ordered]@{ schemaVersion=1; product='Folira MCP'; version=$version; runtimeIdentifier='win-x64'; selfContained=$true; runtimeVersion=$runtimeVersion; sdkVersion=$sdk; sourceCommit=$commit; sourceDirty=$dirty; sourceInventory='source-files.json'; sourceInventorySha256=(Get-FileHash (Join-Path $destination 'source-files.json')).Hash.ToLowerInvariant(); builtUtc=[DateTime]::UtcNow.ToString('o'); signing=[string]$signature.Status; provenance='unsigned local build; source hash inventory, no CI attestation, no bit-for-bit ZIP reproducibility claim'; mandatoryReleaseGates='See docs/M6-EVIDENCE.md for current release gates, scoped evidence and explicit maintainer waivers.' }
+    $manifest | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $destination 'build-manifest.json') -Encoding utf8NoBOM
+    $files = Get-ChildItem -LiteralPath $destination -File -Recurse | Sort-Object FullName
+    $files | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetRelativePath($destination,$_.FullName).Replace('\','/') } | Set-Content (Join-Path $destination 'SHA256SUMS') -Encoding utf8NoBOM
+    Write-Host "Unsigned local candidate: $destination (runtime $runtimeVersion; source dirty=$dirty)"
 } finally { Pop-Location }
