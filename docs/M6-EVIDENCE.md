@@ -207,3 +207,19 @@ The Claude registrar checks PATH and then versioned Claude Desktop CLI bundles. 
 Preview.5 includes compact `find_rows`, bulk native range reads and cached native pagination. Remaining M6 scope includes real adverse Office cases and unsupported or untested product surfaces. M7 and M8 continue to track the desktop companion and installer pilot.
 
 Final preview.5 validation passed the full default verifier, live SDK native pagination and the Office readiness workflow. The last run exercised recalculation, rendered review, two independent Excel owners and default idle cleanup. No Excel or Word processes remained afterward.
+
+## Preview.5 second PC feedback
+
+The maintainer supplied a same-machine stdio comparison of preview.4 and preview.5 on a timesheet and a separate [Claude Code desktop functional retest](CLIENT-COMPATIBILITY.md#preview5-retest-on-the-second-pc). The latter confirms the user-scope upgrade and graceful idle cleanup on that PC. The figures below are operator-reported. Timing scopes are distinguished because worker time excludes client round-trip overhead.
+
+| Case | Preview.4 | Preview.5 |
+| --- | ---: | ---: |
+| Warm plain native read of 192 cells, server time from one probe | 470.2 ms | 17.3 ms |
+| Warm appearance read of 192 cells, first page, median server time | 1142.2 ms | 765.6 ms |
+| Appearance continuation for the same range, round trip | 1151–1286 ms | 2.4–12.2 ms |
+| Date lookup, four returned columns, item JSON | 1891 bytes | 1290 bytes |
+| Date lookup, two returned columns, item JSON | 1172 bytes | 858 bytes |
+
+Direct reads stayed around 5–10 ms median with no reported failures. Excel cold start and stdio initialization each have only one observation per version, so they do not establish a regression. The first appearance page still reads the full requested selection and uses per-cell calls for Excel-specific display properties. The source observation's `native.elapsedMs` is intentionally preserved on continuation. A separate request timing field would also help distinguish render cache hits from original render jobs.
+
+Open design work includes a bounded plain-read date/format hint, appearance optimization with parity for mixed and conditional formatting, hash-only display interpretation, and content-focused render output. Exact coordinate preservation still motivates the current `skipBlanks` default. Item limits, transport encoding and Office reuse for rendering remain separate proposals that need client or fidelity measurements. The report records results and suggestions only.
