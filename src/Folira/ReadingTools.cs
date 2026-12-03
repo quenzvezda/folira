@@ -53,7 +53,7 @@ public partial class Tools
             ranges,
             format,
             skipBlanks
-        }, ["Stored/cache values only; freshness of cached/external values unknown", "Shared formula followers are reported without expansion; formatting/date inference is a documented subset", "Drawings, merged-cell display and visual layout are outside cell-value extraction"], cancellationToken, p => RangeItems(p, ranges, format, skipBlanks, cancellationToken), maxPageBytes, p => RangeMetadata(p, ranges, format, skipBlanks));
+        }, ["Stored/cache values only; freshness of cached/external values unknown", "Shared formula followers expose DerivedFormula only when translation from the master is certain, otherwise DerivedFormulaStatus; formatting/date inference is a documented subset", "Drawings, merged-cell display and visual layout are outside cell-value extraction"], cancellationToken, p => RangeItems(p, ranges, format, skipBlanks, cancellationToken), maxPageBytes, p => RangeMetadata(p, ranges, format, skipBlanks));
     static IEnumerable<object> RangeItems(string path, RangeSelection[] ranges, string format, bool skipBlanks, CancellationToken ct)
     {
         using var workbook = new WorkbookReader(path);

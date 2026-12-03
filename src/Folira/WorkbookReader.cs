@@ -74,12 +74,15 @@ public sealed partial class WorkbookReader : IDisposable
         var sheet = Sheet(name);
         int scanned = 0, prior = 0;
         bool skippedRow = false;
+        var shared = new SharedFormulaTracker();
         using var r = Reader(zip.GetEntry(sheet.Part)!.Open());
         while (r.Read())
         {
             ct.ThrowIfCancellationRequested();
             if (skippedRow && r.NodeType == XmlNodeType.Element && r.LocalName == "c" && r.NamespaceURI == S.NamespaceName && ++scanned > MaxScanCells)
                 throw new FoliraException("scan_limit", "Worksheet scan exceeds 2000000 stored cells.", "Use a smaller worksheet; no complete result is claimed.");
+            if (skippedRow)
+                ObserveSkippedNode(r, shared);
             if (r.NodeType != XmlNodeType.Element || r.LocalName != "row" || r.NamespaceURI != S.NamespaceName)
                 continue;
             int row = int.Parse(r.GetAttribute("r") ?? throw new InvalidDataException("Missing row address"), CultureInfo.InvariantCulture);
@@ -108,8 +111,11 @@ public sealed partial class WorkbookReader : IDisposable
                     throw new InvalidDataException("Unordered/duplicate cell");
                 priorColumn = pos.Col;
                 if (selectedColumns is not null && !selectedColumns.Contains(pos.Col))
+                {
+                    ObserveUnselectedCell(cellReader, address, shared);
                     continue;
-                cells.Add(ParseCell(cellReader, address));
+                }
+                cells.Add(ParseCell(cellReader, address, shared));
             }
             yield return (row, cells);
         }
@@ -132,7 +138,7 @@ public sealed partial class WorkbookReader : IDisposable
             }
         return text.ToString();
     }
-    StoredCell ParseCell(XmlReader reader, string address)
+    StoredCell ParseCell(XmlReader reader, string address, SharedFormulaTracker shared)
     {
         string? type = reader.GetAttribute("t"), raw = null, formula = null, ft = null, fr = null, si = null;
         string? styleText = reader.GetAttribute("s");
@@ -198,9 +204,14 @@ public sealed partial class WorkbookReader : IDisposable
         string semantics = !hasFormula ? "stored value" : "stored formula + cached result; not recalculated";
         if (hasFormula && raw is null)
             semantics += "; cached result absent";
+        string? derived = null, derivedStatus = null;
+        if (ft == "shared" && fr is not null)
+            shared.ObserveMaster(si, address, fr, formula ?? "");
+        else if (ft == "shared")
+            (derived, derivedStatus) = shared.Derive(si, address, !string.IsNullOrEmpty(formula));
         if (ft == "shared")
-            semantics += "; shared formula text only at master; follower not expanded";
-        return new(address, raw, value, valueType, formula, ft, fr, si, semantics, format, interpreted, status);
+            semantics += derived is null ? "; shared formula text only at master; follower not expanded" : "; shared formula follower; DerivedFormula translated from the master, not stored text";
+        return new(address, raw, value, valueType, formula, ft, fr, si, semantics, format, interpreted, status, derived, derivedStatus);
     }
     internal static (string?, string?) Interpret(string raw, string? format, bool date1904)
     {
@@ -320,7 +331,7 @@ public sealed partial class WorkbookReader : IDisposable
             ["skipBlanks"] = skipBlanks,
             ["dateSystem"] = Date1904 ? "1904" : "1900",
             ["selections"] = selections.Select((s, i) => new { selection = i, sheet = s.Sheet, range = s.Range, locatorPrefix = Sheet(s.Sheet).Part + "#" }).ToArray(),
-            ["valueSemantics"] = "Stored values or formula caches; not recalculated. FormulaType means a formula exists; a missing Value means no stored value/cache. Shared followers are not expanded."
+            ["valueSemantics"] = "Stored values or formula caches; not recalculated. FormulaType means a formula exists; a missing Value means no stored value/cache. Shared followers carry DerivedFormula (translated from the master, not stored text) only when translation is certain; DerivedFormulaStatus explains a follower left unexpanded."
         };
         if (format == "compact") metadata["compactDefaults"] = new { NumberFormat = "General when omitted; NumberFormatAbsent=true means no format available", RawValue = "same as Value when omitted, except RawValueAbsent=true means no raw v element", InterpretationStatus = "numeric; display formatting not applied when omitted on a number without Interpretation", locator = "metadata.selections[selection].locatorPrefix + cell.Address", nullFields = "omitted; empty strings/zero/false retained" };
         return metadata;
@@ -340,6 +351,7 @@ public sealed partial class WorkbookReader : IDisposable
         else if (cell.NumberFormat != "General") result.Add("NumberFormat", cell.NumberFormat);
         Add("Interpretation", cell.Interpretation);
         if (cell.InterpretationStatus != "numeric; display formatting not applied") Add("InterpretationStatus", cell.InterpretationStatus);
+        Add("DerivedFormula", cell.DerivedFormula); Add("DerivedFormulaStatus", cell.DerivedFormulaStatus);
         return result;
     }
     public void Dispose() => zip.Dispose();

@@ -129,12 +129,13 @@ public static class PackageWriter
         var workbook = Get(parts, "xl/workbook.xml");
         Known(workbook.Root!, S, "workbook fileVersion workbookPr bookViews workbookView sheets sheet calcPr");
         var rels = Get(parts, "xl/_rels/workbook.xml.rels");
-        // Shared/array/data-table formulas cannot safely be changed as individual cells.
+        // Array/data-table/attributed formulas cannot safely be changed as individual cells.
+        // Well-formed shared groups whose follower text is derivable stay, untouched (see RefuseTouched).
         foreach (var name in parts.Keys.Where(n => Regex.IsMatch(n, @"^xl/worksheets/sheet[0-9]+\.xml$")).ToArray())
         {
             var sheet = Get(parts, name);
             Known(sheet.Root!, S, "worksheet dimension sheetViews sheetView pane selection sheetFormatPr cols col sheetData row c f v is t r rPr b i u strike sz color rFont family scheme autoFilter filterColumn filters filter customFilters customFilter tableParts tablePart pageMargins printOptions pageSetup headerFooter oddHeader oddFooter evenHeader evenFooter");
-            if (sheet.Descendants(S + "f").Any(f => f.HasAttributes)) Refuse("Shared, array and attributed formulas are outside targeted editing support.");
+            SharedFormulaEditing.ValidateForEdit(sheet);
         }
         foreach (var tablePart in parts.Keys.Where(n => n.StartsWith("xl/tables/")))
         {
@@ -184,6 +185,7 @@ public static class PackageWriter
                     if (a.Row == rectangle.R1 && a.Col >= rectangle.C1 && a.Col <= rectangle.C2 && (change.clear || change.text is not null || change.number is not null || change.boolean is not null || change.formula is not null)) Refuse("Table header content edits require coordinated column renaming and are currently refused; header style edits are supported");
                 }
             }
+            SharedFormulaEditing.RefuseTouched(sheet, request.cells!.Select(c => c.address));
             foreach (var cell in request.cells!)
             {
                 var address = ReadingPackage.Address(cell.address); Text(cell.text); Text(cell.formula);
@@ -302,10 +304,12 @@ public static class PackageWriter
             var formulas = before.Descendants(S + "c").Where(c => c.Element(S + "f") is not null).ToDictionary(c => (string)c.Attribute("r")!);
             var results = after.Descendants(S + "c").Where(c => c.Element(S + "f") is not null).ToDictionary(c => (string)c.Attribute("r")!);
             if (!formulas.Keys.ToHashSet().SetEquals(results.Keys)) Refuse("Native calculation changed formula topology; cache transplant refused.");
+            // Shared groups may be regrouped by Excel; compare effective (derived) formula text.
+            var expectedFormulas = SharedFormulaEditing.EffectiveFormulas(before); var savedFormulas = SharedFormulaEditing.EffectiveFormulas(after);
             foreach (var cell in formulas)
             {
                 var calculatedCell = results[cell.Key];
-                if (cell.Value.Element(S + "f")!.HasAttributes || calculatedCell.Element(S + "f")!.HasAttributes || !string.Equals(cell.Value.Element(S + "f")!.Value, calculatedCell.Element(S + "f")!.Value, StringComparison.Ordinal)) Refuse("Native calculation changed formula structure (including dynamic arrays/spills); scalar cache transplant refused.");
+                if (expectedFormulas[cell.Key] is not string expected || !string.Equals(expected, savedFormulas[cell.Key], StringComparison.Ordinal)) Refuse("Native calculation changed formula structure (including dynamic arrays/spills); scalar cache transplant refused.");
                 string? type = (string?)calculatedCell.Attribute("t");
                 if (type is not (null or "n" or "b" or "e" or "str")) Refuse("Unsupported formula cache type after native calculation.");
                 var value = calculatedCell.Element(S + "v"); if (value is null) Refuse("Native calculation did not save a formula cache.");

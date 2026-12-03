@@ -36,7 +36,7 @@ public partial class Tools
             format,
             compactDefaults = format == "compact" ? new
             {
-                Value = "Omitted when no stored value or formula cache exists. FormulaType indicates a stored formula. Shared followers are not expanded.",
+                Value = "Omitted when no stored value or formula cache exists. FormulaType indicates a stored formula. Shared followers carry DerivedFormula (translated from the master, not stored text) only when translation is certain; DerivedFormulaStatus explains a follower left unexpanded.",
                 RawValue = "Same as Value when omitted. RawValueAbsent=true indicates no raw value element.",
                 NumberFormat = "General when omitted. NumberFormatAbsent=true indicates no available format.",
                 InterpretationStatus = "For an uninterpreted number with omitted status: numeric; display formatting not applied."
