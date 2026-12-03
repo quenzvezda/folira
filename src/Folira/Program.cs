@@ -35,6 +35,7 @@ public static class Program
                 case "config": return Diagnostics.Config(args.Skip(1).ToArray());
                 case "compact-reading-test": await CompactReadingVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "date-lookup-test": await DateLookupVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
+                case "excel-direct-test": await ExcelDirectVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "native-output-test": await NativeCompactVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "hardening-test": await HardeningVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"), args.Contains("--load")); return 0;
                 case "readiness-test": await ReadinessVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
@@ -76,14 +77,14 @@ public static class Program
                 case "reading-test": await ReadingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--skip-benchmark")); return 0;
                 case "benchmark": await Verification.BenchmarkAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "help":
-                    Console.WriteLine($"Folira {Diagnostics.Version} M6 readiness candidate: compact-reading-test <fresh-directory> | date-lookup-test <fresh-directory> | native-output-test <fresh-directory> [--office] | version | config [serve options] | hardening-test <fresh-directory> [--office] [--load] | readiness-test <fresh-directory> [--office] | serve [--access local|restricted] [--allow <directory>] [--deny <directory>] [--root <directory>] [--max-source-bytes <bytes>] | doctor [--test-office] [--report <new-absolute-json-path>] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | native-test <directory> [--office] | writing-test <directory> [--office] | render-test <directory> [--office] | benchmark <directory> [--office]");
+                    Console.WriteLine($"Folira {Diagnostics.Version} M6 readiness candidate: compact-reading-test <fresh-directory> | date-lookup-test <fresh-directory> | excel-direct-test <fresh-directory> | native-output-test <fresh-directory> [--office] | version | config [serve options] | hardening-test <fresh-directory> [--office] [--load] | readiness-test <fresh-directory> [--office] | serve [--access local|restricted] [--allow <directory>] [--deny <directory>] [--root <directory>] [--max-source-bytes <bytes>] | doctor [--test-office] [--report <new-absolute-json-path>] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | native-test <directory> [--office] | writing-test <directory> [--office] | render-test <directory> [--office] | benchmark <directory> [--office]");
                     return 0;
                 default: throw new ArgumentException("Unknown command");
             }
         }
         catch (Exception e)
         {
-            if (args.FirstOrDefault() is "readiness-test" or "hardening-test" or "compact-reading-test" or "date-lookup-test" or "native-output-test") Console.Error.WriteLine(e.ToString());
+            if (args.FirstOrDefault() is "readiness-test" or "hardening-test" or "compact-reading-test" or "date-lookup-test" or "excel-direct-test" or "native-output-test") Console.Error.WriteLine(e.ToString());
             Console.Error.WriteLine(JsonSerializer.Serialize(new { success = false, code = e is FoliraException f ? f.Code : "command_failed", message = e is FoliraException fe ? fe.Message : "Command failed; check arguments and environment." }));
             return 1;
         }

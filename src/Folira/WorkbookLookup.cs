@@ -1,0 +1,236 @@
+using System.Globalization;
+using System.Text.Json.Serialization;
+using static Folira.ReadingPackage;
+
+namespace Folira;
+
+// Lower-case JSON names keep the MCP input schema explicit, as for RangeSelection.
+public record ColumnFilter(
+    [property: JsonPropertyName("header")] string Header,
+    [property: JsonPropertyName("value")] string Value,
+    [property: JsonPropertyName("match")] string Match = "exact");
+
+// Opt-in text matching for lookups and value search. "exact" is ordinal equality of the
+// decoded stored/cached string, exactly as the original find_rows contract.
+internal static class TextMatch
+{
+    internal static readonly string[] HeaderModes = ["exact", "trimmed", "caseInsensitive", "trimmedCaseInsensitive"];
+    internal static readonly string[] ValueModes = [.. HeaderModes, "contains", "containsCaseInsensitive"];
+
+    static bool Trims(string mode) => mode is "trimmed" or "trimmedCaseInsensitive";
+
+    static bool IgnoresCase(string mode) => mode is "caseInsensitive" or "trimmedCaseInsensitive" or "containsCaseInsensitive";
+
+    static bool IsContains(string mode) => mode is "contains" or "containsCaseInsensitive";
+
+    internal static void Validate(string mode, string[] allowed, string what)
+    {
+        if (!allowed.Contains(mode, StringComparer.Ordinal))
+            throw new ArgumentException(what + " must be one of " + string.Join("/", allowed));
+    }
+
+    // Key used to group header cells; the comparer supplies case folding.
+    internal static string Normalize(string text, string mode) => Trims(mode) ? text.Trim() : text;
+
+    internal static StringComparer Comparer(string mode) => IgnoresCase(mode) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    internal static bool Matches(string? candidate, string expected, string mode)
+    {
+        if (candidate is null)
+            return false;
+        var comparison = IgnoresCase(mode) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (IsContains(mode))
+            return candidate.Contains(expected, comparison);
+        return string.Equals(Normalize(candidate, mode), Normalize(expected, mode), comparison);
+    }
+
+    internal static void RequireUsableExpected(string expected, string mode, string what)
+    {
+        if (IsContains(mode) && expected.Length == 0 || Trims(mode) && expected.Trim().Length == 0)
+            throw new ArgumentException(what + " must not be empty under " + mode + " matching");
+    }
+
+    internal static string Describe(string mode) => mode switch
+    {
+        "exact" => "exact ordinal, no trimming or case folding",
+        "trimmed" => "ordinal after removing leading/trailing Unicode whitespace (including no-break space) from both sides",
+        "caseInsensitive" => "ordinal ignore-case (invariant simple case mapping), no trimming",
+        "trimmedCaseInsensitive" => "ordinal ignore-case after removing leading/trailing Unicode whitespace from both sides",
+        "contains" => "ordinal substring, case-sensitive, no trimming",
+        "containsCaseInsensitive" => "ordinal substring, ignore-case (invariant simple case mapping), no trimming",
+        _ => throw new ArgumentException("Unknown match mode")
+    };
+}
+
+public sealed partial class WorkbookReader
+{
+    // The original exact lookup stays on Find; this path serves explicit loose header/key
+    // matching and additional AND filters. With exact modes and no filters it produces
+    // the same items as Find (checked by excel-direct-test).
+    public IEnumerable<object> FindMatching(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct,
+        string keyType = "stored", string format = "compact", string headerMatch = "exact", string keyMatch = "exact", ColumnFilter[]? filters = null)
+    {
+        if (sheets is null || columns is null || key is null || sheets.Length is < 1 or > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) ||
+            columns.Length > 32 || string.IsNullOrWhiteSpace(keyHeader) || keyHeader.Length > 128 || key.Length > 64000 || columns.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 128))
+            throw new ArgumentException("Invalid lookup bounds");
+        if (keyType is not ("stored" or "date"))
+            throw new ArgumentException("keyType stored/date");
+        if (format is not ("compact" or "detailed"))
+            throw new ArgumentException("format compact/detailed");
+        TextMatch.Validate(headerMatch, TextMatch.HeaderModes, "headerMatch");
+        TextMatch.Validate(keyMatch, TextMatch.ValueModes, "keyMatch");
+        if (keyType == "date" && keyMatch != "exact")
+            throw new ArgumentException("keyMatch must be exact for keyType date; date keys already match a whole calendar day");
+        if (keyType == "stored")
+            TextMatch.RequireUsableExpected(key, keyMatch, "key");
+        filters ??= [];
+        if (filters.Length > 8 || filters.Any(f => f is null || string.IsNullOrWhiteSpace(f.Header) || f.Header.Length > 128 || f.Value is null || f.Value.Length > 64000))
+            throw new ArgumentException("At most 8 filters with a header (max 128 characters) and a value (max 64000 characters)");
+        foreach (var filter in filters)
+        {
+            TextMatch.Validate(filter.Match, TextMatch.ValueModes, "filter match");
+            TextMatch.RequireUsableExpected(filter.Value, filter.Match, "filter value");
+        }
+        if (headerRow is < 1 or > 1048576)
+            throw new ArgumentException("Invalid header row");
+        DateOnly dateKey = default;
+        if (keyType == "date" && (key.Length != 10 || !DateOnly.TryParseExact(key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dateKey)))
+            throw new ArgumentException("Date key must be a real Gregorian yyyy-MM-dd date");
+        bool legacyText = headerMatch == "exact" && keyMatch == "exact" && filters.Length == 0;
+        string matching = LookupMatching(keyType, headerMatch, keyMatch, filters.Length);
+        var comparer = TextMatch.Comparer(headerMatch);
+        string HeaderKey(string text) => TextMatch.Normalize(text, headerMatch);
+        bool KeyMatches(StoredCell cell) => keyType == "stored" ? TextMatch.Matches(cell.Value, key, keyMatch) : LookupCalendarDate(cell) == dateKey;
+        foreach (string sheet in sheets)
+        {
+            ct.ThrowIfCancellationRequested();
+            var needed = new[] { keyHeader }.Concat(columns).Concat(filters.Select(f => f.Header)).Select(HeaderKey).Distinct(comparer).ToArray();
+            var candidates = new List<(int Row, Dictionary<string, List<(int Column, string Stored)>> Map)>();
+            foreach (var row in Rows(sheet, ct, headerRow ?? 1, headerRow ?? 50))
+            {
+                if (headerRow.HasValue && row.Row != headerRow)
+                    continue;
+                var map = new Dictionary<string, List<(int Column, string Stored)>>(comparer);
+                foreach (var cell in row.Cells.Where(c => c.Value is not null))
+                {
+                    string normalized = HeaderKey(cell.Value!);
+                    if (!map.TryGetValue(normalized, out var list))
+                        map[normalized] = list = [];
+                    list.Add((Address(cell.Address).Col, cell.Value!));
+                }
+                if (needed.All(map.ContainsKey))
+                    candidates.Add((row.Row, map));
+            }
+            if (candidates.Count != 1 || needed.Any(h => candidates[0].Map[h].Count != 1))
+            {
+                yield return HeaderFailure(sheet, candidates, needed, legacyText, headerMatch, matching);
+                continue;
+            }
+            var found = candidates[0];
+            int ColumnOf(string header) => found.Map[HeaderKey(header)][0].Column;
+            int keyColumn = ColumnOf(keyHeader);
+            var filterColumns = filters.Select(f => (Filter: f, Column: ColumnOf(f.Header))).ToArray();
+            var testColumns = filterColumns.Select(f => f.Column).Append(keyColumn).ToHashSet();
+            bool RowMatches(List<StoredCell> cells)
+            {
+                StoredCell? At(int column) => cells.FirstOrDefault(c => Address(c.Address).Col == column);
+                return At(keyColumn) is { } keyCell && KeyMatches(keyCell) &&
+                    filterColumns.All(f => TextMatch.Matches(At(f.Column)?.Value, f.Filter.Value, f.Filter.Match));
+            }
+            // Complete count first; the second scan streams matching rows without retaining
+            // all selected cells, so a page never implies uniqueness early.
+            int matches = 0;
+            foreach (var row in Rows(sheet, ct, found.Row + 1, selectedColumns: testColumns))
+                if (RowMatches(row.Cells))
+                    matches++;
+            yield return LookupSummary(sheet, found.Row, matches, keyType, matching, legacyText, headerMatch, keyMatch, filterColumns, needed, found.Map);
+            var outputColumns = columns.Distinct(StringComparer.Ordinal).ToArray();
+            var selected = outputColumns.Select(ColumnOf).Concat(testColumns).ToHashSet();
+            foreach (var row in Rows(sheet, ct, found.Row + 1, selectedColumns: selected))
+            {
+                if (!RowMatches(row.Cells))
+                    continue;
+                var values = outputColumns.Select(header =>
+                {
+                    int column = ColumnOf(header);
+                    var cell = row.Cells.SingleOrDefault(c => Address(c.Address).Col == column) ?? Blank(Column(column) + row.Row);
+                    return new { header, cell = format == "compact" ? (object)CompactCell(cell) : cell };
+                }).ToArray();
+                yield return new
+                {
+                    sheet,
+                    row = row.Row,
+                    locator = Sheet(sheet).Part + "#row:" + row.Row,
+                    values
+                };
+            }
+        }
+    }
+
+    static string LookupMatching(string keyType, string headerMatch, string keyMatch, int filterCount)
+    {
+        string key = keyType == "stored"
+            ? "key: " + TextMatch.Describe(keyMatch) + " on decoded stored/cached values; not displayed text"
+            : "key: whole calendar day from supported stored/cache date interpretations or timezone-free ISO date cells; no timezone conversion; formula caches may be stale";
+        string filters = filterCount == 0 ? "" : "; " + filterCount + " filter(s) combined with AND, each using its own match mode on decoded stored/cached values; absent cells never match";
+        return key + "; headers: " + TextMatch.Describe(headerMatch) + "; detected headers scan rows 1..50" + filters;
+    }
+
+    static object HeaderFailure(string sheet, List<(int Row, Dictionary<string, List<(int Column, string Stored)>> Map)> candidates, string[] needed,
+        bool legacyText, string headerMatch, string matching)
+    {
+        string status = candidates.Count == 0 ? "header_not_found" : "ambiguous_header";
+        int[] candidateRows = candidates.Select(x => x.Row).ToArray();
+        if (legacyText)
+            return new
+            {
+                sheet,
+                status,
+                candidateRows,
+                duplicateHeaders = candidates.SelectMany(x => x.Map.Where(h => needed.Contains(h.Key) && h.Value.Count > 1)
+                    .Select(h => new { row = x.Row, header = h.Key, columnIndices = h.Value.Select(v => v.Column).ToList() })).ToArray(),
+                matching = "exact ordinal, no trimming; detected headers scan rows 1..50"
+            };
+        // Loose header matching can make distinct stored headers collide; every colliding
+        // stored text is reported and no column is chosen.
+        return new
+        {
+            sheet,
+            status,
+            candidateRows,
+            duplicateHeaders = candidates.SelectMany(x => needed.Where(h => x.Map[h].Count > 1)
+                .Select(h => new { row = x.Row, header = h, storedHeaders = x.Map[h].Select(v => v.Stored).ToArray(), columnIndices = x.Map[h].Select(v => v.Column).ToArray() })).ToArray(),
+            headerMatch,
+            matching
+        };
+    }
+
+    static object LookupSummary(string sheet, int headerRow, int matches, string keyType, string matching, bool legacyText, string headerMatch, string keyMatch,
+        (ColumnFilter Filter, int Column)[] filters, string[] needed, Dictionary<string, List<(int Column, string Stored)>> map)
+    {
+        string status = matches > 1 ? "duplicate_key" : matches == 1 ? "unique_key" : "key_not_found";
+        if (legacyText)
+            return new
+            {
+                sheet,
+                status,
+                headerRow,
+                matchCount = matches,
+                matching = keyType == "stored" ? "exact ordinal decoded stored/cached values; not displayed text" : "whole calendar day from supported stored/cache date interpretations or timezone-free ISO date cells; no timezone conversion; formula caches may be stale",
+                summary = true
+            };
+        return new
+        {
+            sheet,
+            status,
+            headerRow,
+            matchCount = matches,
+            matching,
+            headerMatch,
+            keyMatch,
+            resolvedHeaders = needed.Select(h => new { header = h, storedHeader = map[h][0].Stored, column = Column(map[h][0].Column) }).ToArray(),
+            filters = filters.Select(f => new { header = f.Filter.Header, column = Column(f.Column), value = f.Filter.Value, match = f.Filter.Match }).ToArray(),
+            summary = true
+        };
+    }
+}

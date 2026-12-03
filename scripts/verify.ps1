@@ -26,6 +26,8 @@ try {
     if ($LASTEXITCODE) { throw 'Compact reading tests failed' }
     & $binaryPath date-lookup-test (Join-Path $output 'date-lookup')
     if ($LASTEXITCODE) { throw 'Date lookup tests failed' }
+    & $binaryPath excel-direct-test (Join-Path $output 'excel-direct')
+    if ($LASTEXITCODE) { throw 'Excel direct-processing tests failed' }
     & $binaryPath native-output-test (Join-Path $output 'native-output') @native
     if ($LASTEXITCODE) { throw 'Native output tests failed' }
     & $binaryPath selftest (Join-Path $output 'smoke') @native
