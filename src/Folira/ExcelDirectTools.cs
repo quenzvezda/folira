@@ -39,7 +39,7 @@ public partial class Tools
             "Stored values and formula caches only; formulas are not recalculated and cached/external values may be stale",
             "Displayed text, number formatting beyond supported date/time interpretations, and formula text are not searched",
             "Omitted sheets search every supported worksheet; chart/dialog/macro sheets are not read",
-            "Each listed sheet is scanned twice (count, then list); full-sheet scans capped at 2 million stored cells per sheet"
+            "Each sheet is scanned once (a second scan only when listed matches would buffer more than 8 million characters); full-sheet scans capped at 2 million stored cells per sheet"
         ], cancellationToken, p => WorkbookItems(p, w => w.SearchValues(sheets, query, match, headerRow, contextCells, contextChars, maxMatches, cancellationToken)), metadata: _ => new
         {
             searchScope = WorkbookReader.ValueSearchScope,
