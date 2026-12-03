@@ -109,6 +109,17 @@ public static partial class ExcelEditingVerification
                 "restructure_workbook output (Excel-saved) is editable and recalculated (F3=110, F7=100, G2=185)");
             NativeValues(Data(await tools.ReadNativeRange(afterRestructure, "Data", "A1:G7")), identities);
 
+            // append_rows on the Excel-saved workbook: styles copied, fill-down formula continued.
+            string appended = Path.Combine(directory, "excel-saved-appended.xlsx");
+            var appendResult = Data(await tools.AppendRows(saved, appended, Revision(saved), "Data", [Record(new { Key = "ITEM-6", Amount = 60, Status = "Open" })]));
+            var row = Cells(appended, "Data", "A7:F7");
+            Check(appendResult.GetProperty("appended").GetProperty("firstRow").GetInt32() == 7 && row["F7"].Formula == "C7*2" && row["F7"].Value == "120" &&
+                row["C7"].NumberFormat == Cells(saved, "Data", "C6")["C6"].NumberFormat && !PartsOf(appended).ContainsKey("xl/calcChain.xml"),
+                "append_rows on an Excel-saved sheet copies formats, fills the shared formula down (F7=C7*2=120) and drops calcChain");
+            native = NativeValues(Data(await tools.ReadNativeRange(appended, "Data", "A7:F7")), identities);
+            Check(NativeText(native, "A7") == "ITEM-6" && NativeText(native, "F7") == "120", "Excel opens the appended output without repair");
+            evidence["appendRows"] = appendResult.GetProperty("appended").Clone();
+
             evidence["sharedFormulas"] = await SharedFormulaNative(directory, tools, identities);
 
             var close = Data(await tools.CloseNativeSession());

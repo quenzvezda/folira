@@ -4,7 +4,7 @@ namespace Folira;
 
 public static partial class ExcelEditingVerification
 {
-    static readonly string[] editingTools = ["edit_workbook"];
+    static readonly string[] editingTools = ["edit_workbook", "append_rows"];
 
     static async Task ProtocolChecks(string directory)
     {
