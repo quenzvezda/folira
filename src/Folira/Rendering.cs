@@ -261,27 +261,44 @@ public partial class Tools
 {
     readonly RenderService renders = new(policy);
     internal RenderService Renders => renders;
-    [McpServerTool(Name = "render_pages"), Description("Render 1..8 explicit 1-based DOCX/PDF pages to bounded PNG artifacts, preserving requested order. Returns metadata/IDs; retrieve a single image with get_render_artifact. DOCX uses native complete PDF export; direct PDF needs no Office. PNG bounds 64..2400; PDF max32MB; revision-aware cache expires after120s.")]
+    [McpServerTool(Name = "render_pages", Title = "Render document pages",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Render 1..8 explicit 1-based DOCX/PDF pages to bounded PNG artifacts, preserving requested order. Returns metadata/IDs; retrieve a single image with get_render_artifact. DOCX uses native complete PDF export; direct PDF needs no Office. PNG bounds 64..2400; PDF max32MB; revision-aware cache expires after120s.")]
     public async Task<CallToolResult> RenderPages(string path, int[] pages, int maxWidth = 1200, int maxHeight = 1600, string? expectedRevision = null, CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.RenderPages(path, pages, maxWidth, maxHeight, expectedRevision, cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "render_range"), Description("Render an explicit visible XLSX worksheet/range as a native PDF print layout (including margins), not a pixel crop: fit to one page, or one page wide and paginated down when too tall for Excel's 10% minimum zoom. Optional pages (1..8 distinct, default [1]); pdfPageCount reports the total. Any rectangle inside the sheet up to 10000 cells; selections starting below row 200 are isolated in the disposable snapshot (rows above cleared after freezing anchored chart series, values verified unchanged; conditional formats depending on those rows may differ). Returns PNG artifact metadata/ID; use get_render_artifact. Source unchanged, charts/merges use native layout.")]
+    [McpServerTool(Name = "render_range", Title = "Render workbook range",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Render a visible XLSX sheet range as native Excel print layout to PNG artifacts; returns "
+        + "metadata and IDs, fetch images with get_render_artifact. Fits one page, or one page wide and "
+        + "paginated down; pages selects pages (default [1]). Not a pixel crop. Selections starting below "
+        + "row 200 render from a copy with the rows above cleared.")]
     public async Task<CallToolResult> RenderRange(string path, string sheet, string range, int maxWidth = 1200, int maxHeight = 1600, string? expectedRevision = null, CancellationToken cancellationToken = default, int[]? pages = null)
     {
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.RenderRange(path, sheet, range, maxWidth, maxHeight, expectedRevision, cancellationToken, pages)); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "get_render_artifact"), Description("Retrieve one inline PNG (max8MB) by this server's render artifact ID. Reopens the authorized saved source and verifies current SHA256 even when expectedRevision is omitted. Refuses expired/cleared/stale IDs and modified artifact bytes. Original Word embedded-image extraction is read_word_image.")]
+    [McpServerTool(Name = "get_render_artifact", Title = "Get render artifact",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Retrieve one inline PNG (max8MB) by this server's render artifact ID. Reopens the authorized saved source and verifies current SHA256 even when expectedRevision is omitted. Refuses expired/cleared/stale IDs and modified artifact bytes. Original Word embedded-image extraction is read_word_image.")]
     public async Task<CallToolResult> GetRenderArtifact(string artifactId, string? expectedRevision = null, CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N"); try { var item = await renders.Retrieve(artifactId, expectedRevision, cancellationToken); return Contract.Result(id, item.Metadata, image: ImageContentBlock.FromBytes(item.Bytes, "image/png")); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "export_pdf"), Description("Export saved DOCX all pages or an explicit XLSX visible worksheet/bounded range to a distinct absent .pdf under configured roots. Excel any rectangle up to 10000cells (selections below row200 isolated in the snapshot); fit one print-layout page, or one page wide and paginated down when too tall for 10% minimum zoom; margins retained. Native isolated read-only snapshots, macro/external-content preflight, max32MB PDF. Returns persisted path/revision, never full PDF base64. No overwrite.")]
+    [McpServerTool(Name = "export_pdf", Title = "Export PDF",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Export a DOCX (all pages) or a visible XLSX sheet range to a new .pdf at an absent outputPath, "
+        + "using native Office on a read-only snapshot. Excel selections follow the render_range rules. "
+        + "Returns the persisted path, revision and page count, never PDF bytes. Never overwrites.")]
     public async Task<CallToolResult> ExportPdf(string path, string outputPath, string? sheet = null, string? range = null, string? expectedRevision = null, CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.Export(path, outputPath, sheet, range, expectedRevision, cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "clear_render_cache"), Description("Clear this server's render cache, deleting only its known artifacts and invalidating IDs. Does not delete persisted export_pdf outputs or M4 checkpoints, close the native Excel cache, or activate Office.")]
+    [McpServerTool(Name = "clear_render_cache", Title = "Clear render cache",
+        ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false)]
+    [Description("Clear this server's render cache, deleting only its known artifacts and invalidating IDs. Does "
+        + "not delete persisted export_pdf outputs or checkpoints, close the native Excel cache, or "
+        + "activate Office.")]
     public async Task<CallToolResult> ClearRenderCache(CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.Clear(cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }

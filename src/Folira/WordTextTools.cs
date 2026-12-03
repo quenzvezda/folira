@@ -199,7 +199,9 @@ public partial class Tools
         return node;
     }
 
-    [McpServerTool(Name = "replace_word_text"), Description("Replace text in DOCX paragraphs in place: paragraph and other runs keep their formatting; new text takes the formatting of the run where the match starts. match exact|ignoreCase, mode all|first, expectedCount refuses any other count, from/toLocator bound the body, scope body|all (+headers/footers). Unsafe matches are listed, not changed.")]
+    [McpServerTool(Name = "replace_word_text", Title = "Replace Word text",
+        ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
+    [Description("Replace text in DOCX paragraphs in place: paragraph and other runs keep their formatting; new text takes the formatting of the run where the match starts. match exact|ignoreCase, mode all|first, expectedCount refuses any other count, from/toLocator bound the body, scope body|all (+headers/footers). Unsafe matches are listed, not changed.")]
     public Task<CallToolResult> ReplaceWordText(string path, string outputPath, string expectedRevision, string find, string replace, string match = "exact", string mode = "all", int? expectedCount = null, string? fromLocator = null, string? toLocator = null, string scope = "body", bool overwrite = false, CancellationToken cancellationToken = default)
         => WriteGuard(async () =>
         {
@@ -212,7 +214,8 @@ public partial class Tools
             return (object)WithReport(written, "replacement", report);
         });
 
-    [McpServerTool(Name = "fill_word_template")]
+    [McpServerTool(Name = "fill_word_template", Title = "Fill Word template",
+        ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Fill {{key}} placeholders in a DOCX body, table cells, headers and footers from values {key: text} (\\n = line break), in place like replace_word_text. Reports placeholders without values, unused keys and unsafe positions; these refuse unless allowUnresolved=true. Plain text only; nothing is fetched or evaluated.")]
     public Task<CallToolResult> FillWordTemplate(string path, string outputPath, string expectedRevision, Dictionary<string, string> values, bool allowUnresolved = false, bool overwrite = false, CancellationToken cancellationToken = default)
         => WriteGuard(async () =>

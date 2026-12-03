@@ -21,7 +21,12 @@ public partial class Tools
             ? ["Structure listings cover defined names, tables, merged areas and worksheet/x14 data validations as stored; rules, names and table formulas are not evaluated; conditional formats, drawings and other structures are flagged only"]
             : [];
 
-    [McpServerTool(Name = "search_values"), Description("Search decoded stored values and formula caches of XLSX worksheets for a string without knowing headers. sheets omitted = all worksheets, else 1..16 names. match: containsCaseInsensitive (default), contains, exact, trimmed, caseInsensitive, trimmedCaseInsensitive; supported date/time interpretations are compared too. Per sheet a summary with the complete matchCount precedes matches; maxMatches (1..5000, default 500) caps listed matches across sheets with explicit truncation. Each match returns sheet/address/locator, the whole compact cell and bounded row context (contextCells 0..32 other populated cells, values over contextChars shortened explicitly). Optional headerRow labels columns. Not recalculated; not displayed text; formula text not searched. Continuations bind all options.")]
+    [McpServerTool(Name = "search_values", Title = "Search workbook values",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Search stored values and formula caches of all or selected XLSX worksheets for a string when you "
+        + "do not know the headers. Default match is containsCaseInsensitive; dates are also compared by "
+        + "their interpretation. Returns complete per-sheet counts, then matches with cell locators and row "
+        + "context. Formula text and displayed text are not searched.")]
     public CallToolResult SearchValues(string path, string query, string[]? sheets = null, string match = "containsCaseInsensitive", int? headerRow = null, int contextCells = 8, int contextChars = 200, int maxMatches = 500, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
     {
         return ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new

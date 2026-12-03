@@ -127,6 +127,40 @@ public static class Capabilities
         nativeLane = Office.Busy ? "busy-or-quarantined" : "idle",
         officeDisabled = Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1",
         limits = new { sourceBytes = maxSourceBytes, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, nativeConcurrent = 1, renderSelectedPages = 8, renderMaxDimension = 2400, renderCacheJobs = 16, renderCacheBytes = RenderService.MaxCacheBytes, renderCacheSeconds = 120, readingPageItems = 200, readingPageJsonBytes = 220000, readSessions = 2, readSessionAbsoluteSeconds = 30, nativeCachedWorkbooks = 2, nativeControllerWorkbooks = 1, nativeIdleSeconds = 30, nativeReadCells = NativeReadLimits.MaxCells, nativeAppearanceCells = NativeReadLimits.MaxAppearanceCells, formulaErrorLocations = 200, writingRequestedSheets = 20, writingCells = 10000, writingTables = 32, writingTextCharacters = 1000000, writingExpandedPackageBytes = 64000000, writingPartBytes = 16000000 },
+        // Per-tool bounds kept out of the tool descriptions; docs/TOOLS.md explains each one.
+        toolLimits = new
+        {
+            rangeSelections = 8,
+            rangeCells = 20000,
+            compareRangeCells = 20000,
+            worksheetScannedCells = 2_000_000,
+            structureItems = 1000,
+            findRowsSheets = 16,
+            findRowsColumns = 32,
+            findRowsFilters = 8,
+            headerDetectionRows = 50,
+            searchSheets = 16,
+            searchMaxMatches = 5000,
+            searchContextCells = 32,
+            searchContextChars = 2000,
+            wordReadBlocks = 1000,
+            compareWordBlocks = 1000,
+            wordSearchMatches = 1000,
+            wordSearchContextChars = 500,
+            renderRangeCells = NativeRenderSelection.MaxCells,
+            renderIsolationFirstRow = NativeRenderSelection.IsolationFirstRow,
+            restructureOperations = 32,
+            restructureRowCount = 10000,
+            restructureColumnCount = 1000,
+            restructureMergeCells = 20000,
+            appendRecords = 1000,
+            appendBlockCells = 10000,
+            replaceCells = 5000,
+            wordWritingBlocks = 1000,
+            wordWritingTableCells = 10000,
+            wordWritingImages = 16,
+            listedCheckpoints = 50,
+        },
         limitations = new[] { "Windows 10 build 19041+ x64 experimental", "Native Excel cache max2 source snapshots plus empty controller; idle30s", "M3 Excel recovery requires proven PID/start/executable; unknown cleanup quarantines all native work", "M1 Word/render timeout retains conservative quarantine; restart is not cleanup evidence" }
     };
     static object Memory()
@@ -145,7 +179,9 @@ public static class Capabilities
 [McpServerToolType]
 public partial class Tools(FilePolicy policy) : IDisposable
 {
-    [McpServerTool(Name = "capabilities"), Description("Report registration separately from live backend tests; does not activate Office.")]
+    [McpServerTool(Name = "capabilities", Title = "Report capabilities",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Report registration separately from live backend tests; does not activate Office.")]
     public object GetCapabilities()
     {
         var report = JsonSerializer.SerializeToNode(Capabilities.Report(policy.MaxSourceBytes))!.AsObject();

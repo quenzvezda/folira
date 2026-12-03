@@ -223,7 +223,12 @@ public partial class Tools
 {
     const string RestructurePreservation = "Native Excel save of a disposable copy: Excel adjusts formulas, defined names, tables, conditional formats, validation and chart references itself. The saved package XML may be normalized (shared strings, styles, part names, extension elements); there is no byte-level or general feature-preservation guarantee. A normalized package can contain structures outside edit_workbook's targeted-edit subset, which edit_workbook then refuses.";
 
-    [McpServerTool(Name = "restructure_workbook"), Description("Structural XLSX edits through native Excel on a disposable copy: ordered operations (max 32) addSheet{name,before|after}, renameSheet{sheet,name}, deleteSheet{sheet}, moveSheet{sheet,before|after}, insertRows/deleteRows{sheet,row,count<=10000}, insertColumns/deleteColumns{sheet,column (1=A),count<=1000}, mergeCells/unmergeCells{sheet,range}. Excel adjusts formula references, defined names and tables. expectedRevision and explicit outputPath required; distinct output by default; same-copy requires overwrite=true and retains a checkpoint. Macros/connections/external links/embedded objects/protection refused before Office starts. Merges that would discard values are refused. Full recalculation before and after; returns formula errors with locations and an introduced flag (max 200). Native save may normalize package XML.")]
+    [McpServerTool(Name = "restructure_workbook", Title = "Restructure workbook",
+        ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
+    [Description("Apply ordered sheet, row, column and merge operations to an XLSX through native Excel on a "
+        + "disposable copy, which adjusts formulas, names and tables, then publish to outputPath. "
+        + "expectedRevision is required; revising the same path needs overwrite=true and keeps a "
+        + "checkpoint. Returns formula errors and whether the operations introduced them.")]
     public Task<CallToolResult> RestructureWorkbook(string path, string outputPath, string expectedRevision, RestructureOperation[] operations, bool overwrite = false, CancellationToken cancellationToken = default)
         => WriteGuard(async () =>
         {

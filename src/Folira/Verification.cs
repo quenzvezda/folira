@@ -45,11 +45,17 @@ public static class Verification
         var tools = await client.ListToolsAsync();
         Check(tools.Any(t => t.Name == "read_ranges") && tools.Any(t => t.Name == "render_pages"), "actual MCP initialize/list-tools over stdio");
         Check(!tools.Any(t => t.Name is "read_document" or "render_document"), "removed M0 prototype tools are not advertised");
+        ToolMetadata(tools);
         var read = await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = xlsx, ["ranges"] = new[] { new RangeSelection("Data", "A1:D3") } });
         Check(read.IsError != true && Text(read).Contains("ITEM-000001"), "actual MCP document tool result");
         var capability = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
         string caps = string.Join("", capability.Content.OfType<TextContentBlock>().Select(t => t.Text));
         Check(caps.Contains(office ? "detected" : "disabled"), office ? "Office registration distinct from activation" : "Office disabled simulation: server starts and direct read works");
+        using (var reported = JsonDocument.Parse(caps))
+        {
+            var data = reported.RootElement.GetProperty("data");
+            Check(data.GetProperty("toolLimits").GetProperty("rangeCells").GetInt32() == 20000 && data.GetProperty("limits").GetProperty("nativeReadCells").GetInt32() > 0, "capabilities report the limits kept out of tool descriptions");
+        }
         if (office)
         {
             foreach (var path in new[]
@@ -82,6 +88,36 @@ public static class Verification
         var finalW = SHA256.HashData(await File.ReadAllBytesAsync(docx));
         Check(originalX.SequenceEqual(finalX) && originalW.SequenceEqual(finalW), "source hashes unchanged after direct/native reads");
         Console.WriteLine(office ? "Selftest complete; installed Office exercised with synthetic fixtures; no clean-host claim." : "Selftest complete; Office absence was simulated, not a separate Office-free machine.");
+    }
+
+    // Descriptions are sent to the client in every session; limits and edge cases belong in
+    // docs/TOOLS.md and capabilities. Clients use the annotations to decide what to auto-approve.
+    const int MaxToolDescription = 360, MaxToolDescriptionTotal = 12000;
+
+    static void ToolMetadata(IList<McpClientTool> tools)
+    {
+        int Length(McpClientTool tool) => tool.Description?.Length ?? 0;
+        Console.WriteLine($"MEASURE: {tools.Count} tools, {tools.Sum(Length)} description characters, longest {tools.Max(Length)}");
+        string[] verbose = tools.Where(t => Length(t) > MaxToolDescription).Select(t => t.Name).ToArray();
+        Check(verbose.Length == 0, $"every tool description has at most {MaxToolDescription} characters {string.Join(", ", verbose)}");
+        Check(tools.Sum(Length) <= MaxToolDescriptionTotal, $"tool descriptions total at most {MaxToolDescriptionTotal} characters");
+
+        string[] unannotated = tools.Where(t => t.ProtocolTool.Annotations is not
+        {
+            ReadOnlyHint: not null,
+            DestructiveHint: not null,
+            IdempotentHint: not null,
+            OpenWorldHint: false,
+            Title.Length: > 0,
+        }).Select(t => t.Name).ToArray();
+        Check(unannotated.Length == 0, $"every tool declares a title and read-only, destructive, idempotent and closed-world hints {string.Join(", ", unannotated)}");
+
+        static bool Accepts(McpClientTool tool, string parameter) =>
+            tool.JsonSchema.TryGetProperty("properties", out var properties) && properties.TryGetProperty(parameter, out _);
+        string[] inconsistent = tools.Where(t =>
+            (t.ProtocolTool.Annotations!.ReadOnlyHint == true && (Accepts(t, "outputPath") || t.ProtocolTool.Annotations.DestructiveHint == true))
+            || (Accepts(t, "overwrite") && t.ProtocolTool.Annotations.DestructiveHint != true)).Select(t => t.Name).ToArray();
+        Check(inconsistent.Length == 0, $"writing tools are not read-only and overwrite-capable tools are destructive {string.Join(", ", inconsistent)}");
     }
 
     static long Uncompressed(string path)

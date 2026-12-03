@@ -8,7 +8,12 @@ namespace Folira;
 
 public partial class Tools
 {
-    [McpServerTool(Name = "inspect_workbook"), Description("Inspect worksheet names, visibility and actual bounding boxes of stored XLSX cells (not native Excel UsedRange). Reports declared dimensions and structures outside cell-value scope. Streaming scan limited to 2 million stored cells per sheet. detail=structures (default summary) adds defined names (scope/reference), tables (name/range/header row), merged areas and data validations per sheet, each category capped by maxStructureItems (1..1000, default 200) with complete counts and explicit truncation.")]
+    [McpServerTool(Name = "inspect_workbook", Title = "Inspect workbook structure",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("List worksheets with visibility and the bounding box of stored cells (not Excel's UsedRange). "
+        + "Start here with an unfamiliar workbook. detail=structures adds defined names, tables, merged "
+        + "areas and data validations per sheet, capped by maxStructureItems with complete counts. Direct "
+        + "read; Office is not started.")]
     public CallToolResult InspectWorkbook(string path, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, string detail = "summary", int maxStructureItems = 200)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
@@ -16,7 +21,12 @@ public partial class Tools
             detail,
             maxStructureItems
         }, ["Stored-cell area is not visual extent or native Excel UsedRange", "No calculation, formatting/display or embedded object interpretation", .. InspectLimitations(detail)], cancellationToken, p => WorkbookItems(p, w => w.InspectDetail(detail, maxStructureItems, cancellationToken)));
-    [McpServerTool(Name = "find_rows"), Description("Find an exact ordinal decoded stored/cached key across 1..16 XLSX sheets and select up to 32 header-named columns. Explicit headerRow or detection in rows 1..50; reports missing/ambiguous headers and duplicate keys. Full match count precedes rows. Same key can use different header positions across sheets. keyType stored (default): exact ordinal, no trimming/display matching. keyType date: strict Gregorian yyyy-MM-dd matches the whole calendar day of supported 1900/1904 serial-date interpretations or timezone-free ISO typed dates; includes fractional times, excludes unformatted numbers/text/durations/fictional1900-02-29/timezone-bearing ISO cells. Formula caches may be stale. Default format compact omits null and repeated cell fields. Use format detailed for full cell records. Repeat the same format with a continuation. Opt-in headerMatch (exact default/trimmed/caseInsensitive/trimmedCaseInsensitive) and keyMatch (same plus contains/containsCaseInsensitive; stored keys only) loosen matching; loose headers that collide are reported as ambiguous, never chosen. filters: up to 8 {header,value,match} criteria combined with AND. The effective rule is stated per sheet.")]
+    [McpServerTool(Name = "find_rows", Title = "Find workbook rows by key",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Find rows by key across 1-16 XLSX sheets, returning selected header-named columns; header "
+        + "rows may differ per sheet. Use it when you know the key column, search_values when you do not. "
+        + "Matching is exact on stored values; keyType=date, headerMatch, keyMatch and filters loosen it. "
+        + "Missing or ambiguous headers and duplicate keys are reported, never guessed.")]
     public CallToolResult FindRows(string path, string[] sheets, string keyHeader, string key, string[] columns, int? headerRow = null, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, string keyType = "stored", string format = "compact", string headerMatch = "exact", string keyMatch = "exact", ColumnFilter[]? filters = null)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
@@ -42,7 +52,11 @@ public partial class Tools
                 InterpretationStatus = "For an uninterpreted number with omitted status: numeric; display formatting not applied."
             } : null
         });
-    [McpServerTool(Name = "read_comments"), Description("Read legacy XLSX comments as notes with authors/cell locators and flattened rich text, and threaded comments as conversations: root then replies in stored order with thread id, author display names resolved through the persons part, stored timestamps and resolved (done) state. Excel's legacy placeholder note for a reported thread is not reported twice; unreadable threaded parts are reported as unsupported.")]
+    [McpServerTool(Name = "read_comments", Title = "Read workbook comments",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Read one XLSX sheet's legacy notes and threaded comment conversations (root, then replies) with "
+        + "cell locators, resolved author names, stored timestamps and resolved state. Excel's placeholder "
+        + "note for a thread is not reported twice; unreadable threaded parts are reported as unsupported.")]
     public CallToolResult ReadComments(string path, string sheet, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
@@ -55,7 +69,9 @@ public partial class Tools
         foreach (var item in read(w))
             yield return item;
     }
-    [McpServerTool(Name = "read_word"), Description("Read DOCX main-body blocks: headings (outline levels, style chain), paragraphs, structural tables, image metadata; unsupported blocks marked. startBlock/count (1..1000); locators are revision-scoped. includeRuns adds inline runs; includeRevisions adds tracked changes with author/date and accepted/original text. Other parts: read_word_parts.")]
+    [McpServerTool(Name = "read_word", Title = "Read Word document",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Read DOCX main-body blocks: headings (outline levels, style chain), paragraphs, structural tables, image metadata; unsupported blocks marked. startBlock/count (1..1000); locators are revision-scoped. includeRuns adds inline runs; includeRevisions adds tracked changes with author/date and accepted/original text. Other parts: read_word_parts.")]
     public CallToolResult ReadWord(string path, int startBlock = 1, int count = 100, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, bool includeRuns = false, bool includeRevisions = false)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
@@ -71,7 +87,9 @@ public partial class Tools
         foreach (var item in w.Blocks(start, count, ct))
             yield return item;
     }
-    [McpServerTool(Name = "read_word_image"), Description("Extract a supported original embedded PNG/JPEG used by a main-body DOCX drawing, max 8 MB. Required expectedRevision binds the relationship id from read_word to the same document. Returns inline original image; no external fetch, temp file, image decoding or page-layout rendering.")]
+    [McpServerTool(Name = "read_word_image", Title = "Extract Word image",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Extract a supported original embedded PNG/JPEG used by a main-body DOCX drawing, max 8 MB. Required expectedRevision binds the relationship id from read_word to the same document. Returns inline original image; no external fetch, temp file, image decoding or page-layout rendering.")]
     public CallToolResult ReadWordImage(string path, string relationshipId, string expectedRevision, string? sessionId = null, CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N");
@@ -108,7 +126,12 @@ public partial class Tools
         }
         catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "compare_ranges"), Description("Compare equally sized selected XLSX rectangles, aligned by relative coordinates (max 20000 cells). mode value compares decoded stored/cache values and supported date interpretations, raw compares raw values/types/number-format codes, formula compares effective formulas (derived for shared followers, labelled). Returns paged differences with both SHA256 revisions; equality concerns selected extraction only, never visual equivalence or recalculation.")]
+    [McpServerTool(Name = "compare_ranges", Title = "Compare workbook ranges",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Compare two equally sized XLSX rectangles cell by cell, in one or two workbooks. mode value "
+        + "(default) compares decoded values and dates, raw compares stored values, types and formats, "
+        + "formula compares effective formulas (derived for shared-formula followers). Returns paged "
+        + "differences and both revisions; never recalculates or compares appearance.")]
     public CallToolResult CompareRanges(string leftPath, RangeSelection left, string rightPath, RangeSelection right, string mode = "value", int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null, CancellationToken cancellationToken = default)
         => ComparePage(leftPath, rightPath, expectedLeftRevision, expectedRightRevision, pageSize, continuation, new
         {
@@ -124,7 +147,11 @@ public partial class Tools
         foreach (var item in WorkbookReader.Compare(l, left, r, right, mode, ct))
             yield return item;
     }
-    [McpServerTool(Name = "compare_word"), Description("Compare selected DOCX main-body block sequences by relative position. Compares extracted paragraph/heading text, structural tables and embedded image hashes; source paths/locators/image relationship ids ignored for equality. count 1..1000 per side. Returns paged differences; unsupported node contents, appearance, fields and full document equivalence are outside scope.")]
+    [McpServerTool(Name = "compare_word", Title = "Compare Word documents",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Compare two DOCX main-body block sequences by relative position: paragraph and heading text, "
+        + "tables and embedded image hashes, ignoring locators and relationship ids. Returns paged "
+        + "differences with both revisions. Appearance, fields and unsupported content are out of scope.")]
     public CallToolResult CompareWord(string leftPath, string rightPath, int leftStartBlock = 1, int rightStartBlock = 1, int count = 100, int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null, CancellationToken cancellationToken = default)
         => ComparePage(leftPath, rightPath, expectedLeftRevision, expectedRightRevision, pageSize, continuation, new
         {

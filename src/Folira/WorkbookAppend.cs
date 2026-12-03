@@ -296,7 +296,9 @@ public static partial class PackageWriter
 
 public partial class Tools
 {
-    [McpServerTool(Name = "append_rows"), Description("Append XLSX records {header: value} below a header block or Excel table (ref/autofilter extended); value is string/number/boolean/null or {formula}. Headers found as in find_rows; unknown or ambiguous headers are errors. Copies the previous row's styles; fills formulas down (fillFormulas). expectedRevision+outputPath; max 1000 rows/10000 cells.")]
+    [McpServerTool(Name = "append_rows", Title = "Append workbook rows",
+        ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
+    [Description("Append XLSX records {header: value} below a header block or Excel table (ref/autofilter extended); value is string/number/boolean/null or {formula}. Headers found as in find_rows; unknown or ambiguous headers are errors. Copies the previous row's styles; fills formulas down (fillFormulas). expectedRevision+outputPath; max 1000 rows/10000 cells.")]
     public Task<CallToolResult> AppendRows(string path, string outputPath, string expectedRevision, string sheet, Dictionary<string, JsonElement>[] records, int? headerRow = null, string headerMatch = "exact", bool fillFormulas = true, bool overwrite = false, CancellationToken cancellationToken = default)
         => WriteGuard(async () =>
         {

@@ -113,7 +113,9 @@ public static partial class PackageWriter
 
 public partial class Tools
 {
-    [McpServerTool(Name = "replace_values"), Description("Replace stored XLSX text constants matching find (search_values match modes; default exact, contains modes replace every occurrence) in all/selected sheets or ranges. Formulas never change. expectedCount must equal the matching cell count or nothing is written. expectedRevision+outputPath required; reports each replacement; max 5000.")]
+    [McpServerTool(Name = "replace_values", Title = "Replace workbook values",
+        ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
+    [Description("Replace stored XLSX text constants matching find (search_values match modes; default exact, contains modes replace every occurrence) in all/selected sheets or ranges. Formulas never change. expectedCount must equal the matching cell count or nothing is written. expectedRevision+outputPath required; reports each replacement; max 5000.")]
     public Task<CallToolResult> ReplaceValues(string path, string outputPath, string expectedRevision, string find, string replacement, int expectedCount, string match = "exact", string[]? sheets = null, RangeSelection[]? ranges = null, bool overwrite = false, CancellationToken cancellationToken = default)
         => WriteGuard(async () =>
         {

@@ -349,7 +349,12 @@ public partial class Tools
 {
     readonly NativeExcel nativeExcel = new(policy);
     readonly NativeReadCache nativeReadCache = new();
-    [McpServerTool(Name = "read_native_range"), Description("Optional Excel native Value2/display inspection; starts owned Excel only on demand. Manual-calculation immutable snapshots, at most 2 cached source workbooks, 30-second idle shutdown; source rehashed on each call, no source locks between calls. Max 5000 selected cells (1000 with appearance). Default format compact moves shared semantics/dimensions to native.schema; detailed preserves full cell fields. skipBlanks is opt-in. pageSize1..200/maxPageBytes1024..220000(default20000) bound returned items; continuations reuse the first observation for up to 120 seconds if retained, recheck source revision, and never start Excel. Repeat every query option unchanged. appearance adds displayed text/effective format/merge/view. numberFormatHints=true adds base Excel number format and supported date/time interpretations for numeric cells without requiring appearance. Formula results may be stale; use recalculate_workbook for fresh internal calculation.")]
+    [McpServerTool(Name = "read_native_range", Title = "Read range with Excel",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Read an XLSX range through a Folira-owned Excel: in-memory values and formulas and, with "
+        + "appearance=true, displayed text, effective formats, merges and view. Starts Excel on demand; "
+        + "prefer read_ranges for stored values. Values are not freshly recalculated; use "
+        + "recalculate_workbook for that. Paged like read_ranges; continuations never restart Excel.")]
     public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, string format = "compact", bool skipBlanks = false, int pageSize = 200, int maxPageBytes = 20000, string? continuation = null, bool numberFormatHints = false)
     {
         string id = Guid.NewGuid().ToString("N");
@@ -382,14 +387,22 @@ public partial class Tools
         }
         catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "recalculate_workbook"), Description("Recalculate a new explicit .xlsx working copy with native Excel CalculateFullRebuild, save/close/verify, then publish to outputPath inside configured roots. Source unchanged; output must differ and must not exist. UpdateLinks=0; no explicit refresh; macros/connections refused; external caches may remain stale. Returns formula-error cell locations (max 200, explicit truncation) and selected fresh values (max 200 cells).")]
+    [McpServerTool(Name = "recalculate_workbook", Title = "Recalculate workbook copy",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Fully recalculate an XLSX with native Excel and publish the result to a new outputPath; the "
+        + "source is unchanged. Use it when formula caches must be fresh; read_native_range only observes "
+        + "values. Returns fresh values for the selected range and formula-error locations. External links "
+        + "are not refreshed; macros and data connections are refused.")]
     public async Task<CallToolResult> RecalculateWorkbook(string path, string outputPath, string sheet, string range, string? expectedRevision = null, CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N");
         try { return Contract.Result(id, await nativeExcel.ReadAsync(path, sheet, range, false, expectedRevision, cancellationToken, outputPath)); }
         catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "close_native_session"), Description("Close cached Excel workbooks and the Folira-owned Excel application. Releases snapshots; never attaches to user-owned Office. Separate from M2 direct read sessions.")]
+    [McpServerTool(Name = "close_native_session", Title = "Close Excel session",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Close cached Excel workbooks and the Folira-owned Excel application. Releases snapshots; never "
+        + "attaches to user-owned Office. Separate from direct read sessions.")]
     public async Task<CallToolResult> CloseNativeSession(CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N");
