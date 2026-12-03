@@ -49,7 +49,11 @@ public sealed partial class WorkbookReader
                 if (root?.Name != TC + "ThreadedComments")
                     throw Unsupported("Threaded comment part root is outside the supported 2018 threadedcomments namespace.");
                 persons ??= Persons();
-                items = Threads(sheet, part, root, persons.Value, set, ct);
+                var roots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                items = Threads(sheet, part, root, persons.Value, roots, ct);
+                // Roots count as reported only once their whole part was read successfully.
+                foreach (var pair in roots)
+                    set.ReportedRoots.TryAdd(pair.Key, pair.Value);
             }
             catch (Exception e) when (e is FoliraException or InvalidDataException or XmlException)
             {
@@ -92,7 +96,7 @@ public sealed partial class WorkbookReader
         }
     }
 
-    static List<object> Threads(string sheet, string part, XElement root, (Dictionary<string, string> Names, string Status) persons, ThreadedCommentSet set, CancellationToken ct)
+    static List<object> Threads(string sheet, string part, XElement root, (Dictionary<string, string> Names, string Status) persons, Dictionary<string, string> reportedRoots, CancellationToken ct)
     {
         var comments = root.Elements(TC + "threadedComment").ToList();
         var byId = new Dictionary<string, XElement>(StringComparer.OrdinalIgnoreCase);
@@ -129,8 +133,8 @@ public sealed partial class WorkbookReader
             items.Add(ThreadedItem(sheet, part, thread, threadId, "root", 0, threadReplies.Count, resolved, persons, null));
             for (int i = 0; i < threadReplies.Count; i++)
                 items.Add(ThreadedItem(sheet, part, threadReplies[i], threadId, "reply", i + 1, null, resolved, persons, null));
-            if (threadId is not null && (string?)thread.Attribute("ref") is string address && !set.ReportedRoots.ContainsKey(threadId))
-                set.ReportedRoots[threadId] = address;
+            if (threadId is not null && (string?)thread.Attribute("ref") is string address)
+                reportedRoots.TryAdd(threadId, address);
         }
         if (replies.TryGetValue("", out var orphans))
             foreach (var orphan in orphans)

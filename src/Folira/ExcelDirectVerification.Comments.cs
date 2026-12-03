@@ -82,6 +82,14 @@ public static partial class ExcelDirectVerification
         Check(fallback.Count(i => i.GetProperty("type").GetString() == "legacy_note") == 5 && fallback.Single(i => i.GetProperty("type").GetString() == "threaded_comment").GetProperty("supported").GetBoolean() == false,
             "unsupported threaded part is reported and its placeholder notes stay visible as legacy notes");
 
+        string partial = Path.Combine(directory, "threads-partial.xlsx");
+        File.Copy(path, partial);
+        using (var zip = ZipFile.Open(partial, ZipArchiveMode.Update))
+            ReadingFixtures.Put(zip, "xl/threadedComments/threadedComment1.xml", threads.Replace("<text>Second thread</text>", "<text>" + new string('x', 64001) + "</text>"));
+        var partialItems = Items(tools.ReadComments(partial, "Review")).EnumerateArray().ToArray();
+        Check(partialItems.Count(i => i.GetProperty("type").GetString() == "legacy_note") == 5 && partialItems.Any(i => i.GetProperty("type").GetString() == "legacy_note" && i.GetProperty("address").GetString() == "A1"),
+            "a threaded part that fails midway reports no thread, so even its first thread's placeholder note stays visible");
+
         string noPersons = Path.Combine(directory, "threads-no-persons.xlsx");
         File.Copy(path, noPersons);
         using (var zip = ZipFile.Open(noPersons, ZipArchiveMode.Update))
