@@ -8,7 +8,7 @@ namespace Folira;
 
 // Small explicit OpenXML authoring subset. Unknown package parts or editing constructs
 // are refused before transformation; untouched supported entries retain their bytes.
-public static class PackageWriter
+public static partial class PackageWriter
 {
     static readonly XNamespace S = ReadingPackage.S, W = ReadingPackage.W, R = ReadingPackage.R, P = ReadingPackage.P;
     static readonly XNamespace C = "http://schemas.openxmlformats.org/package/2006/content-types";
@@ -45,6 +45,7 @@ public static class PackageWriter
             if (xml.Root?.Name != P + "Relationships") Refuse("Unsupported relationships namespace.");
             foreach (var rel in xml.Root!.Elements())
             {
+                if (ExternalWordHyperlink(name, rel, workbook)) continue;
                 if (rel.Name != P + "Relationship" || (string?)rel.Attribute("TargetMode") == "External") Refuse("External or unknown relationships are outside the validated editing subset.");
                 string type = ((string?)rel.Attribute("Type") ?? "").Split('/').Last();
                 if (type == "core-properties" ? (string?)rel.Attribute("Type") != "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" : (string?)rel.Attribute("Type") != Relationship + type) Refuse("Unrecognized relationship namespace.");
@@ -384,7 +385,7 @@ public static class PackageWriter
     {
         var parts = Package(source, false);
         if (input is not null) { Preset(input.preset); Require(input.blocks is { Length: <= 1000 } && (input.marginInches is null or >= .25 and <= 3), "Max1000 blocks; margins .25..3 inches"); Text(input.header); Text(input.footer); }
-        if (edits is not null) Require(edits.Length is > 0 and <= 1000 && edits.Select(e => e.locator).Distinct().Count() == edits.Length, "Unique block edits1..1000");
+        if (edits is not null) Require(edits.Length is > 0 and <= 1000, "Block edits1..1000");
         if (source is null)
         {
             Base(parts, "word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml");
@@ -402,6 +403,7 @@ public static class PackageWriter
             if (footer.Descendants().Any(e => e.Name == W + "fldChar" || e.Name == W + "instrText" || e.Name == W + "fldSimple" && ((string?)e.Attribute(W + "instr"))?.Trim() != "PAGE")) Refuse("Only simple PAGE fields in headers/footers are supported for editing.");
         }
         var rels = parts.ContainsKey("word/_rels/document.xml.rels") ? Get(parts, "word/_rels/document.xml.rels") : Doc(E(P, "Relationships"));
+        ValidateWordHyperlinks(doc, rels);
         var section = body.Element(W + "sectPr"); if (section is null) { section = E(W, "sectPr"); body.Add(section); }
         int pageWidth = (int?)section.Element(W + "pgSz")?.Attribute(W + "w") ?? 11906;
         int leftMargin = input?.marginInches is null ? (int?)section.Element(W + "pgMar")?.Attribute(W + "left") ?? 1440 : (int)Math.Round(input.marginInches.Value * 1440);
@@ -432,26 +434,9 @@ public static class PackageWriter
             if (input.footer is not null || input.pageNumbers is not null || source is null) SetHeaderFooter(parts, rels, section, false, input.footer, input.pageNumbers ?? source is null);
             foreach (var block in input.blocks) section.AddBeforeSelf(author.Block(block));
         }
-        if (edits is not null)
-        {
-            if (edits.Any(e => e.replacement.type is "title" or "heading"))
-            {
-                var styles = parts.ContainsKey("word/styles.xml") ? Get(parts, "word/styles.xml") : Doc(E(W, "styles"));
-                foreach (var style in WordStyles("report").Root!.Elements())
-                    if (!styles.Root!.Elements(W + "style").Any(e => (string?)e.Attribute(W + "styleId") == (string?)style.Attribute(W + "styleId"))) styles.Root.Add(new XElement(style));
-                Put(parts, "word/styles.xml", styles); AddRel(rels, "styles", "styles.xml"); Content(parts, "word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
-            }
-            var blocks = body.Elements().Where(e => e.Name != W + "sectPr").ToArray();
-            foreach (var edit in edits)
-            {
-                var match = Regex.Match(edit.locator ?? "", @"^word/document\.xml#body/block/([1-9][0-9]{0,3})$");
-                Require(match.Success, "Use an exact main-body block locator returned by read_word");
-                int blockIndex = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture) - 1;
-                Require(blockIndex < blocks.Length, "Locator is outside body");
-                blocks[blockIndex].ReplaceWith(author.Block(edit.replacement));
-            }
-        }
+        if (edits is not null) ApplyWordEdits(parts, rels, body, edits, author);
         Require(body.Elements().Count() <= 1001, "Total body blocks max1000");
+        PruneWordHyperlinks(doc, rels);
         Put(parts, "word/document.xml", doc); Put(parts, "word/_rels/document.xml.rels", rels); author.Save(); Save(output, parts);
     }
     static void ValidateWord(XDocument document)
@@ -459,7 +444,7 @@ public static class PackageWriter
         var body = document.Root?.Element(W + "body") ?? throw new InvalidDataException("Missing body");
         if (body.Elements().Any(e => e.Name != W + "p" && e.Name != W + "tbl" && e.Name != W + "sectPr")) Refuse("Only main-body paragraphs/tables and one final section are editable.");
         if (body.Elements(W + "sectPr").Count() > 1 || body.Elements(W + "sectPr").Any(s => s != body.Elements().Last())) Refuse("Multiple/nonfinal sections are outside editing support.");
-        string wordNames = "document body p pPr pStyle outlineLvl spacing jc ind keepNext keepLines pageBreakBefore r rPr rStyle rFonts b i u color sz szCs lang noProof t tab br cr tbl tblPr tblStyle tblW tblBorders top left bottom right insideH insideV tblLook tblLayout tblGrid gridCol tr trPr tblHeader tc tcPr tcW gridSpan vMerge shd vAlign numPr ilvl numId sectPr pgSz pgMar headerReference footerReference cols docGrid drawing";
+        string wordNames = "document body p pPr pStyle outlineLvl spacing jc ind keepNext keepLines pageBreakBefore r rPr rStyle rFonts b i u color sz szCs lang noProof t tab br cr hyperlink tbl tblPr tblStyle tblW tblBorders top left bottom right insideH insideV tblLook tblLayout tblGrid gridCol tr trPr tblHeader tc tcPr tcW gridSpan vMerge shd vAlign numPr ilvl numId sectPr pgSz pgMar headerReference footerReference cols docGrid drawing";
         var allowed = wordNames.Split(' ').ToHashSet();
         var drawingNamespaces = new[] { A.NamespaceName, WP.NamespaceName, PIC.NamespaceName };
         foreach (var element in document.Descendants())
@@ -516,7 +501,7 @@ public static class PackageWriter
         int imageCount, tableCells, textCharacters;
         public XElement Block(WordBlock block)
         {
-            ArgumentNullException.ThrowIfNull(block); Text(block.text); textCharacters += block.text?.Length ?? 0; Require(textCharacters <= 1_000_000, "Word request text max1million characters");
+            ArgumentNullException.ThrowIfNull(block); Text(block.text); textCharacters += block.text?.Length ?? 0; textCharacters += ValidateRuns(block); Require(textCharacters <= 1_000_000, "Word request text max1million characters");
             Require(block.type is "title" or "heading" or "paragraph" or "bullet" or "numbered" or "table" or "image", "Unknown Word block type");
             if (block.type == "image") return Image(block);
             if (block.type == "table")
@@ -540,9 +525,10 @@ public static class PackageWriter
                 }
                 return table;
             }
-            Require(block.text is not null, "Text required for text blocks");
+            Require(block.text is not null || block.runs is not null, "Text or runs required for text blocks");
             Require(block.level is >= 1 and <= 6, "Heading/list level1..6");
-            var paragraph = Paragraph(block.text!, block.type == "title" ? "Title" : block.type == "heading" ? "Heading" + block.level : null);
+            string? paragraphStyle = block.type == "title" ? "Title" : block.type == "heading" ? "Heading" + block.level : null;
+            var paragraph = block.runs is null ? Paragraph(block.text!, paragraphStyle) : RunParagraph(block.runs, paragraphStyle, rels);
             if (block.type == "heading") paragraph.Element(W + "pPr")!.Add(E(W, "outlineLvl", Attr(W, "val", block.level - 1)));
             if (block.type is "bullet" or "numbered")
             {

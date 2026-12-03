@@ -65,6 +65,7 @@ public static class Program
                     return ok ? 0 : 1;
                 case "render-test": await RenderVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"), args.Contains("--clipping-only"), args.Contains("--lease-only")); return 0;
                 case "writing-test": await WritingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
+                case "word-test": await WordVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "native-test": await NativeVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"), args.Contains("--skip-benchmark"), args.Contains("--skip-long-idle")); return 0;
                 case "native-parent-harness": await NativeVerification.Harness(Path.GetFullPath(args[1])); return 0;
                 case "native-excel-worker": return NativeExcelWorker.Run(args.Skip(1).ToArray());
@@ -83,7 +84,7 @@ public static class Program
         }
         catch (Exception e)
         {
-            if (args.FirstOrDefault() is "readiness-test" or "hardening-test" or "compact-reading-test" or "date-lookup-test" or "native-output-test") Console.Error.WriteLine(e.ToString());
+            if (args.FirstOrDefault() is "readiness-test" or "hardening-test" or "compact-reading-test" or "date-lookup-test" or "native-output-test" or "word-test") Console.Error.WriteLine(e.ToString());
             Console.Error.WriteLine(JsonSerializer.Serialize(new { success = false, code = e is FoliraException f ? f.Code : "command_failed", message = e is FoliraException fe ? fe.Message : "Command failed; check arguments and environment." }));
             return 1;
         }
