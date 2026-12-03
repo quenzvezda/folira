@@ -36,9 +36,13 @@ public static class NativeVerification
     }
     public static async Task Harness(string path)
     {
-        using var n = new NativeExcel(new FilePolicy([Path.GetDirectoryName(path)!]), fake: "ok");
+        var policy = new FilePolicy([Path.GetDirectoryName(path)!]);
+        using var n = new NativeExcel(policy, fake: "ok");
         await n.ReadAsync(Path.Combine(Path.GetDirectoryName(path)!, "synthetic.xlsx"), "Data", "A1", false, null);
-        File.WriteAllText(path, n.WorkerPid.ToString());
+        // Report the worker PID and this process's snapshot directories; the test kills this
+        // process, so only the test can remove the snapshot it deliberately orphans.
+        File.WriteAllLines(path + ".tmp", [n.WorkerPid.ToString()!, .. policy.InternalDirectories]);
+        File.Move(path + ".tmp", path);
         await Task.Delay(30000);
     }
     public static async Task BenchmarkAsync(string directory)
@@ -187,15 +191,23 @@ public static class NativeVerification
             var until = Stopwatch.StartNew();
             while (!File.Exists(marker) && until.Elapsed < TimeSpan.FromSeconds(15)) await Task.Delay(100);
             Check(File.Exists(marker), "parent-exit fixture worker started");
-            int pid = int.Parse(File.ReadAllText(marker));
+            string[] reported = File.ReadAllLines(marker);
+            int pid = int.Parse(reported[0]);
             using var child = Process.GetProcessById(pid);
             harness.Kill(false); await harness.WaitForExitAsync();
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
             Check(child.HasExited, "fake owned worker exits after parent termination");
+            // Parent death leaves the harness snapshot behind: the killed process cannot run
+            // its cleanup and no other process may enumerate or delete unknown directories.
+            // The test removes only the directory the harness reported, by its known file name,
+            // after confirmed worker exit.
+            string[] orphaned = reported[1..];
+            bool Owned(string dir) => Path.GetDirectoryName(dir) == policy.InternalParent
+                && System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(dir), "^\\.folira-[0-9a-f]{32}$");
+            Check(orphaned.Length == 1 && orphaned.All(Owned), "parent-exit harness reports its one internal snapshot directory");
+            foreach (string dir in orphaned) { File.Delete(Path.Combine(dir, "working-" + Path.GetFileName(dir)[8..] + ".xlsx")); Directory.Delete(dir); }
+            Check(!orphaned.Any(Directory.Exists), "orphaned harness snapshot removed by its known name");
         }
-        // Parent death can leave only disposable snapshot files; remove this one known
-        // harness directory through its known filename after confirmed worker exit.
-        foreach (string dir in policy.InternalDirectories.ToArray()) { File.Delete(Path.Combine(dir, "working-" + Path.GetFileName(dir)[8..] + ".xlsx")); Directory.Delete(dir); }
         using (var n = new NativeExcel(policy, idle: TimeSpan.FromMilliseconds(750), fake: "ok"))
         {
             await n.ReadAsync(source, "Data", "A1", false, null);
