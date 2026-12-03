@@ -15,21 +15,30 @@ public static class Program
     {
         try
         {
+            IssueReportOptions.DisableForVerification(args.FirstOrDefault());
             switch (args.FirstOrDefault() ?? "help")
             {
                 case "serve":
                     {
-                        var policy = AccessOptions.Parse(args.Skip(1).ToArray()).CreatePolicy();
+                        var reportOptions = IssueReportOptions.Parse(args.Skip(1).ToArray(), out string[] accessArgs);
+                        var policy = AccessOptions.Parse(accessArgs).CreatePolicy();
                         var builder = Host.CreateApplicationBuilder();
                         // SDK diagnostic payloads may contain document content: keep its logging disabled.
                         builder.Logging.ClearProviders();
                         builder.Services.AddSingleton(policy);
                         using var serverTools = new Tools(policy);
-                        builder.Services.AddMcpServer().WithStdioServerTransport().WithTools(serverTools);
+                        var reporting = IssueReporting.Create(reportOptions, policy);
+                        using var reportStore = reporting.Store;
+                        serverTools.Reporting = reporting;
+                        ReportKinds.HintEnabled = reportStore is not null;
+                        builder.Services.AddMcpServer().WithStdioServerTransport().WithTools(serverTools)
+                            .WithRequestFilters(filters => filters.AddCallToolFilter(reporting.Filter()));
                         using var host = builder.Build();
                         await host.RunAsync();
                         return 0;
                     }
+                case "reports": return IssueReportCli.Run(args.Skip(1).ToArray());
+                case "reports-test": await IssueReportVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "access-test": await AccessVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "version": Console.WriteLine(Diagnostics.Version); return 0;
                 case "config": return Diagnostics.Config(args.Skip(1).ToArray());
@@ -81,14 +90,14 @@ public static class Program
                 case "reading-test": await ReadingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--skip-benchmark")); return 0;
                 case "benchmark": await Verification.BenchmarkAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "help":
-                    Console.WriteLine($"Folira {Diagnostics.Version} M6 readiness candidate: compact-reading-test <fresh-directory> | date-lookup-test <fresh-directory> | excel-direct-test <fresh-directory> | native-output-test <fresh-directory> [--office] | version | config [serve options] | hardening-test <fresh-directory> [--office] [--load] | readiness-test <fresh-directory> [--office] | serve [--access local|restricted] [--allow <directory>] [--deny <directory>] [--root <directory>] [--max-source-bytes <bytes>] | doctor [--test-office] [--report <new-absolute-json-path>] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | native-test <directory> [--office] | writing-test <directory> [--office] | render-test <directory> [--office] | benchmark <directory> [--office]");
+                    Console.WriteLine($"Folira {Diagnostics.Version} M6 readiness candidate: compact-reading-test <fresh-directory> | date-lookup-test <fresh-directory> | excel-direct-test <fresh-directory> | native-output-test <fresh-directory> [--office] | version | config [serve options] | hardening-test <fresh-directory> [--office] [--load] | readiness-test <fresh-directory> [--office] | serve [--access local|restricted] [--allow <directory>] [--deny <directory>] [--root <directory>] [--max-source-bytes <bytes>] [--no-reports] [--reports-dir <directory>] [--report-privacy dogfood|strict] | reports list|export <fresh-file> [--json]|clear --yes [--dir <directory>] | reports-test <fresh-directory> | doctor [--test-office] [--report <new-absolute-json-path>] | fixtures <directory> [rows] | selftest <directory> [--office] | foundation-test <directory> | reading-test <directory> [--skip-benchmark] | native-test <directory> [--office] | writing-test <directory> [--office] | render-test <directory> [--office] | benchmark <directory> [--office]");
                     return 0;
                 default: throw new ArgumentException("Unknown command");
             }
         }
         catch (Exception e)
         {
-            if (args.FirstOrDefault() is "readiness-test" or "hardening-test" or "compact-reading-test" or "date-lookup-test" or "excel-direct-test" or "native-output-test" or "word-test" or "restructure-test" or "deep-render-test" or "native-read-limit-test") Console.Error.WriteLine(e.ToString());
+            if (args.FirstOrDefault() is "readiness-test" or "hardening-test" or "compact-reading-test" or "date-lookup-test" or "excel-direct-test" or "native-output-test" or "word-test" or "restructure-test" or "deep-render-test" or "native-read-limit-test" or "reports-test") Console.Error.WriteLine(e.ToString());
             Console.Error.WriteLine(JsonSerializer.Serialize(new { success = false, code = e is FoliraException f ? f.Code : "command_failed", message = e is FoliraException fe ? fe.Message : "Command failed; check arguments and environment." }));
             return 1;
         }
@@ -143,6 +152,7 @@ public partial class Tools(FilePolicy policy) : IDisposable
         report["fileAccess"] = JsonSerializer.SerializeToNode(new { mode = policy.LocalAccess ? "local" : "restricted", allowCount = policy.Roots.Length, denyCount = policy.Denied.Length, unc = "refused", reparse = "refused", officeOwnership = "unchanged" });
         report["nativeExcel"] = JsonSerializer.SerializeToNode(nativeExcel.State);
         report["renderCache"] = JsonSerializer.SerializeToNode(renders.State);
+        report["issueReports"] = JsonSerializer.SerializeToNode(Reporting.State);
         return new { success = true, requestId = Guid.NewGuid().ToString("N"), data = report, error = (object?)null };
     }
     [McpServerTool(Name = "read_document"), Description("Read bounded stored XLSX cells or DOCX main-body paragraphs from configured local roots. Formula caches are not recalculated. expectedRevision optionally enforces the prior SHA256 revision.")]

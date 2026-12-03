@@ -10,9 +10,10 @@ public static class Diagnostics
     public static string Version => typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
     public static int Config(string[] args)
     {
-        var options = AccessOptions.Parse(args);
+        var reports = IssueReportOptions.Parse(args, out string[] accessArgs);
+        var options = AccessOptions.Parse(accessArgs);
         _ = options.CreatePolicy();
-        Console.WriteLine(JsonSerializer.Serialize(new { command = Path.Combine(AppContext.BaseDirectory, "folira.exe"), args = new[] { "serve" }.Concat(options.Arguments).ToArray(), transport = "stdio", note = "Launch descriptor only; does not modify any client configuration." }, Program.Json));
+        Console.WriteLine(JsonSerializer.Serialize(new { command = Path.Combine(AppContext.BaseDirectory, "folira.exe"), args = new[] { "serve" }.Concat(options.Arguments).Concat(reports.Arguments).ToArray(), transport = "stdio", note = "Launch descriptor only; does not modify any client configuration." }, Program.Json));
         return 0;
     }
     public static void ValidateDoctor(string[] args)
