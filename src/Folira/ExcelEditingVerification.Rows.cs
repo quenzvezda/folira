@@ -127,5 +127,55 @@ public static partial class ExcelEditingVerification
         return new { appendedRows = 2, tableRef = "A1:C6", notes };
     }
 
-    static Task<object> ReplaceValuesChecks(string directory, Tools tools) => Task.FromResult<object>("pending");
+    // Goal 4: replace_values.
+    static async Task<object> ReplaceValuesChecks(string directory, Tools tools)
+    {
+        string source = Path.Combine(directory, "replace.xlsx");
+        RichWorkbook(false).Write(source);
+        string output = Path.Combine(directory, "replace-out.xlsx");
+        var result = Data(await tools.ReplaceValues(source, output, Revision(source), "Open", "Pending", 2));
+        var report = result.GetProperty("replacement");
+        var cells = Cells(output, "Data", "E2:E6");
+        Check(report.GetProperty("replaced").GetInt32() == 2 && cells["E3"].Value == "Pending" && cells["E5"].Value == "Pending" && cells["E2"].Value == "Closed",
+            "replace_values replaces the exact matches across all sheets when expectedCount agrees");
+        Check(report.GetProperty("replacements").EnumerateArray().Select(r => r.GetProperty("address").GetString() + ":" + r.GetProperty("before").GetString() + ">" + r.GetProperty("after").GetString()).SequenceEqual(["E3:Open>Pending", "E5:Open>Pending"]),
+            "each replacement is reported with sheet, address, before and after");
+        Check(ChangedParts(source, output).SequenceEqual(["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"]) &&
+            (int)PartXml(output, "xl/sharedStrings.xml").Root!.Attribute("count")! == (int)PartXml(source, "xl/sharedStrings.xml").Root!.Attribute("count")! - 2,
+            "replacements use the edit_workbook pipeline: only the worksheet and the shared-string count change");
+
+        string mismatch = Path.Combine(directory, "replace-mismatch.xlsx");
+        var error = Error(await tools.ReplaceValues(source, mismatch, Revision(source), "Open", "Pending", 3), "count_mismatch", "a different number of matches than expectedCount writes nothing");
+        Check(!File.Exists(mismatch) && error.GetProperty("error").GetProperty("message").GetString()!.Contains("Data!E3; Data!E5"), "the mismatch names the actual matches");
+
+        string contains = Path.Combine(directory, "replace-contains.xlsx");
+        report = Data(await tools.ReplaceValues(source, contains, Revision(source), "item-", "ID-", 5, match: "containsCaseInsensitive", sheets: ["Data"])).GetProperty("replacement");
+        Check(Cells(contains, "Data", "A2")["A2"].Value == "ID-1" && Cells(contains, "Data", "A6")["A6"].Value == "ID-5" && report.GetProperty("matching").GetString()!.Contains("every occurrence"),
+            "containsCaseInsensitive replaces every occurrence inside matching values");
+        string ranged = Path.Combine(directory, "replace-ranged.xlsx");
+        Data(await tools.ReplaceValues(source, ranged, Revision(source), "ITEM", "ROW", 2, match: "contains", ranges: [new("Data", "A2:A3")]));
+        Check(Cells(ranged, "Data", "A2:A4")["A3"].Value == "ROW-2" && Cells(ranged, "Data", "A4")["A4"].Value == "ITEM-3", "ranges limit replacements to the selected cells");
+        string trimmed = Path.Combine(directory, "replace-trimmed.xlsx");
+        Data(await tools.ReplaceValues(source, trimmed, Revision(source), " closed ", "Done", 3, match: "trimmedCaseInsensitive"));
+        Check(Cells(trimmed, "Data", "E2")["E2"].Value == "Done", "whole-value modes replace the entire cell value");
+
+        Error(await tools.ReplaceValues(source, Path.Combine(directory, "replace-rich.xlsx"), Revision(source), "Merged", "Joined", 1), "unsupported_edit", "rich-text cells are refused rather than flattened");
+        Error(await tools.ReplaceValues(source, Path.Combine(directory, "replace-header.xlsx"), Revision(source), "Code", "Id", 1), "unsupported_edit", "a table header match is refused (column renaming)");
+        Error(await tools.ReplaceValues(source, Path.Combine(directory, "replace-empty.xlsx"), Revision(source), "", "x", 1), "invalid_input", "an empty find is refused");
+        Error(await tools.ReplaceValues(source, Path.Combine(directory, "replace-both.xlsx"), Revision(source), "Open", "x", 2, sheets: ["Data"], ranges: [new("Data", "A1:B2")]), "invalid_input", "sheets and ranges together are refused");
+        Error(await tools.ReplaceValues(source, Path.Combine(directory, "replace-sheet.xlsx"), Revision(source), "Open", "x", 2, sheets: ["Missing"]), "sheet_not_found", "an unknown sheet is refused");
+
+        // Formula caches are never replaced; checked on the transformed package.
+        string formulas = Path.Combine(directory, "replace-formulas.xlsx");
+        var parts = RichWorkbook(true);
+        parts["xl/worksheets/sheet1.xml"] = parts["xl/worksheets/sheet1.xml"].Replace("</row><row r=\"3\"", "<c r=\"K2\" t=\"str\"><f>\"Op\"&amp;\"en\"</f><v>Open</v></c></row><row r=\"3\"");
+        parts.Write(formulas);
+        var (_, direct) = PackageWriter.ReplaceValues(formulas, Path.Combine(directory, "replace-formulas-out.xlsx"), "Open", "Pending", 2, "exact", null, null, default);
+        var directReport = JsonSerializer.SerializeToElement(direct);
+        var k2 = Cells(Path.Combine(directory, "replace-formulas-out.xlsx"), "Data", "K2")["K2"];
+        Check(directReport.GetProperty("formulaCachesNotReplaced").GetInt32() == 1 && k2.Formula == "\"Op\"&\"en\"" && k2.Value == "Open",
+            "a formula whose cached text matches is never replaced and is reported separately");
+        Error(await tools.ReplaceValues(formulas, Path.Combine(directory, "replace-formulas-published.xlsx"), Revision(formulas), "Open", "Pending", 2), "backend_unavailable", "replacements in formula-bearing workbooks require native recalculation");
+        return new { exact = 2, contains = 5, mismatchRefused = true };
+    }
 }

@@ -120,6 +120,14 @@ public static partial class ExcelEditingVerification
             Check(NativeText(native, "A7") == "ITEM-6" && NativeText(native, "F7") == "120", "Excel opens the appended output without repair");
             evidence["appendRows"] = appendResult.GetProperty("appended").Clone();
 
+            // replace_values on the Excel-saved workbook (formula-bearing, so recalculated).
+            string replaced = Path.Combine(directory, "excel-saved-replaced.xlsx");
+            var replaceResult = Data(await tools.ReplaceValues(saved, replaced, Revision(saved), "Open", "Pending", 2, sheets: ["Data"]));
+            Check(replaceResult.GetProperty("replacement").GetProperty("replaced").GetInt32() == 2 && Cells(replaced, "Data", "E3")["E3"].Value == "Pending" && Cells(replaced, "Data", "F3")["F3"].Value == "40",
+                "replace_values on an Excel-saved workbook replaces the constants and keeps recalculated formula caches");
+            native = NativeValues(Data(await tools.ReadNativeRange(replaced, "Data", "E2:E6")), identities);
+            Check(NativeText(native, "E3") == "Pending" && NativeText(native, "E5") == "Pending" && NativeText(native, "E2") == "Closed", "Excel opens the replaced output without repair");
+
             evidence["sharedFormulas"] = await SharedFormulaNative(directory, tools, identities);
 
             var close = Data(await tools.CloseNativeSession());
