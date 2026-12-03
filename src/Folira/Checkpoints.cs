@@ -119,7 +119,13 @@ internal sealed class CheckpointDeletion : IDisposable
         }
         byte delete = 1;
         if (!SetFileInformationByHandle(stream.SafeFileHandle, FileDispositionInfo, ref delete, 1))
-            throw new IOException("Checkpoint deletion was not accepted", new Win32Exception(Marshal.GetLastWin32Error()));
+        {
+            int error = Marshal.GetLastWin32Error();
+            // The read-only attribute is honored as a deliberate user protection.
+            if (error == 5)
+                throw new FoliraException("delete_refused", "The file system refused deletion; the checkpoint may be read-only.", "Clear the read-only attribute outside Folira only if you intend to delete it.");
+            throw new IOException("Checkpoint deletion was not accepted", new Win32Exception(error));
+        }
         Method = "delete-disposition";
     }
 

@@ -116,6 +116,14 @@ public static class CheckpointVerification
         Check(!File.Exists(checkpointA) && deleted.GetProperty("deleted").GetProperty("revision").GetString() == first, "delete with exact revision removes only that checkpoint");
         Check(File.Exists(checkpointB) && File.Exists(restored) && File.Exists(working), "other checkpoints and documents remain");
         Error(tools.DeleteCheckpoint(checkpointA, first), "file_not_found", "second delete reports a missing checkpoint");
+        string readOnly = Path.Combine(root, Name(".xlsx"));
+        File.Copy(working, readOnly);
+        File.SetAttributes(readOnly, FileAttributes.ReadOnly);
+        Error(tools.DeleteCheckpoint(readOnly, Revision(readOnly)), "delete_refused", "read-only checkpoint is not deleted");
+        Check(File.Exists(readOnly), "read-only checkpoint retained");
+        File.SetAttributes(readOnly, FileAttributes.Normal);
+        Data(tools.DeleteCheckpoint(readOnly, Revision(readOnly)));
+        Check(!File.Exists(readOnly), "checkpoint deleted after the user clears read-only");
 
         // Refusals: non-checkpoint names, outside the root, and internal Folira paths.
         foreach (string decoy in decoys.Append(working).Append(restored))
