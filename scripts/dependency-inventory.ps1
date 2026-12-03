@@ -11,8 +11,16 @@ function Get-ResolvedFrameworkPacks {
     if ($LASTEXITCODE) { throw 'Cannot resolve framework packs' }
     $result = ($json -join "`n") | ConvertFrom-Json -AsHashtable
     $packs = foreach ($item in @($result.Items.ResolvedAppHostPack) + @($result.Items.ResolvedRuntimePack)) {
-        if (-not $item.NuGetPackageId -or -not $item.NuGetPackageVersion -or -not $item.PackageDirectory) { throw "Incomplete framework pack resolution: $($item.Identity)" }
-        [pscustomobject]@{ kind=$(if ($item.Identity -eq 'AppHost') { 'apphost' } else { 'runtime' }); framework=[string]$item.FrameworkName; id=[string]$item.NuGetPackageId; version=[string]$item.NuGetPackageVersion; folder=[string]$item.PackageDirectory }
+        if (-not $item.PackageDirectory) { throw "Incomplete framework pack resolution: $($item.Identity) has no PackageDirectory" }
+        $id = [string]$item.NuGetPackageId; $version = [string]$item.NuGetPackageVersion
+        if (-not $id -and -not $version) {
+            # A pack taken from <packsRoot>/<id>/<version> carries no NuGet metadata; the folder names
+            # are its identity. Resolve-DependencySource confirms the folder really is that location.
+            $directory = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([string]$item.PackageDirectory))
+            $version = Split-Path -Leaf $directory; $id = Split-Path -Leaf (Split-Path -Parent $directory)
+        }
+        elseif (-not $id -or -not $version) { throw "Incomplete framework pack resolution: $($item.Identity) ($($item | ConvertTo-Json -Compress))" }
+        [pscustomobject]@{ kind=$(if ($item.Identity -eq 'AppHost') { 'apphost' } else { 'runtime' }); framework=[string]$item.FrameworkName; id=$id; version=$version; folder=[string]$item.PackageDirectory; path=[string]$item.Path }
     }
     [pscustomobject]@{ packsRoot=[string]$result.Properties.NetCoreTargetingPackRoot; packs=@($packs) }
 }

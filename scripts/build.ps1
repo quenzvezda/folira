@@ -52,6 +52,7 @@ try {
     $runtimePack = @($resolution.packs | Where-Object { $_.kind -eq 'runtime' -and $_.framework -eq 'Microsoft.NETCore.App' })
     $windowsSdk = @($resolution.packs | Where-Object { $_.kind -eq 'runtime' -and $_.framework -eq 'Microsoft.Windows.SDK.NET.Ref' })
     if ($appHost.Count -ne 1 -or $runtimePack.Count -ne 1 -or $windowsSdk.Count -ne 1) { throw 'Expected one resolved apphost, .NET runtime and Windows SDK pack' }
+    if ($appHost[0].id -ne 'Microsoft.NETCore.App.Host.win-x64' -or $runtimePack[0].id -ne 'Microsoft.NETCore.App.Runtime.win-x64' -or $windowsSdk[0].id -ne 'Microsoft.Windows.SDK.NET.Ref') { throw 'Unexpected framework pack identity' }
     if ($appHost[0].version -ne $runtimeVersion -or $runtimePack[0].version -ne $runtimeVersion) { throw "Resolved runtime/apphost packs do not match the bundled runtime $runtimeVersion" }
     $restoredSdk = @($assets.project.frameworks.Values.downloadDependencies | Where-Object name -EQ 'Microsoft.Windows.SDK.NET.Ref')
     if ($restoredSdk.Count -and $restoredSdk[0].version.Trim('[',']').Split(',')[0].Trim() -ne $windowsSdk[0].version) { throw 'Resolved Windows SDK pack differs from the restored version' }
@@ -60,7 +61,7 @@ try {
     foreach ($pack in @($appHost[0], $runtimePack[0], $windowsSdk[0])) {
         $key = "$($pack.id)/$($pack.version)"
         $sources[$key] = Resolve-DependencySource -Key $key -Folder $pack.folder -PackageFolders $packageFolders -PacksRoot $resolution.packsRoot
-        Write-Host "Framework pack $key from $($sources[$key].kind): $($pack.folder)"
+        Write-Host "Framework pack $key from $($sources[$key].kind): $($pack.folder)$(if ($pack.kind -eq 'apphost') { " (apphost $($pack.path))" })"
     }
     $inventory = foreach ($key in $sources.Keys | Sort-Object) {
         $source = $sources[$key]
