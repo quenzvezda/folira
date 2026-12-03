@@ -28,6 +28,8 @@ try {
     if ($LASTEXITCODE) { throw 'Date lookup tests failed' }
     & $binaryPath native-output-test (Join-Path $output 'native-output') @native
     if ($LASTEXITCODE) { throw 'Native output tests failed' }
+    & $binaryPath restructure-test (Join-Path $output 'restructure') @native
+    if ($LASTEXITCODE) { throw 'Restructure tests failed' }
     & $binaryPath selftest (Join-Path $output 'smoke') @native
     if ($LASTEXITCODE) { throw 'Smoke test failed' }
     & $binaryPath benchmark (Join-Path $output 'baseline') @native

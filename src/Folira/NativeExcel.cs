@@ -50,7 +50,7 @@ public sealed record OwnedIdentity(int Pid, long StartedUtcTicks, string Executa
     public bool Exited() { using var p = Open(); return p is null || p.HasExited; }
 }
 
-public sealed class NativeExcel : IDisposable
+public sealed partial class NativeExcel : IDisposable
 {
     sealed record Snapshot(string Source, string Revision, ArtifactLease Artifacts, string Path);
     readonly FilePolicy policy;

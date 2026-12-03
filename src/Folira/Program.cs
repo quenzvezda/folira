@@ -36,6 +36,7 @@ public static class Program
                 case "compact-reading-test": await CompactReadingVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "date-lookup-test": await DateLookupVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "native-output-test": await NativeCompactVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
+                case "restructure-test": await RestructureVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "hardening-test": await HardeningVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"), args.Contains("--load")); return 0;
                 case "readiness-test": await ReadinessVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "doctor":
@@ -83,7 +84,7 @@ public static class Program
         }
         catch (Exception e)
         {
-            if (args.FirstOrDefault() is "readiness-test" or "hardening-test" or "compact-reading-test" or "date-lookup-test" or "native-output-test") Console.Error.WriteLine(e.ToString());
+            if (args.FirstOrDefault() is "readiness-test" or "hardening-test" or "compact-reading-test" or "date-lookup-test" or "native-output-test" or "restructure-test") Console.Error.WriteLine(e.ToString());
             Console.Error.WriteLine(JsonSerializer.Serialize(new { success = false, code = e is FoliraException f ? f.Code : "command_failed", message = e is FoliraException fe ? fe.Message : "Command failed; check arguments and environment." }));
             return 1;
         }

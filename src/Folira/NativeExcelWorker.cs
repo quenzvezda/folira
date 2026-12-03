@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace Folira;
 
-public static class NativeExcelWorker
+public static partial class NativeExcelWorker
 {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     static readonly JsonSerializerOptions compact = new();
@@ -95,6 +95,11 @@ public static class NativeExcelWorker
                     {
                         if (books.Remove(path, out var existing)) { ((dynamic)existing).Close(false); Release(existing); }
                         Reply(new { success = true }); continue;
+                    }
+                    if (operation == "restructure")
+                    {
+                        Reply(Restructure((object)app, path, request, books, identity!, ref stage));
+                        continue;
                     }
                     bool recalc = operation == "recalculate";
                     var clock = Stopwatch.StartNew(); bool reused = books.TryGetValue(path, out object? book);
