@@ -22,16 +22,28 @@ public static partial class PackageWriter
     static FoliraException InvalidWordInput(string message)
         => new("invalid_input", message, "Correct the structured request; no output was published.");
 
+    // A resolved edit locator: a block (top level or inside a table cell) or a whole cell.
+    sealed record WordTarget(XElement Element, bool Cell, string Locator);
+
+    static readonly Regex WordLocator = new(@"^word/document\.xml#body/block/([1-9][0-9]{0,3})((?:/row/[1-9][0-9]{0,3}/cell/[1-9][0-9]{0,2}(?:/block/[1-9][0-9]{0,3})?){0,8})$", RegexOptions.CultureInvariant);
+    static readonly string[] CellBlockTypes = ["title", "heading", "paragraph", "bullet", "numbered"];
+
+    static IEnumerable<XElement> CellBlocks(XElement cell) => cell.Elements().Where(e => e.Name != W + "tcPr");
+
+    static bool MergedContinuation(XElement cell)
+        => cell.Element(W + "tcPr")?.Element(W + "vMerge") is { } merge && (string?)merge.Attribute(W + "val") is null or "continue";
+
     static void ApplyWordEdits(Dictionary<string, byte[]> parts, XDocument rels, XElement body, WordEdit[] edits, WordAuthor author)
     {
         var original = body.Elements().Where(e => e.Name != W + "sectPr").ToArray();
-        var targets = new int[edits.Length];
-        var exclusive = new Dictionary<int, int>();
-        int insertedBlocks = 0;
+        var targets = new WordTarget[edits.Length];
+        var exclusive = new Dictionary<XElement, int>();
+        int insertedBlocks = 0, topLevelDeleted = 0, topLevelInserted = 0;
         for (int i = 0; i < edits.Length; i++)
         {
             var edit = edits[i] ?? throw InvalidWordInput($"Edit {i + 1} is missing.");
-            targets[i] = TargetBlock(edit, i, original.Length);
+            var target = targets[i] = ResolveTarget(original, edit.locator, i);
+            bool nested = target.Cell || target.Element.Parent != body;
             switch (edit.action)
             {
                 case "replace":
@@ -42,14 +54,20 @@ public static partial class PackageWriter
                         throw InvalidWordInput($"Edit {i + 1}: delete does not take a replacement block.");
                     if (edit.blocks is not null)
                         throw InvalidWordInput($"Edit {i + 1}: blocks are only used by insertBefore/insertAfter.");
-                    if (exclusive.TryGetValue(targets[i], out int earlier))
+                    if (target.Cell && edit.action == "delete")
+                        throw InvalidWordInput($"Edit {i + 1}: a table cell cannot be deleted; replace its text or delete blocks inside it (a cell keeps at least one paragraph).");
+                    if (exclusive.TryGetValue(target.Element, out int earlier))
                         throw new FoliraException("conflicting_edits",
-                            $"Edits {earlier + 1} and {i + 1} both replace or delete body block {targets[i] + 1}.",
+                            $"Edits {earlier + 1} and {i + 1} both replace or delete {target.Locator}.",
                             "Use at most one replace or delete per block in one call; insertBefore/insertAfter may share its locator.");
-                    exclusive[targets[i]] = i;
+                    exclusive[target.Element] = i;
+                    if (edit.action == "delete" && !nested)
+                        topLevelDeleted++;
                     break;
                 case "insertBefore":
                 case "insertAfter":
+                    if (target.Cell)
+                        throw InvalidWordInput($"Edit {i + 1}: insert relative to a block inside the cell (.../cell/C/block/K), not the cell itself.");
                     if (edit.replacement is not null)
                         throw InvalidWordInput($"Edit {i + 1}: insertions take blocks, not a replacement.");
                     if (edit.blocks is not { Length: > 0 })
@@ -57,14 +75,41 @@ public static partial class PackageWriter
                     insertedBlocks += edit.blocks.Length;
                     if (insertedBlocks > 1000)
                         throw InvalidWordInput("At most 1000 blocks may be inserted per call.");
+                    if (!nested)
+                        topLevelInserted += edit.blocks.Length;
                     break;
                 default:
                     throw InvalidWordInput($"Edit {i + 1}: action must be one of {string.Join(", ", WordEditActions)}.");
             }
+            if (nested && (edit.replacement is null ? edit.blocks ?? [] : [edit.replacement]).Any(b => b is not null && !CellBlockTypes.Contains(b.type)))
+                throw InvalidWordInput($"Edit {i + 1}: inside table cells only title, heading, paragraph, bullet and numbered blocks are written; tables and images are not inserted into cells.");
+            if (nested && (target.Cell ? target.Element : target.Element.Ancestors(W + "tc").First()) is var cell && MergedContinuation(cell))
+                throw new FoliraException("unsupported_edit", $"{target.Locator}: the cell continues a vertical merge; Word shows the content of the merge's first cell instead.", "Edit the first cell of the merged range.");
         }
-        int deleted = edits.Count(e => e.action == "delete");
-        if (original.Length - deleted + insertedBlocks == 0)
+        // Content inside a replaced or deleted block or a replaced cell cannot be edited separately.
+        foreach (var (element, i) in exclusive)
+            for (int j = 0; j < targets.Length; j++)
+                if (j != i && targets[j].Element.Ancestors().Contains(element))
+                    throw new FoliraException("conflicting_edits", $"Edit {j + 1} addresses content inside {targets[i].Locator}, which edit {i + 1} replaces or deletes.", "Edit either the containing block or the content inside it, not both.");
+        if (original.Length - topLevelDeleted + topLevelInserted == 0)
             throw InvalidWordInput("Deleting every main-body block is refused; at least one block must remain.");
+
+        var guard = new WordEditGuard(body, targets.SelectMany(t => t.Cell ? CellBlocks(t.Element) : [t.Element]));
+        for (int i = 0; i < edits.Length; i++)
+        {
+            var target = targets[i];
+            switch (edits[i].action)
+            {
+                case "insertBefore":
+                case "insertAfter":
+                    guard.CheckInsertion(target.Element, edits[i].action == "insertBefore", target.Locator);
+                    break;
+                default:
+                    foreach (var block in target.Cell ? CellBlocks(target.Element) : [target.Element])
+                        guard.CheckRemoval(block, target.Locator);
+                    break;
+            }
+        }
 
         var authored = edits.SelectMany(e => e.replacement is null ? e.blocks ?? [] : [e.replacement]).ToArray();
         if (authored.Any(b => b?.type is "title" or "heading"))
@@ -82,12 +127,18 @@ public static partial class PackageWriter
         // never shift between edits. Several insertions on the same side of one anchor
         // keep request order. Replace/delete runs last and leaves insertions in place.
         var lastAfter = new Dictionary<XElement, XElement>();
-        var exclusiveContent = new List<(XElement Anchor, XElement[] Content)>();
+        var exclusiveContent = new List<(WordTarget Target, XElement[] Content)>();
+        var touchedCells = new HashSet<XElement>();
         for (int i = 0; i < edits.Length; i++)
         {
             var edit = edits[i];
-            var anchor = original[targets[i]];
+            var target = targets[i];
+            var anchor = target.Element;
             var content = (edit.replacement is null ? edit.blocks ?? [] : [edit.replacement]).Select(author.Block).ToArray();
+            if (target.Cell)
+                touchedCells.Add(anchor);
+            else if (anchor.Parent?.Name == W + "tc")
+                touchedCells.Add(anchor.Parent);
             switch (edit.action)
             {
                 case "insertBefore":
@@ -98,28 +149,59 @@ public static partial class PackageWriter
                     lastAfter[anchor] = content[^1];
                     break;
                 default:
-                    exclusiveContent.Add((anchor, content));
+                    exclusiveContent.Add((target, content));
                     break;
             }
         }
-        foreach (var (anchor, content) in exclusiveContent)
+        foreach (var (target, content) in exclusiveContent)
         {
-            if (content.Length == 0)
+            var anchor = target.Element;
+            if (target.Cell)
+            {
+                // A plain paragraph keeps the cell's paragraph properties (style, alignment).
+                var properties = CellBlocks(anchor).FirstOrDefault(b => b.Name == W + "p")?.Element(W + "pPr");
+                if (properties is not null && content[0].Name == W + "p" && content[0].Element(W + "pPr") is null)
+                    content[0].AddFirst(new XElement(properties));
+                CellBlocks(anchor).Remove();
+                anchor.Add(content);
+            }
+            else if (content.Length == 0)
                 anchor.Remove();
             else
                 anchor.ReplaceWith(content);
         }
+        foreach (var cell in touchedCells)
+            if (CellBlocks(cell).LastOrDefault()?.Name != W + "p")
+                throw InvalidWordInput("A table cell must keep at least one paragraph and end with a paragraph; the requested edits would leave a cell without one.");
     }
 
-    static int TargetBlock(WordEdit edit, int index, int blockCount)
+    static WordTarget ResolveTarget(XElement[] topLevel, string? locator, int index)
     {
-        var match = Regex.Match(edit.locator ?? "", @"^word/document\.xml#body/block/([1-9][0-9]{0,3})$");
+        var match = WordLocator.Match(locator ?? "");
         if (!match.Success)
-            throw InvalidWordInput($"Edit {index + 1}: use an exact top-level locator returned by read_word (word/document.xml#body/block/N); table-cell and related-part locators are not editable.");
+            throw InvalidWordInput($"Edit {index + 1}: use an exact main-body locator returned by read_word: word/document.xml#body/block/N, or inside tables .../row/R/cell/C (whole cell) or .../row/R/cell/C/block/K; related-part locators are not editable.");
+        string Outside(string what) => $"Edit {index + 1}: {what} of {locator} is outside this revision; call read_word again for current locators.";
         int block = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
-        if (block > blockCount)
-            throw InvalidWordInput($"Edit {index + 1}: block {block} is outside the {blockCount} main-body blocks of this revision; call read_word again for current locators.");
-        return block - 1;
+        if (block > topLevel.Length)
+            throw InvalidWordInput($"Edit {index + 1}: block {block} is outside the {topLevel.Length} main-body blocks of this revision; call read_word again for current locators.");
+        var current = topLevel[block - 1];
+        var steps = Regex.Matches(match.Groups[2].Value, @"/row/([0-9]+)/cell/([0-9]+)(?:/block/([0-9]+))?");
+        for (int s = 0; s < steps.Count; s++)
+        {
+            int Number(int group) => int.Parse(steps[s].Groups[group].Value, CultureInfo.InvariantCulture);
+            if (current.Name != W + "tbl")
+                throw InvalidWordInput($"Edit {index + 1}: {locator} addresses rows of a block that is not a table.");
+            var row = current.Elements(W + "tr").ElementAtOrDefault(Number(1) - 1) ?? throw InvalidWordInput(Outside("the row"));
+            var cell = row.Elements(W + "tc").ElementAtOrDefault(Number(2) - 1) ?? throw InvalidWordInput(Outside("the cell"));
+            if (!steps[s].Groups[3].Success)
+            {
+                if (s != steps.Count - 1)
+                    throw InvalidWordInput($"Edit {index + 1}: {locator} continues past a cell without naming a block inside it.");
+                return new(cell, true, locator!);
+            }
+            current = CellBlocks(cell).ElementAtOrDefault(Number(3) - 1) ?? throw InvalidWordInput(Outside("the cell block"));
+        }
+        return new(current, false, locator!);
     }
 
     /// <summary>Validates an optional run list and returns its character count.</summary>
@@ -235,18 +317,6 @@ public static partial class PackageWriter
             && (string?)rel.Attribute("Type") == Relationship + "hyperlink"
             && (string?)rel.Attribute("TargetMode") == "External"
             && IsAllowedHyperlink((string?)rel.Attribute("Target"));
-
-    static void ValidateWordHyperlinks(XDocument document, XDocument rels)
-    {
-        foreach (var link in document.Descendants(W + "hyperlink"))
-        {
-            if (link.Attribute(W + "anchor") is not null || link.Attribute(W + "docLocation") is not null)
-                Refuse("Bookmark/document-location hyperlinks are outside editing support.");
-            string? id = (string?)link.Attribute(R + "id");
-            if (id is null || !rels.Root!.Elements().Any(r => (string?)r.Attribute("Id") == id && ExternalWordHyperlink("word/_rels/document.xml.rels", r, false)))
-                Refuse("Hyperlinks require a supported external http/https/mailto relationship.");
-        }
-    }
 
     // Replaced or deleted hyperlink runs leave their relationship unused.
     static void PruneWordHyperlinks(XDocument document, XDocument rels)
