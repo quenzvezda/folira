@@ -18,9 +18,100 @@ public sealed partial class WorkbookReader
             throw new ArgumentException("headerRow 1..1048576, contextCells 0..32, contextChars 16..2000, maxMatches 1..5000");
     }
 
-    // Two streaming passes per sheet, as find_rows: a complete count precedes the listed
-    // matches, then listing stops once the remaining maxMatches budget is used.
+    // Characters of buffered match output per sheet before falling back to a second scan.
+    internal const long SearchBufferCharacters = 8_000_000;
+
+    // One streaming pass per sheet: matches within the remaining maxMatches budget are
+    // buffered while the sheet is counted, so the complete count still precedes them. If the
+    // buffered output would exceed SearchBufferCharacters, the buffer is dropped and the
+    // listed matches are produced by a second pass, as before; memory stays bounded.
     public IEnumerable<object> SearchValues(string[]? sheets, string query, string match, int? headerRow, int contextCells, int contextChars, int maxMatches, CancellationToken ct)
+    {
+        ValidateValueSearch(sheets, query, match, headerRow, contextCells, contextChars, maxMatches);
+        string[] targets = sheets is null || sheets.Length == 0 ? Sheets.Select(s => s.Name).ToArray() : sheets;
+        foreach (string sheet in targets)
+            Sheet(sheet);
+        string matching = TextMatch.Describe(match) + "; " + ValueSearchScope;
+        int remaining = maxMatches;
+        foreach (string sheet in targets)
+        {
+            ct.ThrowIfCancellationRequested();
+            string part = Sheet(sheet).Part;
+            var headers = headerRow is int h ? SearchHeaders(sheet, h, ct) : null;
+            int count = 0;
+            long buffered = 0;
+            List<object>? buffer = [];
+            foreach (var row in Rows(sheet, ct))
+                foreach (var cell in row.Cells)
+                {
+                    string? on = MatchedOn(cell, query, match);
+                    if (on is null)
+                        continue;
+                    count++;
+                    if (buffer is null || count > remaining)
+                        continue;
+                    buffered += (cell.Value?.Length ?? 0) + (cell.RawValue?.Length ?? 0) + (cell.Formula?.Length ?? 0) + (long)(contextCells + 1) * contextChars;
+                    if (buffered > SearchBufferCharacters)
+                    {
+                        buffer = null;
+                        continue;
+                    }
+                    buffer.Add(SearchMatch(sheet, part, row.Row, row.Cells, cell, on, headers, contextCells, contextChars));
+                }
+            int listed = Math.Min(count, remaining);
+            yield return new
+            {
+                sheet,
+                summary = true,
+                matchCount = count,
+                listed,
+                truncated = listed < count,
+                reason = listed < count ? "max_matches" : null,
+                headerRow,
+                matching
+            };
+            if (listed == 0)
+                continue;
+            remaining -= listed;
+            if (buffer is not null)
+            {
+                foreach (var item in buffer)
+                    yield return item;
+                continue;
+            }
+            int emitted = 0;
+            foreach (var row in Rows(sheet, ct))
+            {
+                foreach (var cell in row.Cells)
+                {
+                    string? on = MatchedOn(cell, query, match);
+                    if (on is null)
+                        continue;
+                    yield return SearchMatch(sheet, part, row.Row, row.Cells, cell, on, headers, contextCells, contextChars);
+                    if (++emitted == listed)
+                        break;
+                }
+                if (emitted == listed)
+                    break;
+            }
+        }
+    }
+
+    object SearchMatch(string sheet, string part, int row, List<StoredCell> cells, StoredCell cell, string on, Dictionary<int, string>? headers, int contextCells, int contextChars) => new
+    {
+        sheet,
+        address = cell.Address,
+        row,
+        locator = part + "#" + cell.Address,
+        rowLocator = part + "#row:" + row,
+        header = headers is null ? null : Header(headers, Address(cell.Address).Col, contextChars),
+        matchedOn = on,
+        cell = CompactCell(cell),
+        rowContext = RowContext(cells, cell, headers, contextCells, contextChars)
+    };
+
+    // The original two-pass listing, kept as the parity reference for verification.
+    internal IEnumerable<object> SearchValuesTwoPass(string[]? sheets, string query, string match, int? headerRow, int contextCells, int contextChars, int maxMatches, CancellationToken ct)
     {
         ValidateValueSearch(sheets, query, match, headerRow, contextCells, contextChars, maxMatches);
         string[] targets = sheets is null || sheets.Length == 0 ? Sheets.Select(s => s.Name).ToArray() : sheets;

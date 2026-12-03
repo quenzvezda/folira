@@ -38,6 +38,8 @@ try {
     if ($LASTEXITCODE) { throw 'Native output tests failed' }
     & $binaryPath restructure-test (Join-Path $output 'restructure') @native
     if ($LASTEXITCODE) { throw 'Restructure tests failed' }
+    & $binaryPath excel-edit-test (Join-Path $output 'excel-edit') @native
+    if ($LASTEXITCODE) { throw 'Excel editing tests failed' }
     & $binaryPath deep-render-test (Join-Path $output 'deep-render') @native
     if ($LASTEXITCODE) { throw 'Deep render tests failed' }
     & $binaryPath native-read-limit-test (Join-Path $output 'native-read-limit') @native

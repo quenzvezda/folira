@@ -380,7 +380,7 @@ internal static class SharedFormulaEditing
     static FoliraException Refuse(string message) => new("unsupported_edit", message, "Create a supported simple document or copy the original unchanged; no transformed output was published.");
 
     // Address -> effective formula, or null when the formula carries attributes other than
-    // a well-formed shared group (array, data table, calculate-always, ...) or a follower
+    // a well-formed shared group or calculate-always (array, data table, ...) or a follower
     // cannot be translated with certainty.
     internal static Dictionary<string, string?> EffectiveFormulas(XDocument sheet)
     {
@@ -392,14 +392,17 @@ internal static class SharedFormulaEditing
             if (formula is null)
                 continue;
             string address = (string?)cell.Attribute("r") ?? throw Refuse("Formula cell without an address.");
-            if (!formula.HasAttributes)
+            // ca (calculate always) only schedules recalculation of volatile formulas such as
+            // NOW() or OFFSET(); it does not change the formula text, so it is not uncertain.
+            var attributes = formula.Attributes().Where(a => a.Name != "ca").ToArray();
+            if (attributes.Length == 0 || attributes is [{ Value: "normal" } only] && only.Name == "t")
             {
                 result.Add(address, formula.Value);
                 continue;
             }
             string? index = (string?)formula.Attribute("si"), reference = (string?)formula.Attribute("ref");
             bool shared = (string?)formula.Attribute("t") == "shared" && index is not null &&
-                formula.Attributes().All(a => a.Name.NamespaceName.Length == 0 && a.Name.LocalName is "t" or "si" or "ref");
+                attributes.All(a => a.Name.NamespaceName.Length == 0 && a.Name.LocalName is "t" or "si" or "ref");
             if (!shared)
             {
                 result.Add(address, null);

@@ -75,8 +75,9 @@ public static class WritingVerification
         var changedColumn = Part(columnOutput, "xl/worksheets/sheet1.xml").Descendants(s + "col").First();
         Check((string?)changedColumn.Attribute("width") == "25" && (string?)changedColumn.Attribute("hidden") == "1" && (string?)changedColumn.Attribute("style") == "1" && (string?)changedColumn.Attribute("outlineLevel") == "1", "width-only edit preserves column style/visibility/outline attributes");
         string unsafeX = Path.Combine(directory, "unsupported.xlsx"); File.Copy(x, unsafeX);
-        using (var zip = ZipFile.Open(unsafeX, ZipArchiveMode.Update)) { using var stream = zip.CreateEntry("xl/charts/chart1.xml").Open(); stream.Write("<chart/>"u8); }
-        string refused = Path.Combine(directory, "refused.xlsx"); Error(await tools.EditWorkbook(unsafeX, refused, Revision(unsafeX), changes), "unsupported_edit"); Check(!File.Exists(refused), "unsupported chart refuses transformation before output");
+        // Charts and other inert parts are carried (excel-edit-test); macro projects stay refused.
+        using (var zip = ZipFile.Open(unsafeX, ZipArchiveMode.Update)) { using var stream = zip.CreateEntry("xl/vbaProject.bin").Open(); stream.Write("synthetic"u8); }
+        string refused = Path.Combine(directory, "refused.xlsx"); Error(await tools.EditWorkbook(unsafeX, refused, Revision(unsafeX), changes), "unsupported_edit"); Check(!File.Exists(refused), "macro project part refuses transformation before output");
         string copiedUnsupported = Path.Combine(directory, "unsupported-copy.xlsx"); Data(await tools.CreateWorkingCopy(unsafeX, copiedUnsupported, Revision(unsafeX))); Check(Revision(copiedUnsupported) == Revision(unsafeX), "unknown features preserved in exact working copy");
         string shared = Path.Combine(directory, "shared.xlsx"); File.Copy(x, shared); Modify(shared, "xl/worksheets/sheet1.xml", xml => { xml.Descendants(s + "c").First(e => (string?)e.Attribute("r") == "C2").Add(new XElement(s + "f", new XAttribute("t", "shared"), new XAttribute("si", 0), "B2*2")); return xml; });
         Error(await tools.EditWorkbook(shared, Path.Combine(directory, "shared-refused.xlsx"), Revision(shared), changes), "unsupported_edit");

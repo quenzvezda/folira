@@ -47,6 +47,7 @@ public static class Program
                 case "excel-direct-test": await ExcelDirectVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "native-output-test": await NativeCompactVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "restructure-test": await RestructureVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
+                case "excel-edit-test": await ExcelEditingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "deep-render-test": await DeepRenderVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "native-read-limit-test": await NativeReadLimitVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "hardening-test": await HardeningVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"), args.Contains("--load")); return 0;

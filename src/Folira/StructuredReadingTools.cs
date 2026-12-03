@@ -107,7 +107,7 @@ public partial class Tools
         }
         catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "compare_ranges"), Description("Compare equally sized selected XLSX rectangles, aligned by relative coordinates (max 20000 cells). mode value compares decoded stored/cache values and supported date interpretations, raw compares raw values/types/number-format codes, formula compares stored formula metadata. Returns paged differences with both SHA256 revisions; equality concerns selected extraction only, never visual equivalence or recalculation.")]
+    [McpServerTool(Name = "compare_ranges"), Description("Compare equally sized selected XLSX rectangles, aligned by relative coordinates (max 20000 cells). mode value compares decoded stored/cache values and supported date interpretations, raw compares raw values/types/number-format codes, formula compares effective formulas (derived for shared followers, labelled). Returns paged differences with both SHA256 revisions; equality concerns selected extraction only, never visual equivalence or recalculation.")]
     public CallToolResult CompareRanges(string leftPath, RangeSelection left, string rightPath, RangeSelection right, string mode = "value", int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null, CancellationToken cancellationToken = default)
         => ComparePage(leftPath, rightPath, expectedLeftRevision, expectedRightRevision, pageSize, continuation, new
         {

@@ -230,11 +230,14 @@ public sealed partial class WorkbookReader
                 var rr = rc.GetValueOrDefault(ra) ?? Blank(ra);
                 object Signature(StoredCell cell) => mode switch
                 {
-                    "formula" => new { cell.Formula, cell.FormulaType, cell.FormulaReference, cell.SharedFormulaIndex },
+                    "formula" => FormulaSignature(cell),
                     "raw" => new { cell.RawValue, cell.ValueType, cell.NumberFormat },
                     _ => ValueSignature(cell)
                 };
-                if (JsonSerializer.Serialize(Signature(l)) != JsonSerializer.Serialize(Signature(rr)))
+                bool different = JsonSerializer.Serialize(Signature(l)) != JsonSerializer.Serialize(Signature(rr));
+                if (different && mode == "formula")
+                    yield return FormulaDifference(left, a, la, l, right, b, ra, rr);
+                else if (different)
                     yield return new
                     {
                         left = new
