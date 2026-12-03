@@ -86,6 +86,7 @@ public static partial class ExcelDirectVerification
         using var tools = new Tools(new FilePolicy([directory]));
         var evidence = new Dictionary<string, object>();
         evidence["lookup"] = LookupChecks(directory, tools);
+        evidence["valueSearch"] = ValueSearchChecks(directory, tools);
         await ProtocolChecks(directory);
         await File.WriteAllTextAsync(Path.Combine(directory, "excel-direct.json"), JsonSerializer.Serialize(new { status = "pass", scope = "synthetic direct OpenXML reading and editing-preparation checks; no Office activation", evidence }, Program.Json));
         Console.WriteLine("Excel direct-processing verification complete; synthetic fixtures only, Office not started.");
@@ -221,5 +222,10 @@ public static partial class ExcelDirectVerification
         }));
         Check(lookup[0].GetProperty("matchCount").GetInt32() == 4 && lookup[0].GetProperty("filters")[0].GetProperty("match").GetString() == "exact",
             "SDK lookup with a filter whose omitted match defaults to exact");
+        string searchSchema = list.Single(t => t.Name == "search_values").JsonSchema.GetRawText();
+        Check(new[] { "query", "match", "maxMatches", "contextCells", "contextChars", "headerRow" }.All(searchSchema.Contains), "SDK discovers search_values options");
+        var search = Page(await client.CallToolAsync("search_values", new Dictionary<string, object?> { ["path"] = Path.Combine(directory, "search.xlsx"), ["query"] = "ALPHA" }));
+        Check(search.GetProperty("items")[0].GetProperty("matchCount").GetInt32() == 4 && search.GetProperty("metadata").GetProperty("searchScope").GetString()!.Contains("not recalculated"),
+            "SDK value search defaults to containsCaseInsensitive and states its stored/cached scope");
     }
 }
