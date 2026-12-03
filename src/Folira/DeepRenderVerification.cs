@@ -158,6 +158,13 @@ public static class DeepRenderVerification
             : null);
         string crossing = Path.Combine(directory, "crossing-merge.xlsx");
         Workbook(crossing, "Data", 1, 5010, 2, (row, column) => row % 7 == 0 ? Number(row) : null, merge: "A4985:B4995");
+        // A legacy array formula A4988:A4992 also crosses the top edge of A4990:B5010.
+        string crossingArray = Path.Combine(directory, "crossing-array.xlsx");
+        Workbook(crossingArray, "Data", 1, 5010, 2, (row, column) =>
+            column != 1 ? null
+            : row == 4988 ? "><f t='array' ref='A4988:A4992'>ROW(A1:A5)</f><v>1</v>"
+            : row is > 4988 and <= 4992 ? Number(row - 4987)
+            : row % 7 == 0 ? Number(row) : null);
         // Two charts anchored inside a deep selection: the left one reads data inside the
         // selection, the right one reads rows above it, which isolation clears.
         string deepCharts = Path.Combine(directory, "deep-charts.xlsx");
@@ -171,7 +178,7 @@ public static class DeepRenderVerification
         AddCharts(deepCharts, "Charts",
             (5000, 5015, 3, 8, "$A$5001:$A$5003", "$B$5001:$B$5003"),
             (5000, 5015, 9, 14, "$A$10:$A$12", "$B$10:$B$12"));
-        var revisions = new[] { deep, wide, deepWide, dependent, crossing, deepCharts }.ToDictionary(p => p, Revision);
+        var revisions = new[] { deep, wide, deepWide, dependent, crossing, crossingArray, deepCharts }.ToDictionary(p => p, Revision);
         uint clipboard = GetClipboardSequenceNumber();
 
         using (var tools = new Tools(policy))
@@ -216,6 +223,7 @@ public static class DeepRenderVerification
             Check(PageCount(await Render(dependent, "Data", "A4990:B5010", "dependent-formula")) == 1, "formula depending on cleared rows keeps its value (worker value guard)");
             Check(PageCount(await Render(deepCharts, "Charts", "A4999:O5020", "deep-charts")) == 1, "charts anchored in a deep selection render (visual review: both charts keep their bars after isolation)");
             Error(await tools.RenderRange(crossing, "Data", "A4990:B5010"), "selection_boundary", "merged area crossing the top edge of a deep selection refused");
+            Error(await tools.RenderRange(crossingArray, "Data", "A4990:B5010"), "selection_boundary", "array formula crossing the top edge of a deep selection refused");
             Check(!Office.Busy, "native lane released after deep render tests");
             Data(await tools.ClearRenderCache());
         }
