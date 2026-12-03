@@ -138,7 +138,7 @@ internal static class WordTextSplice
     static bool Skipped(XElement e, XElement paragraph)
     {
         for (var a = e.Parent; a is not null && a != paragraph; a = a.Parent)
-            if (a.Name == W + "del" || a.Name == W + "pPr" || a.Name == WordMarkup.Mc + "Fallback")
+            if (a.Name == W + "del" || a.Name == W + "moveFrom" || a.Name == W + "pPr" || a.Name == WordMarkup.Mc + "Fallback")
                 return true;
         return e.Name == W + "pPr";
     }

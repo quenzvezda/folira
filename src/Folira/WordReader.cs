@@ -36,8 +36,8 @@ public sealed partial class WordReader : IDisposable
     {
         var result = new StringBuilder();
         foreach (var n in e.Descendants())
-            // Deleted revision text and mc:Fallback duplicates of mc:Choice content are not text.
-            if (!n.Ancestors(W + "del").Any() && !n.Ancestors(WordMarkup.Mc + "Fallback").Any())
+            // Deleted or moved-away revision text and mc:Fallback duplicates of mc:Choice content are not text.
+            if (!n.Ancestors(W + "del").Any() && !n.Ancestors(W + "moveFrom").Any() && !n.Ancestors(WordMarkup.Mc + "Fallback").Any())
             {
                 // Tab stops in pPr/tabs are layout definitions, not tab characters.
                 bool inRun = n.Parent?.Name == W + "r";
@@ -132,7 +132,8 @@ public sealed partial class WordReader : IDisposable
                 images,
                 unsupported = (styleProblem is null ? unsupported : unsupported.Append(styleProblem)).ToArray()
             };
-            return IncludeRuns ? WithRuns(paragraph, node) : paragraph;
+            object result = IncludeRuns ? WithRuns(paragraph, node) : paragraph;
+            return IncludeRevisions ? WithRevisions(result, node, locator) : result;
         }
         if (node.Name == W + "tbl")
         {
