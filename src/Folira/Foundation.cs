@@ -38,7 +38,7 @@ public static class Contract
                 OperationCanceledException => ("cancelled", "Request cancelled before completion.", "Retry when ready."),
                 _ => ("operation_failed", "Operation failed; no successful result is claimed.", "Run doctor and retry with a supported synthetic document.")
             };
-            problem = new { code = f?.Code ?? code, message = f?.Message ?? message, action = f?.Action ?? action };
+            problem = new { code = f?.Code ?? code, message = f?.Message ?? message, action = (f?.Action ?? action) + ReportKinds.Hint(f?.Code ?? code) };
             Console.Error.WriteLine(JsonSerializer.Serialize(new { level = "warning", requestId, code = f?.Code ?? code }));
         }
         string json = JsonSerializer.Serialize(new { success = error is null, requestId, data, error = problem });
@@ -204,6 +204,7 @@ public sealed class SourceLease : IDisposable
             Contract.CheckSourceSize(Stream.Length, maxSourceBytes);
             Interlocked.Increment(ref HashPasses);
             Revision = "sha256:" + Convert.ToHexString(SHA256.HashData(Stream)).ToLowerInvariant();
+            CallTrace.Note(path, Revision, Stream.Length);
             heldFingerprint = PathGuard.Fingerprint(Stream);
             Stream.Position = 0;
             if (expected is not null && expected != Revision) throw new FoliraException("stale_revision", "The document revision changed.", "Read the current document and use its returned revision.");
