@@ -49,9 +49,9 @@ public sealed class RenderService : IDisposable
     static void ExcelSelection(string? sheet, string? range)
     {
         if (string.IsNullOrWhiteSpace(sheet) || sheet.Length > 128 || string.IsNullOrWhiteSpace(range)) throw new ArgumentException("Excel requires an explicit worksheet name and range.");
-        // Absolute bounds are intentional. FitToPagesWide/Tall does not prevent Excel
-        // from paginating through preceding deep rows (the M0 hang fixture).
-        Contract.Range(range);
+        // Any rectangle inside the sheet, at most 10000 cells. Deep selections are isolated
+        // in the worker because export cost grows with populated rows above the print area.
+        NativeRenderSelection.Validate(range);
     }
     public static void Preflight(string path, bool excel)
     {
@@ -98,7 +98,8 @@ public sealed class RenderService : IDisposable
         {
             string pdf = Path.Combine(artifacts.DirectoryPath, extension == ".pdf" ? "source.pdf" : "preview.pdf");
             object? native = null;
-            string method = extension == ".pdf" ? "local PDF → Windows.Data.Pdf; explicit selected pages" : excel ? "native selected worksheet print area, fit to one PDF page → Windows.Data.Pdf; print layout including page margins; not an exact pixel crop" : "native complete Word print-layout PDF → Windows.Data.Pdf; explicit selected pages";
+            string method = extension == ".pdf" ? "local PDF → Windows.Data.Pdf; explicit selected pages" : excel ? "native selected worksheet print area, fit to one PDF page (one page wide and paginated down when Excel cannot fit it at 10% minimum zoom) → Windows.Data.Pdf; print layout including page margins; not an exact pixel crop" : "native complete Word print-layout PDF → Windows.Data.Pdf; explicit selected pages";
+            if (excel && NativeRenderSelection.Isolated(range)) method += "; " + NativeRenderSelection.IsolationMethod;
             var pdfSource = entries.LastOrDefault(e => e.Source.Equals(source.Path, StringComparison.OrdinalIgnoreCase) && e.Revision == source.Revision && e.Sheet == sheet && e.Range == range);
             bool pdfReused = false;
             if (pdfSource is not null)
@@ -146,7 +147,6 @@ public sealed class RenderService : IDisposable
             source.Verify(); ct.ThrowIfCancellationRequested();
             using var pdfLease = new SourceLease(pdf, null);
             var raster = await Pdf.RenderSelectedAsync(pdf, artifacts!.DirectoryPath, pages, width, height, ct);
-            if (excel && raster.PageCount != 1) throw Error("unexpected_page_count", "Bounded Excel print-area export produced multiple pages; no page is silently dropped.");
             var images = raster.Images.Select((image, i) => new Preview(Guid.NewGuid().ToString("N"), image.Path, HashFile(image.Path), pages[i], image.Width, image.Height, new FileInfo(image.Path).Length)).ToArray();
             pdfLease.Verify(); source.Verify(); ct.ThrowIfCancellationRequested(); ObjectDisposedException.ThrowIf(disposed, this);
             long bytes = pdfLease.Stream.Length + images.Sum(i => i.Bytes);
@@ -180,15 +180,16 @@ public sealed class RenderService : IDisposable
         }
         finally { if (disposed) ClearCore(); lane.Release(); }
     }
-    public async Task<object> RenderRange(string path, string sheet, string range, int width, int height, string? expected, CancellationToken ct)
+    public async Task<object> RenderRange(string path, string sheet, string range, int width, int height, string? expected, CancellationToken ct, int[]? pages = null)
     {
-        ReadingPackage.Kind(path, ".xlsx"); ExcelSelection(sheet, range); Pdf.Dimensions(width, height);
+        pages ??= [1];
+        ReadingPackage.Kind(path, ".xlsx"); ExcelSelection(sheet, range); Pages(pages); Pdf.Dimensions(width, height);
         await lane.WaitAsync(ct);
         try
         {
             Ready(); using var source = policy.OpenRenderSource(path, expected);
-            string key = JsonSerializer.Serialize(new { source.Path, source.Revision, sheet, range, pages = new[] { 1 }, width, height }); var previous = entries.FirstOrDefault(e => e.Key == key);
-            var entry = await Prepare(source, sheet, range, [1], width, height, ct); return Metadata(entry, ReferenceEquals(previous, entry));
+            string key = JsonSerializer.Serialize(new { source.Path, source.Revision, sheet, range, pages, width, height }); var previous = entries.FirstOrDefault(e => e.Key == key);
+            var entry = await Prepare(source, sheet, range, pages, width, height, ct); return Metadata(entry, ReferenceEquals(previous, entry));
         }
         finally { if (disposed) ClearCore(); lane.Release(); }
     }
@@ -264,17 +265,17 @@ public partial class Tools
     {
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.RenderPages(path, pages, maxWidth, maxHeight, expectedRevision, cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "render_range"), Description("Render an explicit visible XLSX worksheet/range as one native PDF print-layout page (including margins), not a pixel crop. Bounded to absolute row200/column256/10000cells before native activation; deep-row pagination is refused. Returns PNG artifact metadata/ID; use get_render_artifact. Source unchanged, charts/merges use native layout.")]
-    public async Task<CallToolResult> RenderRange(string path, string sheet, string range, int maxWidth = 1200, int maxHeight = 1600, string? expectedRevision = null, CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "render_range"), Description("Render an explicit visible XLSX worksheet/range as a native PDF print layout (including margins), not a pixel crop: fit to one page, or one page wide and paginated down when too tall for Excel's 10% minimum zoom. Optional pages (1..8 distinct, default [1]); pdfPageCount reports the total. Any rectangle inside the sheet up to 10000 cells; selections starting below row 200 are isolated in the disposable snapshot (rows above cleared, values verified unchanged; conditional formats/charts depending on those rows may differ). Returns PNG artifact metadata/ID; use get_render_artifact. Source unchanged, charts/merges use native layout.")]
+    public async Task<CallToolResult> RenderRange(string path, string sheet, string range, int maxWidth = 1200, int maxHeight = 1600, string? expectedRevision = null, CancellationToken cancellationToken = default, int[]? pages = null)
     {
-        string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.RenderRange(path, sheet, range, maxWidth, maxHeight, expectedRevision, cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }
+        string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.RenderRange(path, sheet, range, maxWidth, maxHeight, expectedRevision, cancellationToken, pages)); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
     [McpServerTool(Name = "get_render_artifact"), Description("Retrieve one inline PNG (max8MB) by this server's render artifact ID. Reopens the authorized saved source and verifies current SHA256 even when expectedRevision is omitted. Refuses expired/cleared/stale IDs and modified artifact bytes. Original Word embedded-image extraction is read_word_image.")]
     public async Task<CallToolResult> GetRenderArtifact(string artifactId, string? expectedRevision = null, CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N"); try { var item = await renders.Retrieve(artifactId, expectedRevision, cancellationToken); return Contract.Result(id, item.Metadata, image: ImageContentBlock.FromBytes(item.Bytes, "image/png")); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "export_pdf"), Description("Export saved DOCX all pages or an explicit XLSX visible worksheet/bounded range to a distinct absent .pdf under configured roots. Excel absolute row200/column256/10000cells; fit one print-layout page, margins retained. Native isolated read-only snapshots, macro/external-content preflight, max32MB PDF. Returns persisted path/revision, never full PDF base64. No overwrite.")]
+    [McpServerTool(Name = "export_pdf"), Description("Export saved DOCX all pages or an explicit XLSX visible worksheet/bounded range to a distinct absent .pdf under configured roots. Excel any rectangle up to 10000cells (selections below row200 isolated in the snapshot); fit one print-layout page, or one page wide and paginated down when too tall for 10% minimum zoom; margins retained. Native isolated read-only snapshots, macro/external-content preflight, max32MB PDF. Returns persisted path/revision, never full PDF base64. No overwrite.")]
     public async Task<CallToolResult> ExportPdf(string path, string outputPath, string? sheet = null, string? range = null, string? expectedRevision = null, CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.Export(path, outputPath, sheet, range, expectedRevision, cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }

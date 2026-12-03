@@ -37,6 +37,7 @@ public static class Program
                 case "date-lookup-test": await DateLookupVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "native-output-test": await NativeCompactVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "restructure-test": await RestructureVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
+                case "deep-render-test": await DeepRenderVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "hardening-test": await HardeningVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"), args.Contains("--load")); return 0;
                 case "readiness-test": await ReadinessVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "doctor":
@@ -84,7 +85,7 @@ public static class Program
         }
         catch (Exception e)
         {
-            if (args.FirstOrDefault() is "readiness-test" or "hardening-test" or "compact-reading-test" or "date-lookup-test" or "native-output-test" or "restructure-test") Console.Error.WriteLine(e.ToString());
+            if (args.FirstOrDefault() is "readiness-test" or "hardening-test" or "compact-reading-test" or "date-lookup-test" or "native-output-test" or "restructure-test" or "deep-render-test") Console.Error.WriteLine(e.ToString());
             Console.Error.WriteLine(JsonSerializer.Serialize(new { success = false, code = e is FoliraException f ? f.Code : "command_failed", message = e is FoliraException fe ? fe.Message : "Command failed; check arguments and environment." }));
             return 1;
         }
@@ -103,7 +104,7 @@ public static class Capabilities
         runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
         runtimeDirectory = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(),
         processMemory = Memory(),
-        renderReview = new { state = "available", semantics = "explicit Word/PDF pages; bounded selected Excel worksheet print area; server-local revision-bound artifacts; native nonoverwrite PDF exports; no general deep-row or exact pixel crop claim" },
+        renderReview = new { state = "available", semantics = "explicit Word/PDF pages; bounded selected Excel worksheet print area (selections below row 200 isolated in the disposable snapshot); server-local revision-bound artifacts; native nonoverwrite PDF exports; no exact pixel crop claim" },
         creationEditing = new { state = "available", semantics = "bounded XLSX/DOCX authoring; conservative preservation subset; formula outputs require native Excel; retained checkpoints for same-copy revisions" },
         directXlsx = new { state = "available", semantics = "stored values/formulas; not recalculated" },
         readingOutput = new { rangeDefaultFormat = "compact", nativeDefaultFormat = "compact", rangeDefaultPageJsonBytes = 20000, nativeDefaultPageJsonBytes = 20000, minPageJsonBytes = 1024, maxPageJsonBytes = 220000, byteScope = "complete items array; envelope/metadata add bytes; other structured tools retain legacy220000 budget" },
