@@ -23,6 +23,8 @@ public static partial class ExcelEditingVerification
             var tool = tools.Single(t => t.Name == name);
             Check((tool.Description ?? "").Length <= 350, $"SDK discovers {name} with a description of {(tool.Description ?? "").Length} characters (<= 350)");
         }
+        string editSchema = tools.Single(t => t.Name == "edit_workbook").JsonSchema.GetRawText();
+        Check(new[] { "validations", "conditionalFormats", "hyperlinks", "comparison", "colors" }.All(editSchema.Contains), "SDK discovers the validation, conditional-format and hyperlink inputs of edit_workbook");
         string source = Path.Combine(directory, "rich-values.xlsx");
         var response = await client.CallToolAsync("edit_workbook", new Dictionary<string, object?>
         {

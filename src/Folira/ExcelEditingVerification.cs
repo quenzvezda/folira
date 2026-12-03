@@ -150,6 +150,7 @@ public static partial class ExcelEditingVerification
                 evidence["refusals"] = Refusals(directory);
                 evidence["appendRows"] = await AppendRowsChecks(directory, tools);
                 evidence["replaceValues"] = await ReplaceValuesChecks(directory, tools);
+                evidence["rules"] = await RulesChecks(directory, tools);
             }
             await ProtocolChecks(directory);
         }

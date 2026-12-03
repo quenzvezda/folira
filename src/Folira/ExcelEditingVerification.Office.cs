@@ -128,6 +128,7 @@ public static partial class ExcelEditingVerification
             native = NativeValues(Data(await tools.ReadNativeRange(replaced, "Data", "E2:E6")), identities);
             Check(NativeText(native, "E3") == "Pending" && NativeText(native, "E5") == "Pending" && NativeText(native, "E2") == "Closed", "Excel opens the replaced output without repair");
 
+            await RulesNative(directory, tools, identities);
             evidence["sharedFormulas"] = await SharedFormulaNative(directory, tools, identities);
 
             var close = Data(await tools.CloseNativeSession());

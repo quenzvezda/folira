@@ -229,13 +229,14 @@ public static partial class PackageWriter
             // Zero leaves existing view unchanged on edits; positive values replace pane only.
             if (request.freezeRows > 0 || request.freezeColumns > 0)
             {
-                var views = sheet.Root.Element(S + "sheetViews"); if (views is null) { views = E(S, "sheetViews", E(S, "sheetView", new XAttribute("workbookViewId", 0))); sheet.Root.AddFirst(views); }
+                var views = sheet.Root.Element(S + "sheetViews"); if (views is null) { views = E(S, "sheetViews", E(S, "sheetView", new XAttribute("workbookViewId", 0))); InsertOrdered(sheet.Root, views); }
                 var view = views.Element(S + "sheetView")!; view.Elements(S + "pane").Remove(); view.Elements(S + "selection").Remove();
                 string pane = request.freezeColumns > 0 ? request.freezeRows > 0 ? "bottomRight" : "topRight" : "bottomLeft";
                 view.AddFirst(E(S, "pane", request.freezeColumns > 0 ? new XAttribute("xSplit", request.freezeColumns) : null, request.freezeRows > 0 ? new XAttribute("ySplit", request.freezeRows) : null, new XAttribute("topLeftCell", ReadingPackage.Column(request.freezeColumns + 1) + (request.freezeRows + 1)), new XAttribute("activePane", pane), new XAttribute("state", "frozen")));
             }
             var tableRelationshipsName = ReadingPackage.Rels(part);
             var tableRels = parts.ContainsKey(tableRelationshipsName) ? Get(parts, tableRelationshipsName) : Doc(E(P, "Relationships"));
+            ApplyRules(sheet, request, styles, tableRels, (string?)workbook.Root!.Element(S + "workbookPr")?.Attribute("date1904") is "1" or "true");
             foreach (var table in request.tables ?? [])
             {
                 Require(Regex.IsMatch(table.name, @"^[A-Za-z_][A-Za-z0-9_]{0,63}$") && !Regex.IsMatch(table.name, @"^[A-Za-z]{1,3}[0-9]+$") && allTableNames.Add(table.name), "Unique non-cell table name required");
@@ -257,7 +258,7 @@ public static partial class PackageWriter
                 Put(parts, tablePart, Doc(E(S, "table", new XAttribute("id", ti), new XAttribute("name", table.name), new XAttribute("displayName", table.name), new XAttribute("ref", table.range), new XAttribute("totalsRowShown", 0), E(S, "autoFilter", new XAttribute("ref", table.range)), E(S, "tableColumns", new XAttribute("count", headers.Count), headers.Select((h, i) => E(S, "tableColumn", new XAttribute("id", i + 1), new XAttribute("name", h)))), E(S, "tableStyleInfo", new XAttribute("name", input.preset == "plain" ? "TableStyleLight1" : "TableStyleMedium2"), new XAttribute("showFirstColumn", 0), new XAttribute("showLastColumn", 0), new XAttribute("showRowStripes", 1), new XAttribute("showColumnStripes", 0)))));
                 Content(parts, tablePart, "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml");
                 string tid = AddRel(tableRels, "table", "../tables/table" + ti + ".xml");
-                var tableParts = sheet.Root.Element(S + "tableParts"); if (tableParts is null) { tableParts = E(S, "tableParts"); sheet.Root.Add(tableParts); }
+                var tableParts = sheet.Root.Element(S + "tableParts"); if (tableParts is null) { tableParts = E(S, "tableParts"); InsertOrdered(sheet.Root, tableParts); }
                 tableParts.Add(E(S, "tablePart", new XAttribute(R + "id", tid))); tableParts.SetAttributeValue("count", tableParts.Elements().Count());
             }
             if (tableRels.Root!.HasElements) Put(parts, tableRelationshipsName, tableRels);
@@ -388,6 +389,7 @@ public static partial class PackageWriter
             }
             return Add("cellXfs", xf);
         }
+        public int Dxf(XElement dxf) => Add("dxfs", dxf);
         public void Save() => Put(parts, "xl/styles.xml", document);
     }
 
