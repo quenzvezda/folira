@@ -37,11 +37,11 @@ internal static class WordSyntheticFixtures
         Commented = 9, Revised = 10, SpanStart = 11, SpanEnd = 12, Bullet = 13, Table = 14, Picture = 15, Link = 16,
         Control = 17, TextBox = 18, SectionBreak = 19, SecondSection = 20, Details = 21, BlockCount = 21;
 
-    static string P(string id, string content, string? properties = null)
+    internal static string P(string id, string content, string? properties = null)
         => $"<w:p w14:paraId=\"{id}\" w14:textId=\"77777777\" w:rsidR=\"00A1B2C3\" w:rsidRDefault=\"00A1B2C3\" w:rsidP=\"00A1B2C3\">"
             + (properties is null ? "" : "<w:pPr>" + properties + "</w:pPr>") + content + "</w:p>";
 
-    static string R(string text, string? properties = null)
+    internal static string R(string text, string? properties = null)
         => "<w:r>" + (properties is null ? "" : "<w:rPr>" + properties + "</w:rPr>") + $"<w:t xml:space=\"preserve\">{text}</w:t></w:r>";
 
     const string Sections = "<w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/><w:cols w:space=\"720\"/><w:docGrid w:linePitch=\"360\"/>";
@@ -109,7 +109,7 @@ internal static class WordSyntheticFixtures
         => $"<w:style w:type=\"{type}\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/>{extra}</w:style>";
 
     /// <summary>Writes a Word-like package. <paramref name="trackChanges"/> turns Track Changes on in settings.</summary>
-    internal static void Create(string path, bool trackChanges = false, IEnumerable<string>? blocks = null)
+    internal static void Create(string path, bool trackChanges = false, IEnumerable<string>? blocks = null, string headerText = "Synthetic header", string footerPrefix = "Page ")
     {
         string image = path + ".pixel.png";
         WritingVerification.WriteColorFixture(image);
@@ -187,8 +187,8 @@ internal static class WordSyntheticFixtures
         Add("word/commentsIds.xml", Xml($"<w16cid:commentsIds {Ns}><w16cid:commentId w16cid:paraId=\"40000001\" w16cid:durableId=\"5A0B0C0D\"/></w16cid:commentsIds>"));
         Add("word/commentsExtensible.xml", Xml($"<w16cex:commentsExtensible {Ns}><w16cex:commentExtensible w16cex:durableId=\"5A0B0C0D\" w16cex:dateUtc=\"2026-12-01T10:00:00Z\"/></w16cex:commentsExtensible>"));
         Add("word/people.xml", Xml($"<w15:people {Ns}><w15:person w15:author=\"Synthetic Reviewer\"><w15:presenceInfo w15:providerId=\"None\" w15:userId=\"Synthetic Reviewer\"/></w15:person></w15:people>"));
-        Add("word/header1.xml", Xml($"<w:hdr {Ns}>" + P("50000001", R("Synthetic header"), "<w:pStyle w:val=\"Header\"/>") + "</w:hdr>"));
-        Add("word/footer1.xml", Xml($"<w:ftr {Ns}>" + P("50000002", R("Page ") + "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> PAGE   \\* MERGEFORMAT </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
+        Add("word/header1.xml", Xml($"<w:hdr {Ns}>" + P("50000001", R(headerText), "<w:pStyle w:val=\"Header\"/>") + "</w:hdr>"));
+        Add("word/footer1.xml", Xml($"<w:ftr {Ns}>" + P("50000002", R(footerPrefix) + "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> PAGE   \\* MERGEFORMAT </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
             + R("1", "<w:noProof/>") + "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>", "<w:pStyle w:val=\"Footer\"/>") + "</w:ftr>"));
         parts.Add(("word/media/image1.png", png));
         Add("word/glossary/document.xml", Xml($"<w:glossaryDocument {Ns}><w:docParts><w:docPart><w:docPartPr><w:name w:val=\"DefaultPlaceholder_-1854013440\"/><w:category><w:name w:val=\"General\"/><w:gallery w:val=\"placeholder\"/></w:category><w:types><w:type w:val=\"bbPlcHdr\"/></w:types><w:behaviors><w:behavior w:val=\"content\"/></w:behaviors><w:guid w:val=\"{{00000000-0000-0000-0000-000000000002}}\"/></w:docPartPr>"

@@ -97,6 +97,8 @@ public static partial class WordEditingVerification
     public static async Task RunAsync(Tools tools, string directory)
     {
         await WordSavedStructure(tools, directory);
+        await TextReplacement(tools, directory);
+        await TemplateFill(tools, directory);
     }
 
     // Goal 1: documents with Word-saved structure stay editable outside the structures.
@@ -107,6 +109,7 @@ public static partial class WordEditingVerification
         string revision = Revision(like);
         var texts = Texts(tools, like);
         Check(texts.Length == BlockCount && texts[Beta - 1] == "Beta paragraph for targeted edits." && texts[Control - 1] == "<unsupported>", "Word-like fixture reads with the expected block layout");
+        Check(texts[TextBox - 1] == "Text box contentZeta paragraph anchoring a text box.", "text box text is read once, without its mc:Fallback duplicate");
 
         // Replace, delete and insert beside Word structures; everything else is preserved.
         string replaced = Fresh(directory, "like-replace");

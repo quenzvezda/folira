@@ -36,7 +36,8 @@ public sealed partial class WordReader : IDisposable
     {
         var result = new StringBuilder();
         foreach (var n in e.Descendants())
-            if (!n.Ancestors(W + "del").Any())
+            // Deleted revision text and mc:Fallback duplicates of mc:Choice content are not text.
+            if (!n.Ancestors(W + "del").Any() && !n.Ancestors(WordMarkup.Mc + "Fallback").Any())
             {
                 // Tab stops in pPr/tabs are layout definitions, not tab characters.
                 bool inRun = n.Parent?.Name == W + "r";

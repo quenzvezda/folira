@@ -28,7 +28,7 @@ public sealed partial class WordReader
         var runs = new List<Dictionary<string, object>>();
         foreach (var run in paragraph.Descendants(W + "r"))
         {
-            if (run.Ancestors(W + "del").Any())
+            if (run.Ancestors(W + "del").Any() || run.Ancestors(WordMarkup.Mc + "Fallback").Any())
                 continue;
             string text = RunText(run);
             if (text.Length == 0)
