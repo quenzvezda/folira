@@ -1,3 +1,4 @@
+using ModelContextProtocol;
 using System.ComponentModel;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
@@ -122,6 +123,7 @@ public sealed class DocumentWrites(FilePolicy policy, NativeExcel native) : IDis
                 verify.Verify();
             }
             ct.ThrowIfCancellationRequested();
+            NativeProgress.Report("Publishing the output");
             BeforeCommit?.Invoke(destination);
             ct.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(disposed, this);
@@ -175,8 +177,9 @@ public partial class Tools
     DocumentWrites? writeService;
     bool toolsDisposed;
     internal DocumentWrites Writes { get { lock (writeGate) { ObjectDisposedException.ThrowIf(toolsDisposed, this); return writeService ??= new(policy, nativeExcel); } } }
-    async Task<CallToolResult> WriteGuard(Func<Task<object>> action)
+    async Task<CallToolResult> WriteGuard(Func<Task<object>> action, IProgress<ProgressNotificationValue>? progress = null)
     {
+        using var progressScope = NativeProgress.Begin(progress);
         string id = Guid.NewGuid().ToString("N");
         try { return Contract.Result(id, await action()); }
         catch (WriteRecoveryException e) { return Contract.Result(id, new { recovery = e.Recovery }, new FoliraException("write_recovery_required", e.Message, "Inspect recovery paths and revisions before retrying.")); }
@@ -193,13 +196,15 @@ public partial class Tools
         + "styles, column widths, freeze panes, validations, conditional formats and hyperlinks, with "
         + "plain, report or compact presets. templatePath seeds an existing workbook. Formula "
         + "output needs native Excel recalculation and is refused without it. No raw XML.")]
-    public Task<CallToolResult> CreateWorkbook(string outputPath, WorkbookInput workbook, string? templatePath = null, string? expectedTemplateRevision = null, CancellationToken cancellationToken = default)
-        => WriteGuard(async () => { IReadOnlyList<string> notes = []; var published = await Writes.Write(outputPath, ".xlsx", templatePath, expectedTemplateRevision, false, cancellationToken, async (source, output) => { notes = PackageWriter.Workbook(source, output, workbook, source is not null); await Writes.Recalculate(output, workbook.sheets[0].name, cancellationToken); }); return WithNotes(published, notes); });
+    public Task<CallToolResult> CreateWorkbook(string outputPath, WorkbookInput workbook, string? templatePath = null, string? expectedTemplateRevision = null, CancellationToken cancellationToken = default,
+        IProgress<ProgressNotificationValue>? progress = null)
+        => WriteGuard(async () => { IReadOnlyList<string> notes = []; var published = await Writes.Write(outputPath, ".xlsx", templatePath, expectedTemplateRevision, false, cancellationToken, async (source, output) => { notes = PackageWriter.Workbook(source, output, workbook, source is not null); await Writes.Recalculate(output, workbook.sheets[0].name, cancellationToken); }); return WithNotes(published, notes); }, progress);
     [McpServerTool(Name = "edit_workbook", Title = "Edit workbook",
         ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Targeted XLSX cell value/formula/style, column/freeze/table, data validation, conditional format and hyperlink changes; other content (Excel-saved charts, formats, names) is carried unchanged. expectedRevision+outputPath required; same-copy needs overwrite=true and keeps a checkpoint. Formulas require native recalculation.")]
-    public Task<CallToolResult> EditWorkbook(string path, string outputPath, string expectedRevision, WorkbookInput changes, bool overwrite = false, CancellationToken cancellationToken = default)
-        => WriteGuard(async () => { IReadOnlyList<string> notes = []; var published = await Writes.Write(outputPath, ".xlsx", path, expectedRevision, overwrite, cancellationToken, async (source, output) => { notes = PackageWriter.Workbook(source, output, changes, true); await Writes.Recalculate(output, changes.sheets[0].name, cancellationToken); }); return WithNotes(published, notes); });
+    public Task<CallToolResult> EditWorkbook(string path, string outputPath, string expectedRevision, WorkbookInput changes, bool overwrite = false, CancellationToken cancellationToken = default,
+        IProgress<ProgressNotificationValue>? progress = null)
+        => WriteGuard(async () => { IReadOnlyList<string> notes = []; var published = await Writes.Write(outputPath, ".xlsx", path, expectedRevision, overwrite, cancellationToken, async (source, output) => { notes = PackageWriter.Workbook(source, output, changes, true); await Writes.Recalculate(output, changes.sheets[0].name, cancellationToken); }); return WithNotes(published, notes); }, progress);
     internal static object WithNotes(object published, IReadOnlyList<string> notes)
     {
         if (notes.Count == 0) return published;

@@ -1,3 +1,4 @@
+using ModelContextProtocol;
 using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -229,7 +230,8 @@ public partial class Tools
         + "disposable copy, which adjusts formulas, names and tables, then publish to outputPath. "
         + "expectedRevision is required; revising the same path needs overwrite=true and keeps a "
         + "checkpoint. Returns formula errors and whether the operations introduced them.")]
-    public Task<CallToolResult> RestructureWorkbook(string path, string outputPath, string expectedRevision, RestructureOperation[] operations, bool overwrite = false, CancellationToken cancellationToken = default)
+    public Task<CallToolResult> RestructureWorkbook(string path, string outputPath, string expectedRevision, RestructureOperation[] operations, bool overwrite = false, CancellationToken cancellationToken = default,
+        IProgress<ProgressNotificationValue>? progress = null)
         => WriteGuard(async () =>
         {
             WorkbookRestructure.Validate(operations);
@@ -244,5 +246,5 @@ public partial class Tools
             result["restructure"] = restructure;
             result["preservation"] = RestructurePreservation;
             return result;
-        });
+        }, progress);
 }

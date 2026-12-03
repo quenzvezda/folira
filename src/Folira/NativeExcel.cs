@@ -1,3 +1,4 @@
+using ModelContextProtocol;
 using System.Xml.Linq;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -110,6 +111,7 @@ public sealed partial class NativeExcel : IDisposable
         if (worker is not null) return;
         if (fake is null && (Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1" || Type.GetTypeFromProgID("Excel.Application") is null))
             throw Error("backend_unavailable", "Native Excel is disabled or unavailable.");
+        NativeProgress.Report("Starting a Folira-owned Excel");
         using var parent = Process.GetCurrentProcess();
         var pi = Office.StartInfo("native-excel-worker", parent.Id.ToString(), parent.StartTime.ToUniversalTime().Ticks.ToString(), fake ?? "real");
         pi.RedirectStandardInput = true;
@@ -221,12 +223,14 @@ public sealed partial class NativeExcel : IDisposable
                         await SendAsync(new { operation = "evict", path = old.Path });
                         snapshots.RemoveAt(0); old.Artifacts.Dispose();
                     }
+                    NativeProgress.Report("Staging a disposable workbook copy");
                     var artifacts = new ArtifactLease(policy, destination is null ? null : Path.GetDirectoryName(destination));
                     snapshot = new(source.Path, source.Revision, artifacts, Path.Combine(artifacts.DirectoryPath, "working-" + artifacts.Id + ".xlsx"));
                     snapshots.Add(snapshot);
                     using var copy = new FileStream(snapshot.Path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                     source.Stream.Position = 0; await source.Stream.CopyToAsync(copy); await copy.FlushAsync();
                 }
+                NativeProgress.Report(destination is null ? "Excel is reading the selection" : "Excel is recalculating the copy");
                 JsonElement result = await SendAsync(new { operation = destination is null ? "read" : "recalculate", path = snapshot.Path, sheet, range, appearance, saveCalculation, numberFormatHints });
                 source.Verify();
                 object? output = null;
@@ -242,6 +246,7 @@ public sealed partial class NativeExcel : IDisposable
                         output = new { path = destination, revision = verified.Revision, calculation = "fresh native CalculateFullRebuild; external cached values were not refreshed" };
                     }
                     budget.Token.ThrowIfCancellationRequested();
+                    NativeProgress.Report("Publishing the recalculated workbook");
                     File.Move(snapshot.Path, destination, false);
                     snapshots.Remove(snapshot); snapshot.Artifacts.Dispose();
                 }
@@ -355,8 +360,10 @@ public partial class Tools
         + "appearance=true, displayed text, effective formats, merges and view. Starts Excel on demand; "
         + "prefer read_ranges for stored values. Values are not freshly recalculated; use "
         + "recalculate_workbook for that. Paged like read_ranges; continuations never restart Excel.")]
-    public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, string format = "compact", bool skipBlanks = false, int pageSize = 200, int maxPageBytes = 20000, string? continuation = null, bool numberFormatHints = false)
+    public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, string format = "compact", bool skipBlanks = false, int pageSize = 200, int maxPageBytes = 20000, string? continuation = null, bool numberFormatHints = false,
+        IProgress<ProgressNotificationValue>? progress = null)
     {
+        using var progressScope = NativeProgress.Begin(progress);
         string id = Guid.NewGuid().ToString("N");
         try
         {
@@ -393,8 +400,10 @@ public partial class Tools
         + "source is unchanged. Use it when formula caches must be fresh; read_native_range only observes "
         + "values. Returns fresh values for the selected range and formula-error locations. External links "
         + "are not refreshed; macros and data connections are refused.")]
-    public async Task<CallToolResult> RecalculateWorkbook(string path, string outputPath, string sheet, string range, string? expectedRevision = null, CancellationToken cancellationToken = default)
+    public async Task<CallToolResult> RecalculateWorkbook(string path, string outputPath, string sheet, string range, string? expectedRevision = null, CancellationToken cancellationToken = default,
+        IProgress<ProgressNotificationValue>? progress = null)
     {
+        using var progressScope = NativeProgress.Begin(progress);
         string id = Guid.NewGuid().ToString("N");
         try { return Contract.Result(id, await nativeExcel.ReadAsync(path, sheet, range, false, expectedRevision, cancellationToken, outputPath)); }
         catch (Exception e) { return Contract.Result(id, error: e); }

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 
@@ -46,6 +47,7 @@ public static class Verification
         Check(tools.Any(t => t.Name == "read_ranges") && tools.Any(t => t.Name == "render_pages"), "actual MCP initialize/list-tools over stdio");
         Check(!tools.Any(t => t.Name is "read_document" or "render_document"), "removed M0 prototype tools are not advertised");
         ToolMetadata(tools);
+        await Progress(client, tools, fixtures, xlsx, office);
         var read = await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = xlsx, ["ranges"] = new[] { new RangeSelection("Data", "A1:D3") } });
         Check(read.IsError != true && Text(read).Contains("ITEM-000001"), "actual MCP document tool result");
         var capability = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
@@ -118,6 +120,44 @@ public static class Verification
             (t.ProtocolTool.Annotations!.ReadOnlyHint == true && (Accepts(t, "outputPath") || t.ProtocolTool.Annotations.DestructiveHint == true))
             || (Accepts(t, "overwrite") && t.ProtocolTool.Annotations.DestructiveHint != true)).Select(t => t.Name).ToArray();
         Check(inconsistent.Length == 0, $"writing tools are not read-only and overwrite-capable tools are destructive {string.Join(", ", inconsistent)}");
+    }
+
+    // Records progress notifications as the client receives them.
+    sealed class ProgressLog : IProgress<ProgressNotificationValue>
+    {
+        readonly System.Collections.Concurrent.ConcurrentQueue<ProgressNotificationValue> values = new();
+        public ProgressNotificationValue[] Values => values.ToArray();
+        public void Report(ProgressNotificationValue value) => values.Enqueue(value);
+
+        public async Task<bool> WaitForAsync(string message)
+        {
+            for (int i = 0; i < 100 && !Values.Any(v => v.Message == message); i++) await Task.Delay(20);
+            return Values.Any(v => v.Message == message);
+        }
+
+        public bool Increasing() => Values.Zip(Values.Skip(1)).All(pair => pair.First.Progress < pair.Second.Progress);
+    }
+
+    // Native stages report coarse progress to callers that send a progress token. Without
+    // Office, the PDF rasterization stage of render_pages exercises the same path end to end.
+    static async Task Progress(McpClient client, IList<McpClientTool> tools, string fixtures, string xlsx, bool office)
+    {
+        Check(tools.All(t => !(t.JsonSchema.TryGetProperty("properties", out var p) && p.TryGetProperty("progress", out _))), "progress reporters are not part of any tool input schema");
+        string pdf = Path.Combine(fixtures, "progress.pdf");
+        RenderVerification.PdfFixture(pdf);
+        var log = new ProgressLog();
+        var rendered = await client.CallToolAsync("render_pages", new Dictionary<string, object?> { ["path"] = pdf, ["pages"] = new[] { 1 } }, log);
+        Check(rendered.IsError != true && await log.WaitForAsync("Rasterizing the selected pages") && log.Increasing(), "render_pages reports progress to a caller with a progress token");
+        var silent = await client.CallToolAsync("render_pages", new Dictionary<string, object?> { ["path"] = pdf, ["pages"] = new[] { 2 } });
+        Check(silent.IsError != true, "render_pages without a progress token is unchanged");
+        if (!office) return;
+        var native = new ProgressLog();
+        var read = await client.CallToolAsync("read_native_range", new Dictionary<string, object?> { ["path"] = xlsx, ["sheet"] = "Data", ["range"] = "A1:B2" }, native);
+        Check(read.IsError != true && await native.WaitForAsync("Excel is reading the selection") && native.Increasing(), "read_native_range reports native stages: " + string.Join(" | ", native.Values.Select(v => v.Message)));
+        var export = new ProgressLog();
+        var range = await client.CallToolAsync("render_range", new Dictionary<string, object?> { ["path"] = xlsx, ["sheet"] = "Data", ["range"] = "A1:D5" }, export);
+        Check(range.IsError != true && await export.WaitForAsync("Starting Office for the PDF export") && await export.WaitForAsync("Rasterizing the selected pages") && export.Increasing(), "render_range reports native export stages: " + string.Join(" | ", export.Values.Select(v => v.Message)));
+        Check((await client.CallToolAsync("close_native_session", new Dictionary<string, object?>())).IsError != true, "native session closed after progress checks");
     }
 
     static long Uncompressed(string path)

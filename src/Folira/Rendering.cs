@@ -1,3 +1,4 @@
+using ModelContextProtocol;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
@@ -124,6 +125,7 @@ public sealed class RenderService : IDisposable
             else if (pdfSource is null)
             {
                 Preflight(source.Path, excel);
+                NativeProgress.Report("Staging a read-only snapshot");
                 string snapshot = Path.Combine(artifacts.DirectoryPath, "source" + extension);
                 using (var copy = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { source.Stream.Position = 0; await source.Stream.CopyToAsync(copy, ct); }
                 SourceLease? snapshotLease = new SourceLease(snapshot, source.Revision, policy.MaxSourceBytes);
@@ -147,6 +149,7 @@ public sealed class RenderService : IDisposable
             }
             source.Verify(); ct.ThrowIfCancellationRequested();
             using var pdfLease = new SourceLease(pdf, null);
+            if (pages.Length > 0) NativeProgress.Report("Rasterizing the selected pages");
             var raster = await Pdf.RenderSelectedAsync(pdf, artifacts!.DirectoryPath, pages, width, height, ct);
             var images = raster.Images.Select((image, i) => new Preview(Guid.NewGuid().ToString("N"), image.Path, HashFile(image.Path), pages[i], image.Width, image.Height, new FileInfo(image.Path).Length)).ToArray();
             pdfLease.Verify(); source.Verify(); ct.ThrowIfCancellationRequested(); ObjectDisposedException.ThrowIf(disposed, this);
@@ -237,6 +240,7 @@ public sealed class RenderService : IDisposable
             long outputBytes;
             using (var verify = new SourceLease(staged, entry.PdfRevision)) { verify.Verify(); outputBytes = verify.Stream.Length; }
             source.Verify(); ct.ThrowIfCancellationRequested(); ObjectDisposedException.ThrowIf(disposed, this);
+            NativeProgress.Report("Publishing the PDF");
             File.Move(staged, destination, false);
             // No cancellation point after publication: the returned hash describes the
             // verified bytes moved without overwrite, rather than a false cancelled save.
@@ -264,8 +268,10 @@ public partial class Tools
     [McpServerTool(Name = "render_pages", Title = "Render document pages",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Render 1..8 explicit 1-based DOCX/PDF pages to bounded PNG artifacts, preserving requested order. Returns metadata/IDs; retrieve a single image with get_render_artifact. DOCX uses native complete PDF export; direct PDF needs no Office. PNG bounds 64..2400; PDF max32MB; revision-aware cache expires after120s.")]
-    public async Task<CallToolResult> RenderPages(string path, int[] pages, int maxWidth = 1200, int maxHeight = 1600, string? expectedRevision = null, CancellationToken cancellationToken = default)
+    public async Task<CallToolResult> RenderPages(string path, int[] pages, int maxWidth = 1200, int maxHeight = 1600, string? expectedRevision = null, CancellationToken cancellationToken = default,
+        IProgress<ProgressNotificationValue>? progress = null)
     {
+        using var progressScope = NativeProgress.Begin(progress);
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.RenderPages(path, pages, maxWidth, maxHeight, expectedRevision, cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
     [McpServerTool(Name = "render_range", Title = "Render workbook range",
@@ -274,8 +280,10 @@ public partial class Tools
         + "metadata and IDs, fetch images with get_render_artifact. Fits one page, or one page wide and "
         + "paginated down; pages selects pages (default [1]). Not a pixel crop. Selections starting below "
         + "row 200 render from a copy with the rows above cleared.")]
-    public async Task<CallToolResult> RenderRange(string path, string sheet, string range, int maxWidth = 1200, int maxHeight = 1600, string? expectedRevision = null, CancellationToken cancellationToken = default, int[]? pages = null)
+    public async Task<CallToolResult> RenderRange(string path, string sheet, string range, int maxWidth = 1200, int maxHeight = 1600, string? expectedRevision = null, CancellationToken cancellationToken = default, int[]? pages = null,
+        IProgress<ProgressNotificationValue>? progress = null)
     {
+        using var progressScope = NativeProgress.Begin(progress);
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.RenderRange(path, sheet, range, maxWidth, maxHeight, expectedRevision, cancellationToken, pages)); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
     [McpServerTool(Name = "get_render_artifact", Title = "Get render artifact",
@@ -290,8 +298,10 @@ public partial class Tools
     [Description("Export a DOCX (all pages) or a visible XLSX sheet range to a new .pdf at an absent outputPath, "
         + "using native Office on a read-only snapshot. Excel selections follow the render_range rules. "
         + "Returns the persisted path, revision and page count, never PDF bytes. Never overwrites.")]
-    public async Task<CallToolResult> ExportPdf(string path, string outputPath, string? sheet = null, string? range = null, string? expectedRevision = null, CancellationToken cancellationToken = default)
+    public async Task<CallToolResult> ExportPdf(string path, string outputPath, string? sheet = null, string? range = null, string? expectedRevision = null, CancellationToken cancellationToken = default,
+        IProgress<ProgressNotificationValue>? progress = null)
     {
+        using var progressScope = NativeProgress.Begin(progress);
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.Export(path, outputPath, sheet, range, expectedRevision, cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
     [McpServerTool(Name = "clear_render_cache", Title = "Clear render cache",

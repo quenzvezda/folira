@@ -54,6 +54,7 @@ public static class Office
         // Quarantine can change between the first check and acquiring the shared lane.
         if (NativeQuarantined) { Lane.Release(); return Failure("cleanup_unknown", true); }
         Process? process = null;
+        if (!testWorker) NativeProgress.Report("Starting Office for the PDF export");
         try
         {
             // Lifecycle fault tests (testWorker) use the fake worker of the verification host
