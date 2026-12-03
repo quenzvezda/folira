@@ -55,7 +55,7 @@ public partial class Tools
         foreach (var item in read(w))
             yield return item;
     }
-    [McpServerTool(Name = "read_word"), Description("Read selected DOCX main-body blocks: headings (outline levels, style basedOn chain), paragraphs, structural tables, image metadata; unsupported blocks marked. startBlock/count (1..1000) select physical blocks; locators are revision-scoped. includeRuns adds inline runs; includeRevisions adds tracked changes with author/date and accepted/original text. Other parts: read_word_parts.")]
+    [McpServerTool(Name = "read_word"), Description("Read DOCX main-body blocks: headings (outline levels, style chain), paragraphs, structural tables, image metadata; unsupported blocks marked. startBlock/count (1..1000); locators are revision-scoped. includeRuns adds inline runs; includeRevisions adds tracked changes with author/date and accepted/original text. Other parts: read_word_parts.")]
     public CallToolResult ReadWord(string path, int startBlock = 1, int count = 100, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, bool includeRuns = false, bool includeRevisions = false)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {

@@ -64,7 +64,8 @@ public sealed class RenderService : IDisposable
         foreach (var part in zip.Entries.Where(e => e.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)))
         {
             var xml = ReadingPackage.Load(zip, part.FullName);
-            if (xml.Descendants(ReadingPackage.P + "Relationship").Any(r => string.Equals((string?)r.Attribute("TargetMode"), "External", StringComparison.OrdinalIgnoreCase))) throw Error("unsupported_native_content", "Native rendering refuses all external relationships, including linked images, templates and workbooks.");
+            // Word web hyperlinks (the class edit_word writes) are navigational: Word does not fetch them on open, print or PDF export.
+            if (xml.Descendants(ReadingPackage.P + "Relationship").Any(r => string.Equals((string?)r.Attribute("TargetMode"), "External", StringComparison.OrdinalIgnoreCase) && (excel || !PackageWriter.IsWordWebHyperlink(zip, part.FullName, r)))) throw Error("unsupported_native_content", "Native rendering refuses external relationships other than Word http/https/mailto hyperlinks, including linked images, templates and workbooks.");
         }
         if (excel) return;
         foreach (var part in zip.Entries.Where(e => e.FullName.StartsWith("word/", StringComparison.Ordinal) && e.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)))

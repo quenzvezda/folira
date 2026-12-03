@@ -101,6 +101,8 @@ public static partial class WordEditingVerification
         await TemplateFill(tools, directory);
         await TableCells(tools, directory);
         await TrackedChanges(tools, directory);
+        await PreviewPrecheck(tools, directory);
+        await Protocol(directory);
     }
 
     // Goal 1: documents with Word-saved structure stay editable outside the structures.
@@ -246,7 +248,9 @@ public static partial class WordEditingVerification
         var tracked = Items(tools.ReadWord(files["revisions"], includeRevisions: true)).EnumerateArray().Where(b => b.TryGetProperty("revisions", out _)).ToArray();
         var types = tracked.SelectMany(b => b.GetProperty("revisions").EnumerateArray().Select(r => r.GetProperty("type").GetString())).ToArray();
         Check(types.Contains("insertion") && types.Contains("deletion") && tracked.Any(b => b.GetProperty("acceptedText").GetString()!.Contains("Inserted with tracking") && !b.GetProperty("originalText").GetString()!.Contains("Inserted with tracking"))
-            && tracked.All(b => b.GetProperty("revisions").EnumerateArray().All(r => r.GetProperty("date").GetString() is not null)), "Word-saved tracked insertion and deletion are reported with dates and both text views"); string everything = files["everything"];
+            && tracked.All(b => b.GetProperty("revisions").EnumerateArray().All(r => r.GetProperty("date").GetString() is not null)), "Word-saved tracked insertion and deletion are reported with dates and both text views");
+        await NativePreview(tools, directory, Path.Combine(fixtures, "edited-hyperlink.docx"));
+        string everything = files["everything"];
         var all = Texts(tools, everything);
         int Find(string prefix) => Array.FindIndex(all, t => t.Contains(prefix, StringComparison.Ordinal)) + 1;
         foreach (var (label, block, fragment) in new[]
