@@ -87,6 +87,7 @@ public static partial class ExcelDirectVerification
         var evidence = new Dictionary<string, object>();
         evidence["lookup"] = LookupChecks(directory, tools);
         evidence["valueSearch"] = ValueSearchChecks(directory, tools);
+        evidence["structures"] = StructureChecks(directory, tools);
         await ProtocolChecks(directory);
         await File.WriteAllTextAsync(Path.Combine(directory, "excel-direct.json"), JsonSerializer.Serialize(new { status = "pass", scope = "synthetic direct OpenXML reading and editing-preparation checks; no Office activation", evidence }, Program.Json));
         Console.WriteLine("Excel direct-processing verification complete; synthetic fixtures only, Office not started.");
@@ -222,6 +223,10 @@ public static partial class ExcelDirectVerification
         }));
         Check(lookup[0].GetProperty("matchCount").GetInt32() == 4 && lookup[0].GetProperty("filters")[0].GetProperty("match").GetString() == "exact",
             "SDK lookup with a filter whose omitted match defaults to exact");
+        string inspectSchema = list.Single(t => t.Name == "inspect_workbook").JsonSchema.GetRawText();
+        var structures = Items(await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = Path.Combine(directory, "structures.xlsx"), ["detail"] = "structures", ["maxStructureItems"] = 2 }));
+        Check(inspectSchema.Contains("detail") && inspectSchema.Contains("maxStructureItems") && structures[0].GetProperty("structure").GetString() == "definedNames" && structures[0].GetProperty("listed").GetInt32() == 2,
+            "SDK discovers and applies inspect_workbook structure detail");
         string searchSchema = list.Single(t => t.Name == "search_values").JsonSchema.GetRawText();
         Check(new[] { "query", "match", "maxMatches", "contextCells", "contextChars", "headerRow" }.All(searchSchema.Contains), "SDK discovers search_values options");
         var search = Page(await client.CallToolAsync("search_values", new Dictionary<string, object?> { ["path"] = Path.Combine(directory, "search.xlsx"), ["query"] = "ALPHA" }));
