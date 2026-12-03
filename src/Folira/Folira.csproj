@@ -17,6 +17,10 @@
     <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.0" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The separate verification host (src/Folira.Verification) checks internal seams. -->
+    <InternalsVisibleTo Include="folira-verify" />
+  </ItemGroup>
   <Target Name="PinServicedRuntime" BeforeTargets="ProcessFrameworkReferences">
     <ItemGroup>
       <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="$(FoliraRuntimeVersion)" />

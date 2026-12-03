@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Build and test tool, not part of the distribution: hosts the verification commands
+       and starts the real folira.exe for server, worker and doctor checks. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>folira-verify</AssemblyName>
+    <RootNamespace>Folira</RootNamespace>
+    <FoliraRuntimeVersion>10.0.15</FoliraRuntimeVersion>
+    <Deterministic>true</Deterministic>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Folira/Folira.csproj" />
+  </ItemGroup>
+  <Target Name="PinServicedRuntime" BeforeTargets="ProcessFrameworkReferences">
+    <ItemGroup>
+      <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="$(FoliraRuntimeVersion)" />
+      <KnownAppHostPack Update="Microsoft.NETCore.App" AppHostPackVersion="$(FoliraRuntimeVersion)" />
+    </ItemGroup>
+  </Target>
+</Project>

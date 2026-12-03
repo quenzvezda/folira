@@ -186,7 +186,7 @@ public static class NativeVerification
             Check(!identity.Stop() && !self.HasExited, "ownership mismatch cannot terminate existing process");
         }
         string marker = Path.Combine(root, "parent-exit.txt");
-        using (var harness = Process.Start(Office.StartInfo("native-parent-harness", marker))!)
+        using (var harness = Process.Start(VerificationHost.StartInfo("native-parent-harness", marker))!)
         {
             var until = Stopwatch.StartNew();
             while (!File.Exists(marker) && until.Elapsed < TimeSpan.FromSeconds(15)) await Task.Delay(100);

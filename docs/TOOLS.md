@@ -299,7 +299,7 @@ Reporting never changes a tool result. Automatic records are written by a backgr
 | `--reports-dir <directory>` or `FOLIRA_REPORTS_DIR` | Use another absolute local directory; the flag wins. |
 | `--report-privacy dogfood\|strict` | Select the privacy mode; default `dogfood`. |
 
-Verification commands (`*-test`, `selftest`, `benchmark`) set `FOLIRA_REPORTS=off` for themselves and the servers they start, so test runs do not fill the real directory; `reports-test` opts its own servers back in with temporary directories.
+The verification commands of the separate build tool `folira-verify.exe` (`*-test`, `selftest`, `benchmark`) set `FOLIRA_REPORTS=off` for themselves and the servers they start, so test runs do not fill the real directory; `reports-test` opts its own servers back in with temporary directories.
 
 Read reports with the CLI:
 

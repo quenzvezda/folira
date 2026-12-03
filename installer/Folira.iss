@@ -46,7 +46,8 @@ Name: "codex"; Description: "Codex (user scope)"; GroupDescription: "Register Fo
 Name: "antigravity"; Description: "Google Antigravity (user scope)"; GroupDescription: "Register Folira MCP with:"; Flags: unchecked
 
 [Files]
-Source: "{#BuildPayload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; The payload is the portable distribution; folira-verify is a build and test tool and is never installed.
+Source: "{#BuildPayload}\*"; DestDir: "{app}"; Excludes: "folira-verify.*"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#FoliraAppName}"; Filename: "{app}\desktop\Folira.Desktop.exe"; WorkingDir: "{app}"

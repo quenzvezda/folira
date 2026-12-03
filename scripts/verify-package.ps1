@@ -18,6 +18,7 @@ foreach ($entry in Get-Content -LiteralPath (Join-Path $target 'SHA256SUMS')) {
     if (-not $file.StartsWith($target + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid manifest path.' }
     if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $fileHash) { throw 'Extracted file mismatch.' }
 }
+if (Get-ChildItem -LiteralPath $target -Recurse -Filter 'folira-verify*') { throw 'The package must not contain the verification tool.' }
 $exe = Join-Path $target 'folira.exe'
 $config = Get-Content -LiteralPath (Join-Path $target 'folira.runtimeconfig.json') -Raw | ConvertFrom-Json
 if (-not $config.runtimeOptions.includedFrameworks) { throw 'Expected a self-contained runtime configuration.' }

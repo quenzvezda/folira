@@ -30,7 +30,7 @@ Folira targets saved `.xlsx` and `.docx` files and supports a bounded set of doc
 
 ## Development
 
-The repository includes the C# MCP engine in `src/Folira`, the optional Windows companion in `src/Folira.Desktop`, the installer definition in `installer`, and build and verification scripts in `scripts`. The MCP engine runs independently over stdio.
+The repository includes the C# MCP engine in `src/Folira`, its verification tool in `src/Folira.Verification` (not distributed), the optional Windows companion in `src/Folira.Desktop`, the installer definition in `installer`, and build and verification scripts in `scripts`. The MCP engine runs independently over stdio.
 
 [Build and verification](CONTRIBUTING.md) · [Roadmap](ROADMAP.md)
 

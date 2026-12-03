@@ -39,7 +39,9 @@ jobs:
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: src/Folira/packages.lock.json
+          cache-dependency-path: |
+            src/Folira/packages.lock.json
+            src/Folira.Verification/packages.lock.json
 
       # Folira keeps preview caches under the user temporary directory and guards
       # every ancestor against reparse points. The runner temp directory is a
@@ -54,14 +56,25 @@ jobs:
           dotnet --version
           $PSVersionTable.PSVersion.ToString()
 
+      # The product and the separate verification tool (folira-verify.exe) are restored,
+      # built and format-checked independently; only the product is distributed.
       - name: Restore (locked, win-x64)
         run: dotnet restore src/Folira/Folira.csproj -r win-x64 --locked-mode
+
+      - name: Restore verification tool (locked, win-x64)
+        run: dotnet restore src/Folira.Verification/Folira.Verification.csproj -r win-x64 --locked-mode
 
       - name: Build Release
         run: dotnet build src/Folira/Folira.csproj -c Release --no-restore
 
+      - name: Build verification tool
+        run: dotnet build src/Folira.Verification/Folira.Verification.csproj -c Release --no-restore
+
       - name: Check formatting
         run: dotnet format src/Folira/Folira.csproj --no-restore --verify-no-changes
+
+      - name: Check verification tool formatting
+        run: dotnet format src/Folira.Verification/Folira.Verification.csproj --no-restore --verify-no-changes
 
       # build.ps1 labels a dirty tree instead of refusing it. CI candidates must
       # describe the checked-out commit exactly, so refuse untracked or changed files.
@@ -71,11 +84,13 @@ jobs:
           if ($LASTEXITCODE) { throw 'git status failed' }
           if ($status.Count) { $status; throw 'Working tree is dirty before publishing' }
 
+      # Publishes the product to artifacts/publish/ci and the self-contained verification
+      # tool to artifacts/publish/ci-verification.
       - name: Publish self-contained candidate
         run: ./scripts/build.ps1 -Output artifacts/publish/ci
 
       - name: Verify (direct-only)
-        run: ./scripts/verify.ps1 -Binary artifacts/publish/ci/folira.exe
+        run: ./scripts/verify.ps1 -Binary artifacts/publish/ci/folira.exe -Verifier artifacts/publish/ci-verification/folira-verify.exe
 
       - name: Upload verification evidence
         if: failure()
