@@ -99,6 +99,7 @@ public static partial class WordEditingVerification
         await WordSavedStructure(tools, directory);
         await TextReplacement(tools, directory);
         await TemplateFill(tools, directory);
+        await TableCells(tools, directory);
     }
 
     // Goal 1: documents with Word-saved structure stay editable outside the structures.
