@@ -85,7 +85,7 @@ public static class RenderVerification
         string missing = Path.Combine(directory, "removed.pdf"); File.Copy(pdf, missing); var missingPreview = Data(await tools.RenderPages(missing, [1])); File.Delete(missing); Error(await tools.GetRenderArtifact(Artifact(missingPreview)), "file_not_found");
         Data(await tools.ClearRenderCache());
         string x = Path.Combine(directory, "bounded.xlsx"); Data(await tools.CreateWorkbook(x, new([new("Data", [new("A1", text: "top")])])));
-        Error(await tools.RenderRange(x, "Data", "A99990:B99999"), "selection_limit"); Error(await tools.ExportPdf(x, Path.Combine(directory, "deep-refused.pdf"), "Data", "A99990:B99999"), "selection_limit"); Check(!Office.Busy && !File.Exists(Path.Combine(directory, "deep-refused.pdf")), "deep-row range/export refused before Office activation or publication");
+        Error(await tools.RenderRange(x, "Data", "A99990:K100990"), "selection_limit"); Error(await tools.ExportPdf(x, Path.Combine(directory, "deep-refused.pdf"), "Data", "A1048570:A1048580"), "selection_limit"); Check(!Office.Busy && !File.Exists(Path.Combine(directory, "deep-refused.pdf")), "oversized/out-of-sheet range/export refused before Office activation or publication");
         // Quarantine from an earlier operation cannot transfer this unstarted job's leases.
         bool previousQuarantine = Office.NativeQuarantined; string? priorDisabled = Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE");
         try

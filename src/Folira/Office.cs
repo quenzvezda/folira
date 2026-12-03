@@ -154,6 +154,7 @@ public static class Office
         int? sourcePageCount = null;
         dynamic? wordOptions = null;
         bool? previousUpdateLinks = null, previousPrintLinks = null, previousPrintFields = null;
+        object? previousStaleFormat = null;
         var before = Process.GetProcesses().Select(p =>
         {
             using (p)
@@ -228,12 +229,19 @@ public static class Office
                     dynamic sheets = Keep((object)document.Worksheets);
                     dynamic sheet = Keep((object)(plan is null ? sheets[1] : sheets[plan.sheet!]));
                     if (plan is not null && (int)sheet.Visible != -1) throw new FoliraException("sheet_not_visible", "Hidden sheets cannot be printed without changing visibility.", "Choose a visible worksheet.");
-                    if (args[4] != "benchmark") Contract.Range(args[3]);
-                    if (!Regex.IsMatch(args[3], @"^[A-Z]{1,3}[1-9][0-9]{0,5}:[A-Z]{1,3}[1-9][0-9]{0,5}$"))
+                    if (plan is not null) NativeRenderSelection.Validate(args[3]);
+                    else if (args[4] != "benchmark") Contract.Range(args[3]);
+                    if (!Regex.IsMatch(args[3], @"^[A-Z]{1,3}[1-9][0-9]{0,6}:[A-Z]{1,3}[1-9][0-9]{0,6}$"))
                         throw new ArgumentException("Range must be a bounded A1:B10 rectangle");
                     dynamic range = Keep((object)sheet.Range[args[3]]);
                     if ((double)range.CountLarge > 10000)
                         throw new ArgumentException("Render limit 10000 cells");
+                    object? isolatedValues = null;
+                    if (plan is not null && NativeRenderSelection.Isolated(args[3]))
+                    {
+                        isolatedValues = range.Value2;
+                        NativeRenderSelection.Isolate((object)app, (object)sheet, args[3], refs, ref previousStaleFormat);
+                    }
                     for (int i = 0; i < (plan is null ? 5 : 0); i++)
                     {
                         var reading = Stopwatch.StartNew();
@@ -259,10 +267,24 @@ public static class Office
                     setup.Zoom = false;
                     setup.FitToPagesWide = 1;
                     setup.FitToPagesTall = 1;
+                    if (plan is not null)
+                    {
+                        // Too tall for one page at Excel's 10% minimum zoom: keep one page
+                        // wide and paginate down instead of overflowing at minimum scale.
+                        // If Excel cannot report pages, keep the previous fit-to-one-page setup.
+                        try
+                        {
+                            dynamic pages = Keep((object)setup.Pages);
+                            if ((int)pages.Count > 1) setup.FitToPagesTall = false;
+                        }
+                        catch (COMException) { }
+                    }
                     var exporting = Stopwatch.StartNew();
                     if (plan is null) sheet.ExportAsFixedFormat(0, output, 0, true, false, 1, 1, false);
                     else sheet.ExportAsFixedFormat(0, output, 0, true, false);
                     exportMs = exporting.Elapsed.TotalMilliseconds;
+                    if (isolatedValues is not null && !NativeRenderSelection.SameValues(isolatedValues, (object)range.Value2))
+                        throw new FoliraException("isolation_changed_values", "Selection values changed while isolating a deep selection; no preview is returned.", "Render a selection that starts within the first 200 rows.");
                 }
             }
             else
@@ -350,6 +372,7 @@ public static class Office
                     if (previousAlerts is not null) app.DisplayAlerts = previousAlerts;
                     if (previousAsk is not null) app.AskToUpdateLinks = previousAsk;
                     if (previousEvents is not null) app.EnableEvents = previousEvents;
+                    if (previousStaleFormat is not null) NativeRenderSelection.RestoreStaleFormatting((object)app, previousStaleFormat);
                 }
                 catch { success = false; error = "Restore Office settings failed"; }
 

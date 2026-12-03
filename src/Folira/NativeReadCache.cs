@@ -4,7 +4,7 @@ internal sealed class NativeReadCache(TimeProvider? timeProvider = null)
 {
     internal const int Capacity = 4;
     internal const int LifetimeSeconds = 120;
-    const int MaxEntryBytes = Contract.MaxJsonBytes + 8192;
+    const int MaxEntryBytes = NativeReadLimits.MaxWorkerLineBytes + 8192;
     readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     readonly object gate = new();
     readonly Dictionary<string, Entry> entries = new(StringComparer.Ordinal);
