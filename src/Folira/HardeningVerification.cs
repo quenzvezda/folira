@@ -38,7 +38,7 @@ public static class HardeningVerification
         var clock = Stopwatch.StartNew();
         Error(await Call(client, excel ? "inspect_workbook" : "read_word", ("path", path)), "unsupported_container", "direct compound refusal");
         if (excel) Error(await Call(client, "read_ranges", ("path", path), ("ranges", new[] { new RangeSelection("Data", "A1:C2") })), "unsupported_container", "typed range compound refusal");
-        Error(await Call(client, "read_document", ("path", path)), "unsupported_container", "legacy reader compound refusal");
+        Error(excel ? await Call(client, "search_values", ("path", path), ("query", "ITEM")) : await Call(client, "read_word_outline", ("path", path)), "unsupported_container", "secondary reader compound refusal");
         Error(await Call(client, "create_working_copy", ("path", path), ("outputPath", Path.Combine(directory, "refused-copy" + Path.GetExtension(path))), ("expectedRevision", revision)), "unsupported_container", "copy validation compound refusal");
         if (excel)
         {

@@ -129,7 +129,7 @@ public static class DeepRenderVerification
             Error(await tools.RenderRange(small, "Data", "B2:A1"), "selection_limit", "reversed rectangle refused");
             Error(await tools.RenderRange(small, "Data", "A1"), "invalid_input", "single address without rectangle refused");
             Error(await tools.ExportPdf(small, Path.Combine(directory, "refused.pdf"), "Data", "A1:CV101"), "selection_limit", "export applies the same cell bound");
-            Error(await tools.RenderDocument(small, "A99990:D99999"), "selection_limit", "retained render_document prototype keeps its top-of-sheet limit");
+            Error(await tools.RenderRange(small, "Data", "A99990:K100999"), "selection_limit", "deep selection above 10000 cells refused");
             Check(!Office.Busy && !File.Exists(Path.Combine(directory, "refused.pdf")), "selection refusals precede Office activation and publication");
         }
         finally { Environment.SetEnvironmentVariable("FOLIRA_DISABLE_OFFICE", previousDisabled); }

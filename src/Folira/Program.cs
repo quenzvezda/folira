@@ -4,7 +4,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
-using ModelContextProtocol.Protocol;
 
 namespace Folira;
 
@@ -155,57 +154,5 @@ public partial class Tools(FilePolicy policy) : IDisposable
         report["renderCache"] = JsonSerializer.SerializeToNode(renders.State);
         report["issueReports"] = JsonSerializer.SerializeToNode(Reporting.State);
         return new { success = true, requestId = Guid.NewGuid().ToString("N"), data = report, error = (object?)null };
-    }
-    [McpServerTool(Name = "read_document"), Description("Read bounded stored XLSX cells or DOCX main-body paragraphs from configured local roots. Formula caches are not recalculated. expectedRevision optionally enforces the prior SHA256 revision.")]
-    public CallToolResult ReadDocument(string path, string sheet = "Data", int startRow = 1, int rowCount = 20, string? expectedRevision = null, CancellationToken cancellationToken = default)
-    {
-        string id = Guid.NewGuid().ToString("N");
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Contract.Selection(sheet, startRow, rowCount);
-            using var source = policy.OpenSource(path, expectedRevision);
-            object result = Direct.Read(source.Path, sheet, startRow, rowCount);
-            source.Verify();
-            cancellationToken.ThrowIfCancellationRequested();
-            return Contract.Result(id, new { source = new { path = source.Path, revision = source.Revision, location = new { sheet = Path.GetExtension(path).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) ? sheet : null, start = startRow, count = rowCount, unit = Path.GetExtension(path).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) ? "row" : "main-body-paragraph" } }, document = result });
-        }
-        catch (Exception e) { return Contract.Result(id, error: e); }
-    }
-    [McpServerTool(Name = "render_document"), Description("Render first Word page or small top-of-sheet Excel rectangle using owned native Office. Root/revision policy enforced; artifacts are ephemeral, inline PNG returned. Timeout may leave work running; native lane then quarantined until exit.")]
-    public async Task<CallToolResult> RenderDocument(string path, string range = "A1:D10", string? expectedRevision = null, CancellationToken cancellationToken = default)
-    {
-        string id = Guid.NewGuid().ToString("N");
-        SourceLease? source = null;
-        ArtifactLease? artifacts = null;
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            source = policy.OpenSource(path, expectedRevision);
-            string kind = Path.GetExtension(source.Path).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) ? "excel" : "word";
-            if (kind == "excel") Contract.Range(range);
-            artifacts = new ArtifactLease(policy);
-            string pdf = Path.Combine(artifacts.DirectoryPath, "preview.pdf");
-            // Office opens a read-only snapshot in the owned temporary directory, never the
-            // saved source path, so the source path length does not reach Office.
-            string snapshot = Path.Combine(artifacts.DirectoryPath, "source" + Path.GetExtension(source.Path).ToLowerInvariant());
-            using (var copy = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { source.Stream.Position = 0; await source.Stream.CopyToAsync(copy, cancellationToken); }
-            // Completion owns leases, including after a timeout response. It releases only after exit/drain.
-            var retainedSource = source; var retainedArtifacts = artifacts;
-            string result = await Office.RunAsync(kind, snapshot, pdf, range, requestId: id, cancellationToken: cancellationToken,
-                onLateCompletion: () => { retainedSource.Dispose(); retainedArtifacts.Dispose(); });
-            using var native = JsonDocument.Parse(result);
-            if (native.RootElement.TryGetProperty("resourcesRetained", out var running) && running.GetBoolean()) { source = null; artifacts = null; }
-            if (!native.RootElement.GetProperty("success").GetBoolean())
-                return Contract.Result(id, new { native = native.RootElement.Clone() }, new FoliraException(native.RootElement.TryGetProperty("code", out var code) ? code.GetString()! : "native_failed", "Native preview did not complete successfully.", "Check capabilities/doctor; if work may still be running, wait for that worker to exit before retrying."));
-            source!.Verify();
-            if (new FileInfo(pdf).Length > 32_000_000) throw new InvalidDataException("PDF exceeds 32 MB");
-            var artifact = await Pdf.RenderAsync(pdf, Path.Combine(artifacts!.DirectoryPath, "preview.png"));
-            source.Verify();
-            cancellationToken.ThrowIfCancellationRequested();
-            return Contract.Result(id, new { source = new { path = source.Path, revision = source.Revision, location = kind == "word" ? "page:1" : "sheet:1!" + range }, artifact = new { id = artifacts.Id, mimeType = "image/png", artifact.Width, artifact.Height, artifact.PageCount, retention = "inline only; temporary files deleted after response construction" }, native = native.RootElement.Clone(), method = "native print-layout first page Ã¢â€ â€™ PDF Ã¢â€ â€™ Windows.Data.Pdf" }, image: ImageContentBlock.FromBytes(await File.ReadAllBytesAsync(artifact.Path), "image/png"));
-        }
-        catch (Exception e) { return Contract.Result(id, error: e); }
-        finally { source?.Dispose(); artifacts?.Dispose(); }
     }
 }

@@ -17,6 +17,8 @@ public static class FoundationVerification
         await Task.Delay(50);
     }
     static string Code(CallToolResult r) => Json(r).GetProperty("error").GetProperty("code").GetString()!;
+    // Policy and revision checks use the supported range reader; the M0 read_document prototype is gone.
+    static CallToolResult Read(Tools tools, string path, string? expectedRevision = null) => tools.ReadRanges(path, [new RangeSelection("Data", "A1:L20")], expectedRevision: expectedRevision);
     public static async Task RunAsync(string directory)
     {
         Directory.CreateDirectory(directory);
@@ -37,16 +39,16 @@ public static class FoundationVerification
         }
         var policy = new FilePolicy([root]); var tools = new Tools(policy);
         string path = Path.Combine(root, "synthetic.xlsx");
-        var good = tools.ReadDocument(path);
+        var good = Read(tools, path);
         Check(good.IsError != true, "configured root read");
         string revision = Json(good).GetProperty("data").GetProperty("source").GetProperty("revision").GetString()!;
-        Check(revision.StartsWith("sha256:") && tools.ReadDocument(path, expectedRevision: revision).IsError != true, "SHA256 revision precondition");
-        Check(Code(tools.ReadDocument(path, expectedRevision: "sha256:stale")) == "stale_revision", "stale revision rejected");
+        Check(revision.StartsWith("sha256:") && Read(tools, path, revision).IsError != true, "SHA256 revision precondition");
+        Check(Code(Read(tools, path, "sha256:stale")) == "stale_revision", "stale revision rejected");
         foreach (string invalid in new[] { "relative.xlsx", @"\\server\share\a.xlsx", @"\\?\C:\a.xlsx", path + ":hidden", Path.Combine(root, "..", "root-other", "synthetic.xlsx") })
-            Check(Code(tools.ReadDocument(invalid)) == "invalid_path", "invalid path rejected");
-        Check(Code(tools.ReadDocument(Path.Combine(sibling, "synthetic.xlsx"))) == "out_of_root", "sibling prefix rejected");
-        Check(Code(tools.ReadDocument(Path.Combine(root, "missing.xlsx"))) == "file_not_found", "missing file actionable");
-        Check(Code(tools.ReadDocument(path, rowCount: 101)) == "invalid_input", "input bounds");
+            Check(Code(Read(tools, invalid)) == "invalid_path", "invalid path rejected");
+        Check(Code(Read(tools, Path.Combine(sibling, "synthetic.xlsx"))) == "out_of_root", "sibling prefix rejected");
+        Check(Code(Read(tools, Path.Combine(root, "missing.xlsx"))) == "file_not_found", "missing file actionable");
+        Check(Code(tools.ReadRanges(path, [new RangeSelection("Data", "A1:L1667")])) == "invalid_input", "input bounds");
         Check(Contract.Result("bound", new { text = new string('x', Contract.MaxJsonBytes + 1) }).IsError == true, "serialized output bounds");
         using (var held = policy.OpenSource(path))
         {
@@ -57,7 +59,7 @@ public static class FoundationVerification
         try
         {
             Directory.CreateSymbolicLink(link, sibling);
-            try { Check(Code(tools.ReadDocument(Path.Combine(link, "synthetic.xlsx"))) == "reparse_point", "directory symlink bypass rejected"); }
+            try { Check(Code(Read(tools, Path.Combine(link, "synthetic.xlsx"))) == "reparse_point", "directory symlink bypass rejected"); }
             finally { Directory.Delete(link); }
         }
         catch (IOException e) when ((e.HResult & 0xffff) == 1314) { Console.WriteLine("PENDING directory symlink creation requires Windows privilege; junction test follows"); }
@@ -65,30 +67,30 @@ public static class FoundationVerification
         var junctionInfo = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         junctionInfo.ArgumentList.Add("/c"); junctionInfo.ArgumentList.Add("mklink"); junctionInfo.ArgumentList.Add("/J"); junctionInfo.ArgumentList.Add(junction); junctionInfo.ArgumentList.Add(sibling);
         using (var mk = Process.Start(junctionInfo)!) { await mk.WaitForExitAsync(); Check(mk.ExitCode == 0, "create synthetic junction"); }
-        try { Check(Code(tools.ReadDocument(Path.Combine(junction, "synthetic.xlsx"))) == "reparse_point", "junction bypass rejected"); }
+        try { Check(Code(Read(tools, Path.Combine(junction, "synthetic.xlsx"))) == "reparse_point", "junction bypass rejected"); }
         finally { Directory.Delete(junction); }
         string fileLink = Path.Combine(root, "linked.xlsx");
         try
         {
             File.CreateSymbolicLink(fileLink, Path.Combine(sibling, "synthetic.xlsx"));
-            try { Check(Code(tools.ReadDocument(fileLink)) == "reparse_point", "file symlink bypass rejected"); }
+            try { Check(Code(Read(tools, fileLink)) == "reparse_point", "file symlink bypass rejected"); }
             finally { File.Delete(fileLink); }
         }
         catch (IOException e) when ((e.HResult & 0xffff) == 1314) { Console.WriteLine("PENDING file symlink creation requires Windows privilege"); }
         string leaseDir;
         using (var lease = new ArtifactLease(policy)) { leaseDir = lease.DirectoryPath; File.WriteAllText(Path.Combine(leaseDir, "preview.pdf"), "synthetic"); }
         Check(!Directory.Exists(leaseDir), "temporary artifact lease cleaned");
-        Check(Code(await tools.RenderDocument(path, "A99990:D99999")) == "selection_limit", "deep pagination refused before native activation");
+        Check(Code(await tools.RenderRange(path, "Data", "A99990:K100999")) == "selection_limit", "oversized deep render selection refused before native activation");
         string? oldDisabled = Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE");
         Environment.SetEnvironmentVariable("FOLIRA_DISABLE_OFFICE", "1");
         try
         {
-            Check(Code(await tools.RenderDocument(path)) == "backend_unavailable", "missing backend actionable");
+            Check(Code(await tools.RenderRange(path, "Data", "A1:D10")) == "backend_unavailable", "missing backend actionable");
             var start = Office.StartInfo("serve", "--root", root);
             await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" } }));
-            var read = await client.CallToolAsync("read_document", new Dictionary<string, object?> { ["path"] = path });
+            var read = await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = path, ["ranges"] = new[] { new RangeSelection("Data", "A1:D3") } });
             Check(read.IsError != true, "Office-disabled MCP startup/direct read");
-            var denied = await client.CallToolAsync("read_document", new Dictionary<string, object?> { ["path"] = Path.Combine(sibling, "synthetic.xlsx") });
+            var denied = await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = Path.Combine(sibling, "synthetic.xlsx"), ["ranges"] = new[] { new RangeSelection("Data", "A1:D3") } });
             Check(Code(denied) == "out_of_root", "MCP policy error envelope");
             var doctor = Office.StartInfo("doctor", "--test-office");
             using var dp = Process.Start(doctor)!; string output = await dp.StandardOutput.ReadToEndAsync(); await dp.WaitForExitAsync();
@@ -98,7 +100,7 @@ public static class FoundationVerification
         string latePdf = Path.Combine(root, "unused.pdf"); bool released = false;
         string timeout = await Office.RunAsync("excel", "900", latePdf, "", testWorker: true, timeoutOverride: TimeSpan.FromMilliseconds(80), onLateCompletion: () => released = true);
         using (var r = JsonDocument.Parse(timeout)) Check(r.RootElement.GetProperty("workMayStillBeRunning").GetBoolean(), "timeout explicitly reports running work");
-        Check(Office.Busy && tools.ReadDocument(path).IsError != true, "native quarantine leaves direct reads usable");
+        Check(Office.Busy && Read(tools, path).IsError != true, "native quarantine leaves direct reads usable");
         using (var r = JsonDocument.Parse(await Office.RunAsync("excel", "10", latePdf, "", testWorker: true))) Check(r.RootElement.GetProperty("code").GetString() == "native_busy", "no overlapping replacement worker");
         await WaitForIdleAsync();
         Check(!Office.Busy && released, "native lane/leases released only after worker exit/drain");
@@ -124,7 +126,7 @@ public static class FoundationVerification
         bool unknownLeaseReleased = false;
         using (var unknown = JsonDocument.Parse(await Office.RunAsync("excel", "malformed", latePdf, "", testWorker: true, testUnknown: true, onLateCompletion: () => unknownLeaseReleased = true)))
             Check(unknown.RootElement.GetProperty("code").GetString() == "cleanup_unknown" && unknown.RootElement.GetProperty("workMayStillBeRunning").GetBoolean(), "malformed native protocol never claims stopped work");
-        Check(Office.Busy && !unknownLeaseReleased && tools.ReadDocument(path).IsError != true, "unknown cleanup latches native lane and retains leases; direct reads usable");
+        Check(Office.Busy && !unknownLeaseReleased && Read(tools, path).IsError != true, "unknown cleanup latches native lane and retains leases; direct reads usable");
         Console.WriteLine("Foundation regression complete; synthetic fixtures only.");
     }
 }

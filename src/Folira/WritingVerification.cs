@@ -193,8 +193,13 @@ public static class WritingVerification
             Data(await tools.CloseNativeSession());
             foreach (var path in new[] { x, w })
             {
-                string before = Revision(path); var rendered = await tools.RenderDocument(path, "A1:C3", before); Data(rendered);
-                var png = rendered.Content.OfType<ImageContentBlock>().Single().DecodedData.ToArray(); Check(png.Length > 1000, "native application accepts and renders generated " + Path.GetExtension(path));
+                string before = Revision(path);
+                var rendered = path == x
+                    ? await tools.RenderRange(path, "Data", "A1:C3", expectedRevision: before)
+                    : await tools.RenderPages(path, [1], expectedRevision: before);
+                string artifactId = Data(rendered).GetProperty("artifacts")[0].GetProperty("id").GetString()!;
+                var artifact = await tools.GetRenderArtifact(artifactId, before); Data(artifact);
+                var png = artifact.Content.OfType<ImageContentBlock>().Single().DecodedData.ToArray(); Check(png.Length > 1000, "native application accepts and renders generated " + Path.GetExtension(path));
                 File.WriteAllBytes(Path.Combine(directory, Path.GetExtension(path)[1..] + "-creation.png"), png); Check(Revision(path) == before, "render preserves generated source " + Path.GetExtension(path));
             }
             Environment.SetEnvironmentVariable("FOLIRA_DISABLE_OFFICE", priorDisabled);

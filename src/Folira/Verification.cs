@@ -16,6 +16,9 @@ public static class Verification
     }
 
     static string AsJson(object value) => JsonSerializer.Serialize(value, Program.Json);
+    static string Text(CallToolResult result) => string.Join("", result.Content.OfType<TextContentBlock>().Select(t => t.Text));
+    static string? Code(CallToolResult result) =>
+        result.IsError == true ? JsonDocument.Parse(Text(result)).RootElement.GetProperty("error").GetProperty("code").GetString() : null;
     public static async Task RunAsync(string directory, bool office)
     {
         Directory.CreateDirectory(directory);
@@ -24,21 +27,15 @@ public static class Verification
         string xlsx = Path.Combine(fixtures, "synthetic.xlsx"), docx = Path.Combine(fixtures, "synthetic.docx");
         var originalX = SHA256.HashData(await File.ReadAllBytesAsync(xlsx));
         var originalW = SHA256.HashData(await File.ReadAllBytesAsync(docx));
-        string cells = AsJson(Direct.Read(xlsx, "Data", 99, 2));
-        Check(cells.Contains("ITEM-000098") && cells.Contains("ITEM-000099"), "direct XLSX offset rows include both adjacent rows");
-        Check(cells.Contains("not recalculated") && cells.Contains("B99*2"), "formula and cached-value semantics explicit");
-        Check(AsJson(Direct.Read(docx)).Contains("ITEM-000001"), "DOCX table paragraphs extracted");
-        bool bounded = false;
-        try
+        using (var direct = new Tools(new FilePolicy([fixtures])))
         {
-            Direct.Read(xlsx, "Data", 1, 101);
-        }
-        catch (ArgumentOutOfRangeException)
-        {
-            bounded = true;
+            string cells = Text(direct.ReadRanges(xlsx, [new("Data", "A99:L100")], format: "detailed"));
+            Check(cells.Contains("ITEM-000098") && cells.Contains("ITEM-000099"), "direct XLSX offset rows include both adjacent rows");
+            Check(cells.Contains("not recalculated") && cells.Contains("B99*2"), "formula and cached-value semantics explicit");
+            Check(Text(direct.ReadWord(docx)).Contains("ITEM-000001"), "DOCX table paragraphs extracted");
+            Check(Code(direct.ReadRanges(xlsx, [new("Data", "A1:L1667")])) == "invalid_input", "oversized request rejected");
         }
 
-        Check(bounded, "oversized request rejected");
         var info = Office.StartInfo("serve", "--root", fixtures);
         var env = new Dictionary<string, string?>
         {
@@ -46,9 +43,10 @@ public static class Verification
         };
         await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira M0 test", Command = info.FileName, Arguments = info.ArgumentList.ToArray(), EnvironmentVariables = env, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
         var tools = await client.ListToolsAsync();
-        Check(tools.Any(t => t.Name == "read_document") && tools.Any(t => t.Name == "render_document"), "actual MCP initialize/list-tools over stdio");
-        var read = await client.CallToolAsync("read_document", new Dictionary<string, object?> { ["path"] = xlsx });
-        Check(read.IsError != true && read.Content.OfType<TextContentBlock>().Any(t => t.Text.Contains("ITEM-000001")), "actual MCP document tool result");
+        Check(tools.Any(t => t.Name == "read_ranges") && tools.Any(t => t.Name == "render_pages"), "actual MCP initialize/list-tools over stdio");
+        Check(!tools.Any(t => t.Name is "read_document" or "render_document"), "removed M0 prototype tools are not advertised");
+        var read = await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = xlsx, ["ranges"] = new[] { new RangeSelection("Data", "A1:D3") } });
+        Check(read.IsError != true && Text(read).Contains("ITEM-000001"), "actual MCP document tool result");
         var capability = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
         string caps = string.Join("", capability.Content.OfType<TextContentBlock>().Select(t => t.Text));
         Check(caps.Contains(office ? "detected" : "disabled"), office ? "Office registration distinct from activation" : "Office disabled simulation: server starts and direct read works");
@@ -62,15 +60,18 @@ public static class Verification
 
             )
             {
-                var render = await client.CallToolAsync("render_document", new Dictionary<string, object?> { ["path"] = path });
-                Check(render.IsError != true, "MCP render " + Path.GetExtension(path) + " success: " + string.Join("", render.Content.OfType<TextContentBlock>().Select(t => t.Text)));
+                var render = Path.GetExtension(path) == ".docx"
+                    ? await client.CallToolAsync("render_pages", new Dictionary<string, object?> { ["path"] = path, ["pages"] = new[] { 1 } })
+                    : await client.CallToolAsync("render_range", new Dictionary<string, object?> { ["path"] = path, ["sheet"] = "Data", ["range"] = "A1:D10" });
+                Check(render.IsError != true, "MCP render " + Path.GetExtension(path) + " success: " + Text(render));
+                using var metadata = JsonDocument.Parse(Text(render));
+                var artifacts = metadata.RootElement.GetProperty("data").GetProperty("artifacts");
                 if (Path.GetExtension(path) == ".docx")
-                {
-                    using var metadata = JsonDocument.Parse(render.Content.OfType<TextContentBlock>().First().Text);
-                    Check(metadata.RootElement.GetProperty("data").GetProperty("native").GetProperty("sourcePageCount").GetInt32() >= 2 && metadata.RootElement.GetProperty("data").GetProperty("artifact").GetProperty("PageCount").GetInt32() == 1, "multipage Word source exported only requested first page");
-                }
+                    Check(metadata.RootElement.GetProperty("data").GetProperty("target").GetProperty("pdfPageCount").GetInt32() >= 2 && artifacts.GetArrayLength() == 1, "multipage Word source rasterized only the requested first page");
 
-                var image = render.Content.OfType<ImageContentBlock>().Single();
+                var retrieved = await client.CallToolAsync("get_render_artifact", new Dictionary<string, object?> { ["artifactId"] = artifacts[0].GetProperty("id").GetString() });
+                Check(retrieved.IsError != true, "MCP render artifact retrieval " + Path.GetExtension(path));
+                var image = retrieved.Content.OfType<ImageContentBlock>().Single();
                 byte[] png = image.DecodedData.ToArray();
                 Check(png.Length > 1000 && png.Take(8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }), "inline PNG artifact signature " + Path.GetExtension(path));
                 await File.WriteAllBytesAsync(Path.Combine(directory, Path.GetExtension(path)[1..] + ".png"), png);
@@ -107,14 +108,23 @@ public static class Verification
                 await Task.Delay(10);
             }
         });
+        // The supported range reader, called in process as the read_ranges tool does it
+        // (SHA-256 before and after the streaming scan), replaces the removed M0 reader.
+        using var reader = new Tools(new FilePolicy([fixtures]));
+        void ReadDeepRows()
+        {
+            var result = reader.ReadRanges(path, [new("Data", "A99990:L99999")], pageSize: 200, maxPageBytes: 220000);
+            if (result.IsError == true) throw new InvalidOperationException("Benchmark read failed: " + Text(result));
+        }
+
         var watch = Stopwatch.StartNew();
-        Direct.Read(path, "Data", 99990, 10);
+        ReadDeepRows();
         double cold = watch.Elapsed.TotalMilliseconds;
         var warm = new List<double>();
         for (int i = 0; i < 5; i++)
         {
             watch.Restart();
-            Direct.Read(path, "Data", 99990, 10);
+            ReadDeepRows();
             warm.Add(watch.Elapsed.TotalMilliseconds);
         }
 
@@ -166,7 +176,7 @@ public static class Verification
         await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira benchmark", Command = info.FileName, Arguments = info.ArgumentList.ToArray() }));
         await Task.Delay(1000);
         var idleServer = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
-        await client.CallToolAsync("read_document", new Dictionary<string, object?> { ["path"] = path, ["startRow"] = 99990, ["rowCount"] = 10 });
+        await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = path, ["ranges"] = new[] { new RangeSelection("Data", "A99990:L99999") } });
         var activeServer = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
         var report = new
         {
@@ -187,7 +197,7 @@ public static class Verification
                 compressedBytes = new FileInfo(path).Length,
                 uncompressedBytes = Uncompressed(path),
                 sha256 = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(path))),
-                lookup = "Data rows 99990..99999; streaming scan, no cached index"
+                lookup = "read_ranges Data!A99990:L99999 in process; SHA-256 before and after, streaming scan, no cached index"
             },
             mcp = new
             {
