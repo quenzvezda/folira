@@ -76,6 +76,7 @@ try {
         $shipped = @($deps.libraries.Keys | Where-Object { $_ -eq $key -or $_ -eq "runtimepack.$key" }).Count -gt 0
         [pscustomobject]@{ package=$key; scope= $(if ($key -like 'Microsoft.Windows.SDK.NET.Ref/*') { 'two redistributable WinRT assemblies; SDK reference pack otherwise build-only' } elseif ($shipped) { 'runtime dependency' } elseif ($key -like 'Microsoft.NETCore.App.Host.*') { 'apphost template compiled into folira.exe' } else { 'restored dependency; may be reference/build-only' }); source=$source.kind; metadataSource=$metadata.metadataSource; license=$metadata.license; licenseUrl=$metadata.licenseUrl; copyright=$metadata.copyright; noticeFiles=@($metadata.noticeFiles | ForEach-Object name) }
     }
+    foreach ($entry in @($inventory | Where-Object source -NE 'nuget-package-folder')) { Write-Host "Inventory $($entry.package) [$($entry.source)]: licence '$($entry.license)'; notices $($entry.noticeFiles -join ', ')" }
     $inventory | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $destination 'dependencies.json') -Encoding utf8NoBOM
     # Hash every tracked and untracked source file reported by Git, including dirty content.
     # This binds a dirty candidate to reviewable bytes; it is not a signed attestation.
