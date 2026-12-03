@@ -174,6 +174,7 @@ public static class WritingVerification
         string? priorDisabled = Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE"); Environment.SetEnvironmentVariable("FOLIRA_DISABLE_OFFICE", "1");
         string noFormula = Path.Combine(directory, "no-office-formula.xlsx"); Error(await tools.CreateWorkbook(noFormula, Book(true)), "backend_unavailable"); Check(!File.Exists(noFormula), "unavailable recalculation cannot publish stale formula output"); Environment.SetEnvironmentVariable("FOLIRA_DISABLE_OFFICE", priorDisabled);
         await Protocol(directory);
+        await CheckpointVerification.RunAsync(Path.Combine(directory, "checkpoints"));
         if (office)
         {
             Environment.SetEnvironmentVariable("FOLIRA_DISABLE_OFFICE", "0");
