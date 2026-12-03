@@ -225,7 +225,7 @@ public static class RestructureVerification
     static async Task Protocol(string directory)
     {
         var start = Office.StartInfo("serve", "--root", directory);
-        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
+        await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions
         {
             Name = "Folira restructure test",
             Command = start.FileName,

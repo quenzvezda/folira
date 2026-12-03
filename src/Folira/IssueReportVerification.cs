@@ -342,7 +342,7 @@ public static class IssueReportVerification
     {
         var start = Office.StartInfo(["serve", "--root", root, .. extra]);
         environment["FOLIRA_DISABLE_OFFICE"] = "1";
-        return await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
+        return await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions
         {
             Name = "Folira reports test",
             Command = start.FileName,
