@@ -20,6 +20,7 @@ public static class FoundationVerification
     public static async Task RunAsync(string directory)
     {
         Directory.CreateDirectory(directory);
+        await LongPathVerification.RunAsync(Path.Combine(directory, "long-paths"));
         string root = Path.Combine(directory, "root"), sibling = Path.Combine(directory, "root-other");
         Fixture.Create(root, 100); Fixture.Create(sibling, 10);
         Check(new FilePolicy([Path.GetPathRoot(root)!]).Authorize(Path.Combine(root, "synthetic.xlsx")) == Path.Combine(root, "synthetic.xlsx"), "drive root separator boundary");

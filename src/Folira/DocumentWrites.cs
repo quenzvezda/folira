@@ -43,7 +43,7 @@ internal sealed class RevisionTarget : IDisposable
     struct Info { public uint Attributes; public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written; public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow; }
     public RevisionTarget(string path, string expected, long maxSourceBytes)
     {
-        var handle = CreateFile(path, 0x80010000, 0, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+        var handle = CreateFile(LongPath.Win32(path), 0x80010000, 0, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
         if (handle.IsInvalid) { handle.Dispose(); throw new IOException("Cannot exclusively lock revision target"); }
         try
         {
@@ -57,7 +57,7 @@ internal sealed class RevisionTarget : IDisposable
     }
     public void Checkpoint(string destination)
     {
-        byte[] name = Encoding.Unicode.GetBytes(destination);
+        byte[] name = Encoding.Unicode.GetBytes(LongPath.Win32(destination));
         int rootOffset = IntPtr.Size == 8 ? 8 : 4, lengthOffset = rootOffset + IntPtr.Size, nameOffset = lengthOffset + 4;
         IntPtr buffer = Marshal.AllocHGlobal(nameOffset + name.Length + 2);
         try
