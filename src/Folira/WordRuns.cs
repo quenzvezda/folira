@@ -9,6 +9,9 @@ namespace Folira;
 // same reported formatting are merged, and default-valued properties are omitted, so
 // the list stays close to the plain text size. Only direct run properties are
 // reported; formatting inherited from paragraph/character styles is not resolved.
+// Direct properties the writer cannot reproduce (colour, size, font, rStyle, ...) are
+// named in a read-only otherFormatting list so a read/replace round trip never drops
+// them silently; edit_word ignores that field.
 public sealed partial class WordReader
 {
     internal const int MaxRunsPerParagraph = 4000;
@@ -41,6 +44,8 @@ public sealed partial class WordReader
             var link = run.Ancestors(W + "hyperlink").FirstOrDefault(h => h.Ancestors().Contains(paragraph));
             if (link is not null)
                 Hyperlink(link, item);
+            if (OtherFormatting(properties, link is not null) is { Length: > 0 } other)
+                item["otherFormatting"] = other;
             if (runs.Count > 0 && SameFormatting(runs[^1], item))
                 runs[^1]["text"] = (string)runs[^1]["text"] + text;
             else
@@ -82,6 +87,41 @@ public sealed partial class WordReader
             item["unsupportedHyperlink"] = "missing or non-external hyperlink relationship; not writable by edit_word";
     }
 
+    // Run properties that need no otherFormatting marker: b/i/u are reported as flags;
+    // lang and noProof only steer proofing; bCs/iCs/szCs are the complex-script twins
+    // of b/i/sz (b/i are reported, a set sz is flagged itself, a lone szCs is treated
+    // as noise); rPrChange is a tracked-revision record, reported and refused elsewhere.
+    static readonly HashSet<string> RepresentedOrSilent = ["b", "i", "u", "lang", "noProof", "bCs", "iCs", "szCs", "rPrChange"];
+
+    // Direct run properties edit_word cannot reproduce, as sorted distinct local names.
+    // A non-single underline style is flagged as "u" because the writer only writes
+    // single underlines. On hyperlink runs the exact colour Folira writes for links is
+    // not flagged, so a Folira-written hyperlink round-trips clean.
+    static string[] OtherFormatting(XElement? properties, bool hyperlink)
+    {
+        if (properties is null)
+            return [];
+        var names = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var child in properties.Elements())
+        {
+            string name = child.Name.LocalName;
+            if (name == "u")
+            {
+                if ((string?)child.Attribute(W + "val") is not (null or "single" or "none") || child.Attributes().Any(a => a.Name != W + "val"))
+                    names.Add(name);
+            }
+            else if (hyperlink && name == "color" && child.Attributes().Count() == 1
+                && string.Equals((string?)child.Attribute(W + "val"), PackageWriter.HyperlinkColor, StringComparison.OrdinalIgnoreCase))
+                continue;
+            else if (!RepresentedOrSilent.Contains(name))
+                names.Add(name);
+        }
+        return [.. names];
+    }
+
     static bool SameFormatting(Dictionary<string, object> a, Dictionary<string, object> b)
-        => a.Count == b.Count && a.All(pair => pair.Key == "text" || b.TryGetValue(pair.Key, out var value) && Equals(value, pair.Value));
+        => a.Count == b.Count && a.All(pair => pair.Key == "text" || b.TryGetValue(pair.Key, out var value) && SameValue(value, pair.Value));
+
+    static bool SameValue(object a, object b)
+        => a is string[] left && b is string[] right ? left.SequenceEqual(right, StringComparer.Ordinal) : Equals(a, b);
 }

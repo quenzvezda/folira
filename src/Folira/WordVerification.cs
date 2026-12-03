@@ -225,6 +225,25 @@ public static class WordVerification
         Check(Items(tools.ReadWord(roundTrip, includeRuns: true))[1].GetProperty("runs").GetRawText() == originalRuns, "read/edit round trip preserves inline formatting and hyperlinks");
         Check(Part(roundTrip, "word/_rels/document.xml.rels").Root!.Elements().Count(r => ((string?)r.Attribute("Type"))!.EndsWith("/hyperlink")) == 2, "round trip reuses hyperlink relationships without duplicates");
 
+        // Direct formatting the writer cannot reproduce is named in otherFormatting.
+        string other = Path.Combine(directory, "runs-other.docx");
+        Data(await tools.CreateWord(other, new([new("paragraph", runs: [new("re"), new("d "), new("struck "), new("link", hyperlink: link)])])));
+        Modify(other, "word/document.xml", x =>
+        {
+            foreach (var run in x.Descendants(W + "r").Where(r => r.Value is "re" or "d "))
+                run.AddFirst(new XElement(W + "rPr", new XElement(W + "lang", new XAttribute(W + "val", "en-US")), new XElement(W + "color", new XAttribute(W + "val", "FF0000")), new XElement(W + "sz", new XAttribute(W + "val", "28"))));
+            x.Descendants(W + "r").Single(r => r.Value == "struck ").AddFirst(new XElement(W + "rPr", new XElement(W + "strike")));
+        });
+        var otherRuns = Items(tools.ReadWord(other, includeRuns: true))[0].GetProperty("runs").GetRawText();
+        var otherExpected = new List<Dictionary<string, object>>
+        {
+            new() { ["text"] = "red ", ["otherFormatting"] = new[] { "color", "sz" } },
+            new() { ["text"] = "struck ", ["otherFormatting"] = new[] { "strike" } },
+            new() { ["text"] = "link", ["underline"] = true, ["hyperlink"] = link },
+        };
+        bool otherMatches = otherRuns == JsonSerializer.Serialize(otherExpected);
+        Check(otherMatches, "otherFormatting flags colour/size and strike runs, merges identically flagged runs, keeps differently flagged runs apart and leaves Folira hyperlinks clean" + (otherMatches ? "" : " (actual " + otherRuns + ")"));
+
         string replaced = Path.Combine(directory, "runs-plain.docx");
         Data(await tools.EditWord(created, replaced, Revision(created), [new(L(2), new("paragraph", "No links now"))]));
         Check(!Part(replaced, "word/_rels/document.xml.rels").Root!.Elements().Any(r => ((string?)r.Attribute("Type"))!.EndsWith("/hyperlink")), "unused hyperlink relationships are pruned");
@@ -473,5 +492,18 @@ public static class WordVerification
         }));
         var read = Data(await client.CallToolAsync("read_word", new Dictionary<string, object?> { ["path"] = output, ["includeRuns"] = true })).GetProperty("result").GetProperty("items");
         Check(read.GetArrayLength() == 3 && read[0].GetProperty("text").GetString() == "Legacy replace shape" && read[2].GetProperty("text").GetString() == "Inserted over JSON" && read[1].GetProperty("runs")[1].GetProperty("hyperlink").GetString() == "https://example.invalid/sdk", "JSON edits keep the legacy shape and accept actions and runs");
+
+        // otherFormatting is read-only: a read run passed back over JSON binds with the
+        // field ignored (unknown members are skipped), and nothing of it is written.
+        string echoed = Path.Combine(directory, "sdk-word-echo.docx");
+        Data(await client.CallToolAsync("edit_word", new Dictionary<string, object?>
+        {
+            ["path"] = output,
+            ["outputPath"] = echoed,
+            ["expectedRevision"] = Revision(output),
+            ["edits"] = new object[] { new { locator = L(1), replacement = new { type = "paragraph", runs = new object[] { new { text = "Red", bold = true, otherFormatting = new[] { "color", "sz" } } } } } },
+        }));
+        var echoedRuns = Data(await client.CallToolAsync("read_word", new Dictionary<string, object?> { ["path"] = echoed, ["includeRuns"] = true })).GetProperty("result").GetProperty("items")[0].GetProperty("runs").GetRawText();
+        Check(echoedRuns == "[{\"text\":\"Red\",\"bold\":true}]", "edit_word ignores read-only otherFormatting on input runs");
     }
 }

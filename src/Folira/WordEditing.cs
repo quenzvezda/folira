@@ -5,6 +5,8 @@ using System.Xml.Linq;
 namespace Folira;
 
 // Lower-case property names are intentional: the MCP input schema and JSON agree.
+// Read-only fields from read_word runs (otherFormatting, unsupportedHyperlink) are not
+// members, so the SDK's JSON binding skips them when a read run is passed back.
 public record WordRun(string text, bool bold = false, bool italic = false, bool underline = false, string? hyperlink = null);
 
 // Word block edits (replace/delete/insertBefore/insertAfter), inline run authoring and
@@ -14,7 +16,7 @@ public static partial class PackageWriter
 {
     internal const int MaxRunsPerBlock = 1000;
     internal const int MaxHyperlinkLength = 2048;
-    const string HyperlinkColor = "0563C1";
+    internal const string HyperlinkColor = "0563C1";
     static readonly string[] WordEditActions = ["replace", "delete", "insertBefore", "insertAfter"];
 
     static FoliraException InvalidWordInput(string message)
