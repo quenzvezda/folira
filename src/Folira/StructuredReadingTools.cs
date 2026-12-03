@@ -50,17 +50,18 @@ public partial class Tools
         foreach (var item in read(w))
             yield return item;
     }
-    [McpServerTool(Name = "read_word"), Description("Read selected DOCX main-body blocks: headings with explicit/style outline levels, paragraphs with text, structural tables and embedded image metadata. Locators are stable within returned revision. startBlock/count choose physical body blocks; count 1..1000. Headers/footers/layout excluded; unsupported blocks marked. Original PNG/JPEG extraction is separate from page rendering.")]
-    public CallToolResult ReadWord(string path, int startBlock = 1, int count = 100, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "read_word"), Description("Read selected DOCX main-body blocks: headings with explicit/style outline levels (basedOn chain resolved), paragraphs with text, structural tables and embedded image metadata. Locators are stable within returned revision. startBlock/count choose physical body blocks; count 1..1000. includeRuns=true adds merged inline runs {text,bold,italic,underline,hyperlink} (direct run properties) to paragraphs/headings for formatting-preserving edits. Headers/footers/notes/comments via read_word_parts; layout excluded; unsupported blocks marked. Original PNG/JPEG extraction is separate from page rendering.")]
+    public CallToolResult ReadWord(string path, int startBlock = 1, int count = 100, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, bool includeRuns = false)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "word",
             startBlock,
-            count
-        }, ["Main-body XML extraction is not a complete visual representation; headers/footers/footnotes/endnotes/comments omitted", "Deleted revision text omitted and revision markers reported; fields not evaluated; numbering/styles not fully resolved", "Heading outline resolves direct paragraph or direct style properties; based-on style inheritance unsupported", "Drawings expose original embedded image metadata; external targets never fetched; tables remain structural"], cancellationToken, p => WordItems(p, startBlock, count, cancellationToken));
-    static IEnumerable<object> WordItems(string path, int start, int count, CancellationToken ct)
+            count,
+            includeRuns
+        }, ["Main-body XML extraction is not a complete visual representation; headers/footers/footnotes/endnotes/comments are read separately with read_word_parts", "Deleted revision text omitted and revision markers reported; fields not evaluated; numbering not resolved", "Heading outline resolves direct paragraph properties, then the paragraph (or default) style and its basedOn chain; cyclic or deeper-than-16 chains are marked in unsupported and not treated as headings", includeRuns ? "Runs report direct bold/italic/underline and external hyperlink targets only; style-inherited formatting is not resolved" : "Inline formatting omitted; use includeRuns=true before replacing formatted paragraphs", "Drawings expose original embedded image metadata; external targets never fetched; tables remain structural"], cancellationToken, p => WordItems(p, startBlock, count, cancellationToken, includeRuns));
+    static IEnumerable<object> WordItems(string path, int start, int count, CancellationToken ct, bool includeRuns = false)
     {
-        using var w = new WordReader(path);
+        using var w = new WordReader(path) { IncludeRuns = includeRuns };
         foreach (var item in w.Blocks(start, count, ct))
             yield return item;
     }

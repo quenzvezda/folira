@@ -6,12 +6,17 @@ using static Folira.ReadingPackage;
 
 namespace Folira;
 
-public sealed class WordReader : IDisposable
+public sealed partial class WordReader : IDisposable
 {
     readonly ZipArchive zip;
     readonly XDocument document;
     readonly List<XElement> rels;
-    readonly Dictionary<string, int?> outlines = [];
+    // Part whose relationships resolve images/hyperlinks for the blocks being read.
+    // Main-body reads use word/document.xml; read_word_parts switches per part.
+    string partName = "word/document.xml";
+    List<XElement> partRels;
+    /// <summary>Adds a merged inline run list to paragraph/heading blocks.</summary>
+    public bool IncludeRuns { get; init; }
     public WordReader(string path)
     {
         Kind(path, ".docx");
@@ -21,9 +26,9 @@ public sealed class WordReader : IDisposable
             document = Load(zip, "word/document.xml");
             if (document.Root?.Name != W + "document") throw Unsupported("Word namespace/root is outside the supported transitional OpenXML subset.");
             rels = Relationships(zip, "word/document.xml");
+            partRels = rels;
             if (zip.GetEntry("word/styles.xml") is not null)
-                foreach (var s in Load(zip, "word/styles.xml").Descendants(W + "style"))
-                    outlines[(string?)s.Attribute(W + "styleId") ?? ""] = (int?)s.Element(W + "pPr")?.Element(W + "outlineLvl")?.Attribute(W + "val");
+                LoadStyles(Load(zip, "word/styles.xml"));
         }
         catch { zip.Dispose(); throw; }
     }
@@ -33,11 +38,13 @@ public sealed class WordReader : IDisposable
         foreach (var n in e.Descendants())
             if (!n.Ancestors(W + "del").Any())
             {
+                // Tab stops in pPr/tabs are layout definitions, not tab characters.
+                bool inRun = n.Parent?.Name == W + "r";
                 if (n.Name == W + "t")
                     result.Append(n.Value);
-                else if (n.Name == W + "tab")
+                else if (n.Name == W + "tab" && inRun)
                     result.Append('\t');
-                else if (n.Name == W + "br" || n.Name == W + "cr")
+                else if ((n.Name == W + "br" || n.Name == W + "cr") && inRun)
                     result.Append('\n');
                 if (result.Length > 64000)
                     throw Unsupported("Selected paragraph text exceeds 64000 characters.");
@@ -57,7 +64,7 @@ public sealed class WordReader : IDisposable
                 supported = false,
                 reason = "external/linked image; never fetched"
             };
-        var rel = rels.SingleOrDefault(r => (string?)r.Attribute("Id") == id);
+        var rel = partRels.SingleOrDefault(r => (string?)r.Attribute("Id") == id);
         if (rel is null)
             return new
             {
@@ -74,7 +81,7 @@ public sealed class WordReader : IDisposable
                 supported = false,
                 reason = "external relationship; never fetched"
             };
-        string part = Resolve("word/document.xml", rel);
+        string part = Resolve(partName, rel);
         var entry = zip.GetEntry(part) ?? throw new InvalidDataException("Image part missing");
         bool supported = ((string?)rel.Attribute("Type"))?.EndsWith("/image", StringComparison.Ordinal) == true && Path.GetExtension(part).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg";
         if (entry.Length > 8_000_000)
@@ -97,7 +104,9 @@ public sealed class WordReader : IDisposable
             supported,
             bytes = entry.Length,
             revision = hash,
-            semantics = supported ? "embedded original; extract with read_word_image and this document revision; not a rendered page" : "unsupported embedded image format; metadata only"
+            semantics = !supported ? "unsupported embedded image format; metadata only"
+                : partName == "word/document.xml" ? "embedded original; extract with read_word_image and this document revision; not a rendered page"
+                : "embedded original in a related part; metadata only (read_word_image extracts main-body images)"
         };
     }
     object Block(XElement node, string locator, int depth)
@@ -107,20 +116,22 @@ public sealed class WordReader : IDisposable
         if (node.Name == W + "p")
         {
             string? style = (string?)node.Element(W + "pPr")?.Element(W + "pStyle")?.Attribute(W + "val");
-            int? outline = (int?)node.Element(W + "pPr")?.Element(W + "outlineLvl")?.Attribute(W + "val") ?? (style is null ? null : outlines.GetValueOrDefault(style));
+            var (outline, styleProblem) = Outline(node);
             if (node.Descendants(A + "blip").Take(33).Count() > 32)
                 throw Unsupported("One paragraph has more than 32 drawing images.");
             var images = node.Descendants(A + "blip").Select((e, i) => Image(e, locator + "/image/" + (i + 1))).ToArray();
-            return new
+            var unsupported = node.Descendants().Where(e => e.Name.LocalName is "object" or "pict" or "fldChar" or "instrText" or "del" or "ins" or "smartTag" or "txbxContent" or "sdt").Select(e => e.Name.LocalName).Distinct();
+            var paragraph = new
             {
                 locator,
-                type = outline is >= 0 and <= 8 ? "heading" : "paragraph",
-                headingLevel = outline is >= 0 and <= 8 ? outline + 1 : null,
+                type = outline is not null ? "heading" : "paragraph",
+                headingLevel = outline + 1,
                 styleId = style,
                 text = ParagraphText(node),
                 images,
-                unsupported = node.Descendants().Where(e => e.Name.LocalName is "object" or "pict" or "fldChar" or "instrText" or "del" or "ins" or "smartTag" or "txbxContent" or "sdt").Select(e => e.Name.LocalName).Distinct().ToArray()
+                unsupported = (styleProblem is null ? unsupported : unsupported.Append(styleProblem)).ToArray()
             };
+            return IncludeRuns ? WithRuns(paragraph, node) : paragraph;
         }
         if (node.Name == W + "tbl")
         {
