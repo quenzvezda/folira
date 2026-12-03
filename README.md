@@ -8,12 +8,14 @@ Folira is a local Model Context Protocol (MCP) server for Excel and Word files o
 
 | Workflow | Capabilities |
 | --- | --- |
-| Inspect and compare | Read selected Excel ranges, look up rows by key or date, and compare saved values, formulas, or Word content. |
-| Create and revise | Create supported workbooks and documents, edit a working copy, and retain checkpoints for revision. |
-| Calculate and review | With desktop Excel or Word installed, recalculate Excel formulas, inspect native display values, preview Word pages or bounded Excel print areas, and export to PDF. |
+| Read and search Excel | Inspect sheets and structures, read selected ranges, find rows by key or date, search values without knowing the headers, and read notes and threaded comments. |
+| Read and search Word | Read body blocks with tables, runs and tracked changes, list the heading outline, search text, and read headers, footers, notes and comments. |
+| Compare | Compare saved values or effective formulas of two ranges, or the extracted content of two Word documents. |
+| Create and revise | Create workbooks and documents from structured input, then edit a working copy: cells, styles, validations, conditional formats and hyperlinks, appended rows and text replacements in Excel; blocks, table cells, in-place text and template placeholders in Word. Files saved by Excel or Word are supported within documented limits, and same-file revisions keep checkpoints. |
+| Calculate and review | With desktop Excel or Word installed, recalculate formulas, restructure sheets, rows and columns, inspect native display values, preview Word pages or Excel ranges, and export to PDF. |
 | Preview PDFs | Render selected PDF pages as images using Windows. |
 
-Folira targets saved `.xlsx` and `.docx` files and supports a bounded set of document features. Direct reads, supported formula-free authoring, and PDF previews run without starting Office. See the [tool reference](docs/TOOLS.md) for supported inputs and limits.
+Folira targets saved `.xlsx` and `.docx` files and supports a bounded set of document features. Direct reads, searches, comparisons, formula-free authoring and editing, and PDF previews run without starting Office. Tools carry MCP annotations that mark read-only and destructive operations. See the [tool reference](docs/TOOLS.md) for supported inputs and limits.
 
 ## Get started
 
