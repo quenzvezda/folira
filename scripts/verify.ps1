@@ -32,6 +32,8 @@ try {
     if ($LASTEXITCODE) { throw 'Restructure tests failed' }
     & $binaryPath deep-render-test (Join-Path $output 'deep-render') @native
     if ($LASTEXITCODE) { throw 'Deep render tests failed' }
+    & $binaryPath native-read-limit-test (Join-Path $output 'native-read-limit') @native
+    if ($LASTEXITCODE) { throw 'Native read limit tests failed' }
     & $binaryPath selftest (Join-Path $output 'smoke') @native
     if ($LASTEXITCODE) { throw 'Smoke test failed' }
     & $binaryPath benchmark (Join-Path $output 'baseline') @native

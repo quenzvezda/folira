@@ -101,7 +101,7 @@ public sealed partial class NativeExcel : IDisposable
         // ReadLine has a bounded trusted producer (our child); the response cap is checked
         // before deserialization and no document payload is logged.
         string? line = await worker!.StandardOutput.ReadLineAsync();
-        if (line is null || line.Length > Contract.MaxJsonBytes) throw Error("worker_protocol_failed", "Native worker exited or exceeded its protocol limit.");
+        if (line is null || line.Length > NativeReadLimits.MaxWorkerLineBytes) throw Error("worker_protocol_failed", "Native worker exited or exceeded its protocol limit.");
         return JsonDocument.Parse(line).RootElement.Clone();
     }
     async Task StartAsync()
@@ -186,7 +186,8 @@ public sealed partial class NativeExcel : IDisposable
     {
         ReadingPackage.Kind(path, ".xlsx");
         var rect = ReadingPackage.Rectangle(range);
-        if ((long)(rect.C2 - rect.C1 + 1) * (rect.R2 - rect.R1 + 1) > 200 || sheet.Length is < 1 or > 128) throw new ArgumentException("Native selection max 200 cells");
+        if (sheet.Length is < 1 or > 128) throw new ArgumentException("Native sheet name length");
+        NativeReadLimits.Check((long)(rect.C2 - rect.C1 + 1) * (rect.R2 - rect.R1 + 1), appearance, outputPath is not null);
         string? destination = outputPath is null ? null : policy.Authorize(outputPath);
         if (destination is not null && (!Path.GetExtension(destination).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) || destination.Equals(policy.Authorize(path), StringComparison.OrdinalIgnoreCase))) throw new ArgumentException("Output must be a different .xlsx path");
         if (!await Office.Lane.WaitAsync(0, ct)) throw Error("native_busy", "Another native operation is running.");
@@ -347,7 +348,7 @@ public partial class Tools
 {
     readonly NativeExcel nativeExcel = new(policy);
     readonly NativeReadCache nativeReadCache = new();
-    [McpServerTool(Name = "read_native_range"), Description("Optional Excel native Value2/display inspection; starts owned Excel only on demand. Manual-calculation immutable snapshots, at most 2 cached source workbooks, 30-second idle shutdown; source rehashed on each call, no source locks between calls. Max 200 selected cells. Default format compact moves shared semantics/dimensions to native.schema; detailed preserves full cell fields. skipBlanks is opt-in. pageSize1..200/maxPageBytes1024..220000(default20000) bound returned items; continuations reuse the first observation for up to 120 seconds if retained, recheck source revision, and never start Excel. Repeat every query option unchanged. appearance adds displayed text/effective format/merge/view. numberFormatHints=true adds base Excel number format and supported date/time interpretations for numeric cells without requiring appearance. Formula results may be stale; use recalculate_workbook for fresh internal calculation.")]
+    [McpServerTool(Name = "read_native_range"), Description("Optional Excel native Value2/display inspection; starts owned Excel only on demand. Manual-calculation immutable snapshots, at most 2 cached source workbooks, 30-second idle shutdown; source rehashed on each call, no source locks between calls. Max 5000 selected cells (1000 with appearance). Default format compact moves shared semantics/dimensions to native.schema; detailed preserves full cell fields. skipBlanks is opt-in. pageSize1..200/maxPageBytes1024..220000(default20000) bound returned items; continuations reuse the first observation for up to 120 seconds if retained, recheck source revision, and never start Excel. Repeat every query option unchanged. appearance adds displayed text/effective format/merge/view. numberFormatHints=true adds base Excel number format and supported date/time interpretations for numeric cells without requiring appearance. Formula results may be stale; use recalculate_workbook for fresh internal calculation.")]
     public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, string format = "compact", bool skipBlanks = false, int pageSize = 200, int maxPageBytes = 20000, string? continuation = null, bool numberFormatHints = false)
     {
         string id = Guid.NewGuid().ToString("N");
