@@ -42,13 +42,13 @@ public partial class Tools
                 InterpretationStatus = "For an uninterpreted number with omitted status: numeric; display formatting not applied."
             } : null
         });
-    [McpServerTool(Name = "read_comments"), Description("Read legacy XLSX comments as notes with authors/cell locators and flattened rich text. Explicitly reports threaded-comment relationships as unsupported; never treats a threaded conversation as a legacy note.")]
+    [McpServerTool(Name = "read_comments"), Description("Read legacy XLSX comments as notes with authors/cell locators and flattened rich text, and threaded comments as conversations: root then replies in stored order with thread id, author display names resolved through the persons part, stored timestamps and resolved (done) state. Excel's legacy placeholder note for a reported thread is not reported twice; unreadable threaded parts are reported as unsupported.")]
     public CallToolResult ReadComments(string path, string sheet, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "comments",
             sheet
-        }, ["Legacy note text/author only; rich styling and VML appearance omitted", "Threaded comments/persons/conversation resolution unsupported and reported"], cancellationToken, p => WorkbookItems(p, w => w.Comments(sheet, cancellationToken)));
+        }, ["Legacy note text/author only; rich styling and VML appearance omitted", "Threaded comments: plain text, stored dT timestamps without asserted timezone, mentions not resolved; a legacy note naming a reported thread (author tc={id} or xr:uid) on the same cell is treated as Excel's placeholder and omitted"], cancellationToken, p => WorkbookItems(p, w => w.Comments(sheet, cancellationToken)));
     static IEnumerable<object> WorkbookItems(string path, Func<WorkbookReader, IEnumerable<object>> read)
     {
         using var w = new WorkbookReader(path);

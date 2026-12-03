@@ -67,7 +67,7 @@ public static class ReadingVerification
         Check(duplicates[0].GetProperty("status").GetString() == "duplicate_key" && duplicates[0].GetProperty("matchCount").GetInt32() == 2, "duplicate key count known before row pagination");
         Check(Items(tools.FindRows(x, ["Data"], "Missing", "CASE-001", ["Status"]))[0].GetProperty("status").GetString() == "header_not_found", "missing header explicit");
         var comments = Items(tools.ReadComments(x, "Data"));
-        Check(comments.GetArrayLength() == 2 && comments[0].GetProperty("type").GetString() == "legacy_note" && comments[0].GetProperty("text").GetString() == "Review note" && comments[1].GetProperty("supported").GetBoolean() == false, "legacy notes distinct from unsupported threaded comments");
+        Check(comments.GetArrayLength() == 2 && comments[0].GetProperty("type").GetString() == "legacy_note" && comments[0].GetProperty("text").GetString() == "Review note" && comments[1].GetProperty("type").GetString() == "threaded_comment" && comments[1].GetProperty("supported").GetBoolean() && comments[1].GetProperty("text").GetString() == "Threaded synthetic text" && comments[1].GetProperty("authorStatus").GetString() == "persons_part_absent", "legacy notes distinct from threaded comments");
         RangeSelection[] ranges = [new("Data", "A2:C3"), new("Shifted", "B4:D5")];
         string? cursor = null;
         var locators = new List<string>();
