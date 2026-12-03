@@ -386,9 +386,10 @@ public static class RestructureVerification
             Check(cached == 1, "restructure with two cached snapshots evicts one and succeeds");
             Error(await tools.RestructureWorkbook(working, working, revision, Ops(new RestructureOperation("insertRows", sheet: "Data", row: 2)), overwrite: true), "stale_revision", "stale same-copy revision refused");
 
-            // Informational: whether the targeted OpenXML editor accepts a native-saved package.
-            var followUp = await tools.EditWorkbook(inserted, Path.Combine(directory, "edited-after-restructure.xlsx"), Revision(inserted), new([new("Data", [new("A2", text: "EDITED")])]));
-            Console.WriteLine("INFO: edit_workbook on a restructured output -> " + (followUp.IsError == true ? "refused: " + followUp.Content.OfType<TextContentBlock>().First().Text : "accepted"));
+            // The targeted OpenXML editor accepts the Excel-saved package (excel-edit-test covers more).
+            string followUp = Path.Combine(directory, "edited-after-restructure.xlsx");
+            Data(await tools.EditWorkbook(inserted, followUp, Revision(inserted), new([new("Data", [new("A2", text: "EDITED")])])));
+            Check(Cells(followUp, "Data", "A2")["A2"].Value == "EDITED" && Cells(followUp, "Summary", "B1")["B1"].Value == "100", "edit_workbook accepts and recalculates a restructured (Excel-saved) output");
 
             var close = Data(await tools.CloseNativeSession());
             Check(close.GetProperty("lastCleanup").GetString() == "graceful" && identities.All(i => i.Exited()), "explicit close leaves no owned Excel behind");

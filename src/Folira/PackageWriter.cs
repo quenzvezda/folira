@@ -111,7 +111,7 @@ public static partial class PackageWriter
         var allowed = names.Split(' ').ToHashSet(StringComparer.Ordinal);
         if (root.DescendantsAndSelf().Any(e => e.Name.Namespace != ns || !allowed.Contains(e.Name.LocalName))) Refuse("Unsupported editing element in " + root.Name.LocalName + ".");
     }
-    public static void Workbook(string? source, string output, WorkbookInput input, bool edit)
+    public static IReadOnlyList<string> Workbook(string? source, string output, WorkbookInput input, bool edit)
     {
         ArgumentNullException.ThrowIfNull(input); Preset(input.preset);
         Require(input.sheets is { Length: > 0 and <= 20 }, "Supply 1..20 sheets");
@@ -120,7 +120,8 @@ public static partial class PackageWriter
         Require(input.sheets.SelectMany(s => s.cells ?? []).Sum(c => (long)(c.text?.Length ?? 0) + (c.formula?.Length ?? 0) + (c.style?.numberFormat?.Length ?? 0) + (c.style?.font?.Length ?? 0)) <= 1_000_000, "Workbook request text/formulas/style strings max1million characters");
         foreach (var c in input.sheets.SelectMany(s => s.cells ?? []))
             Require((c.text?.Length ?? 0) <= 32767 && (c.formula?.Length ?? 0) <= 8192, "Excel cell text max32767 and formulas max8192 characters");
-        var parts = Package(source, true);
+        var parts = WorkbookPackage(source);
+        var original = new Dictionary<string, byte[]>(parts, StringComparer.Ordinal);
         if (source is null)
         {
             Base(parts, "xl/workbook.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml");
@@ -128,24 +129,17 @@ public static partial class PackageWriter
             Put(parts, "xl/_rels/workbook.xml.rels", Doc(E(P, "Relationships")));
         }
         var workbook = Get(parts, "xl/workbook.xml");
-        Known(workbook.Root!, S, "workbook fileVersion workbookPr bookViews workbookView sheets sheet calcPr");
+        ValidateWorkbookForEdit(workbook);
         var rels = Get(parts, "xl/_rels/workbook.xml.rels");
         // Array/data-table/attributed formulas cannot safely be changed as individual cells.
         // Well-formed shared groups whose follower text is derivable stay, untouched (see RefuseTouched).
-        foreach (var name in parts.Keys.Where(n => Regex.IsMatch(n, @"^xl/worksheets/sheet[0-9]+\.xml$")).ToArray())
-        {
-            var sheet = Get(parts, name);
-            Known(sheet.Root!, S, "worksheet dimension sheetViews sheetView pane selection sheetFormatPr cols col sheetData row c f v is t r rPr b i u strike sz color rFont family scheme autoFilter filterColumn filters filter customFilters customFilter tableParts tablePart pageMargins printOptions pageSetup headerFooter oddHeader oddFooter evenHeader evenFooter");
-            SharedFormulaEditing.ValidateForEdit(sheet);
-        }
-        foreach (var tablePart in parts.Keys.Where(n => n.StartsWith("xl/tables/")))
-        {
-            var table = Get(parts, tablePart).Root!;
-            Known(table, S, "table autoFilter tableColumns tableColumn tableStyleInfo");
-            if ((int?)table.Attribute("headerRowCount") is 0 || (int?)table.Attribute("totalsRowCount") is > 0) Refuse("Headerless/total-row tables are outside supported editing scope");
-        }
-        if (parts.ContainsKey("xl/styles.xml")) Known(Get(parts, "xl/styles.xml").Root!, S, "styleSheet numFmts numFmt fonts font sz color name b i u strike outline shadow vertAlign family charset scheme fills fill patternFill fgColor bgColor borders border left right top bottom diagonal vertical horizontal start end cellStyleXfs xf alignment protection cellXfs cellStyles cellStyle dxfs dxf tableStyles tableStyle tableStyleElement colors indexedColors rgbColor mruColors");
+        // Other worksheet content is carried unchanged (see WorkbookEditing.cs).
+        foreach (var name in WorksheetParts(parts))
+            ValidateWorksheetForEdit(Get(parts, name));
+        if (parts.ContainsKey("xl/styles.xml") && Get(parts, "xl/styles.xml").Root?.Name != S + "styleSheet") Refuse("Styles part is outside the transitional SpreadsheetML namespace.");
         var styles = new WorkbookStyles(parts, rels, input.preset);
+        bool formulasChanged = false, inlineText = false, validations = false;
+        int sharedStringDelta = 0;
         int sheetIndex = 1, tableIndex = 1;
         while (parts.ContainsKey($"xl/worksheets/sheet{sheetIndex}.xml")) sheetIndex++;
         while (parts.ContainsKey($"xl/tables/table{tableIndex}.xml")) tableIndex++;
@@ -171,21 +165,15 @@ public static partial class PackageWriter
             else
             {
                 string id = (string)entry.Attribute(R + "id")!;
-                part = ReadingPackage.Resolve("xl/workbook.xml", rels.Root!.Elements().Single(r => (string?)r.Attribute("Id") == id));
+                var relation = rels.Root!.Elements().Single(r => (string?)r.Attribute("Id") == id);
+                if (RelationshipKind(relation) != "worksheet") Refuse("Sheet '" + request.name + "' is a chart or dialog sheet; only worksheets are editable.");
+                part = ReadingPackage.Resolve("xl/workbook.xml", relation);
                 sheet = Get(parts, part);
             }
-            var data = sheet.Root!.Element(S + "sheetData")!;
-            foreach (var relation in parts.ContainsKey(ReadingPackage.Rels(part)) ? Get(parts, ReadingPackage.Rels(part)).Root!.Elements().ToArray() : [])
-            {
-                if ((string?)relation.Attribute("Type") != Relationship + "table") Refuse("Unknown worksheet relationship");
-                var table = Get(parts, ReadingPackage.Resolve(part, relation)).Root!;
-                var rectangle = ReadingPackage.Rectangle((string)table.Attribute("ref")!);
-                foreach (var change in request.cells!)
-                {
-                    var a = ReadingPackage.Address(change.address);
-                    if (a.Row == rectangle.R1 && a.Col >= rectangle.C1 && a.Col <= rectangle.C2 && (change.clear || change.text is not null || change.number is not null || change.boolean is not null || change.formula is not null)) Refuse("Table header content edits require coordinated column renaming and are currently refused; header style edits are supported");
-                }
-            }
+            var data = sheet.Root!.Element(S + "sheetData") ?? throw new InvalidDataException("Worksheet without sheetData");
+            int sharedBefore = SharedStringReferences(sheet);
+            RefuseUnsafeTargets(parts, part, sheet, request.cells!);
+            validations |= sheet.Root.Element(S + "dataValidations") is not null || sheet.Descendants().Any(e => e.Name.LocalName == "dataValidations");
             SharedFormulaEditing.RefuseTouched(sheet, request.cells!.Select(c => c.address));
             foreach (var cell in request.cells!)
             {
@@ -198,6 +186,8 @@ public static partial class PackageWriter
                 var row = data.Elements(S + "row").SingleOrDefault(r => (int?)r.Attribute("r") == address.Row);
                 if (row is null) { row = E(S, "row", new XAttribute("r", address.Row)); var next = data.Elements(S + "row").FirstOrDefault(r => (int?)r.Attribute("r") > address.Row); if (next is null) data.Add(row); else next.AddBeforeSelf(row); }
                 var existing = row.Elements(S + "c").SingleOrDefault(c => (string?)c.Attribute("r") == cell.address);
+                if (HasValue(cell)) { formulasChanged |= formula is not null || existing?.Element(S + "f") is not null; inlineText |= cell.text is not null; }
+                if (existing is null) WidenSpans(row, address.Col);
                 if (cell.style is not null && existing?.Attribute("s") is null &&
                     (row.Attribute("s") is not null || sheet.Root.Element(S + "cols")?.Elements(S + "col").Any(c => c.Attribute("style") is not null && (int)c.Attribute("min")! <= address.Col && (int)c.Attribute("max")! >= address.Col) == true))
                     Refuse("Style overlays on cells inheriting row/column styles are outside validated support; value-only edits preserve inheritance.");
@@ -271,14 +261,19 @@ public static partial class PackageWriter
                 tableParts.Add(E(S, "tablePart", new XAttribute(R + "id", tid))); tableParts.SetAttributeValue("count", tableParts.Elements().Count());
             }
             if (tableRels.Root!.HasElements) Put(parts, tableRelationshipsName, tableRels);
-            sheet.Root.Element(S + "dimension")?.Remove();
-            Put(parts, part, sheet);
+            UpdateDimension(sheet, request.cells!.Where(HasValue).Select(c => c.address));
+            sharedStringDelta += SharedStringReferences(sheet) - sharedBefore;
+            PutCompact(parts, part, sheet);
         }
-        // Calculation chain is invalid after edits; successful native recalc rebuilds caches.
-        parts.Remove("xl/calcChain.xml"); rels.Root!.Elements().Where(r => ((string?)r.Attribute("Type"))?.EndsWith("/calcChain") == true).Remove();
-        var types = Get(parts, "[Content_Types].xml"); types.Root!.Elements().Where(e => (string?)e.Attribute("PartName") == "/xl/calcChain.xml").Remove(); Put(parts, "[Content_Types].xml", types);
+        // A calculation chain listing a cell without a formula makes Excel repair the file, so
+        // it is removed when formulas are added or removed; Excel rebuilds it on recalculation.
+        bool chainRemoved = formulasChanged && parts.ContainsKey("xl/calcChain.xml");
+        if (formulasChanged) RemoveCalculationChain(parts, rels);
+        AdjustSharedStringCount(parts, rels, sharedStringDelta);
         styles.Save(); Put(parts, "xl/workbook.xml", workbook); Put(parts, "xl/_rels/workbook.xml.rels", rels);
+        RestoreUnchangedParts(original, parts);
         Save(output, parts);
+        return source is null ? [] : CarriedContentNotes(parts, chainRemoved, inlineText && parts.Keys.Any(n => n.EndsWith("sharedStrings.xml", StringComparison.OrdinalIgnoreCase)), validations);
     }
 
     public static void TransferCalculation(string staged, string calculated)
@@ -307,6 +302,8 @@ public static partial class PackageWriter
             if (!formulas.Keys.ToHashSet().SetEquals(results.Keys)) Refuse("Native calculation changed formula topology; cache transplant refused.");
             // Shared groups may be regrouped by Excel; compare effective (derived) formula text.
             var expectedFormulas = SharedFormulaEditing.EffectiveFormulas(before); var savedFormulas = SharedFormulaEditing.EffectiveFormulas(after);
+            // Sheets whose caches are already current keep their original bytes.
+            bool changed = false;
             foreach (var cell in formulas)
             {
                 var calculatedCell = results[cell.Key];
@@ -314,13 +311,14 @@ public static partial class PackageWriter
                 string? type = (string?)calculatedCell.Attribute("t");
                 if (type is not (null or "n" or "b" or "e" or "str")) Refuse("Unsupported formula cache type after native calculation.");
                 var value = calculatedCell.Element(S + "v"); if (value is null) Refuse("Native calculation did not save a formula cache.");
+                changed |= (string?)cell.Value.Attribute("t") != type || cell.Value.Elements(S + "v").Count() != 1 || cell.Value.Element(S + "v")!.Value != value!.Value;
                 cell.Value.SetAttributeValue("t", type); cell.Value.Elements(S + "v").Remove(); cell.Value.Add(new XElement(value!));
             }
-            if (formulas.Count > 0) updates.Add(pair.Value, before);
+            if (changed) updates.Add(pair.Value, before);
         }
         original.Dispose(); fresh.Dispose();
         using var target = ZipFile.Open(staged, ZipArchiveMode.Update);
-        foreach (var update in updates) { target.GetEntry(update.Key)!.Delete(); using var output = target.CreateEntry(update.Key).Open(); update.Value.Save(output); }
+        foreach (var update in updates) { target.GetEntry(update.Key)!.Delete(); using var output = target.CreateEntry(update.Key).Open(); update.Value.Save(output, SaveOptions.DisableFormatting); }
     }
 
     sealed class WorkbookStyles
@@ -330,13 +328,21 @@ public static partial class PackageWriter
         {
             this.parts = parts; this.preset = preset;
             document = parts.ContainsKey("xl/styles.xml") ? Get(parts, "xl/styles.xml") : Doc(E(S, "styleSheet", E(S, "fonts", new XAttribute("count", 1), E(S, "font", E(S, "sz", new XAttribute("val", 11)), E(S, "name", new XAttribute("val", "Calibri")))), E(S, "fills", new XAttribute("count", 2), E(S, "fill", E(S, "patternFill", new XAttribute("patternType", "none"))), E(S, "fill", E(S, "patternFill", new XAttribute("patternType", "gray125")))), E(S, "borders", new XAttribute("count", 1), E(S, "border", E(S, "left"), E(S, "right"), E(S, "top"), E(S, "bottom"), E(S, "diagonal"))), E(S, "cellStyleXfs", new XAttribute("count", 1), E(S, "xf", new XAttribute("numFmtId", 0), new XAttribute("fontId", 0), new XAttribute("fillId", 0), new XAttribute("borderId", 0))), E(S, "cellXfs", new XAttribute("count", 1), E(S, "xf", new XAttribute("numFmtId", 0), new XAttribute("fontId", 0), new XAttribute("fillId", 0), new XAttribute("borderId", 0), new XAttribute("xfId", 0))), E(S, "cellStyles", new XAttribute("count", 1), E(S, "cellStyle", new XAttribute("name", "Normal"), new XAttribute("xfId", 0), new XAttribute("builtinId", 0)))));
-            AddRel(rels, "styles", "styles.xml"); Content(parts, "xl/styles.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml");
+            // Styles are always xl/styles.xml here; another location would leave cells pointing
+            // at a different part than the one extended, and a second relationship is invalid.
+            var existing = rels.Root!.Elements().Where(r => (string?)r.Attribute("Type") == Relationship + "styles").ToArray();
+            if (existing.Any(r => ReadingPackage.Resolve("xl/workbook.xml", r) != "xl/styles.xml") || existing.Length > 1) Refuse("The workbook styles part is not the single xl/styles.xml part supported by targeted editing.");
+            if (existing.Length == 0) AddRel(rels, "styles", "styles.xml");
+            Content(parts, "xl/styles.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml");
         }
+        static readonly string[] order = ["numFmts", "fonts", "fills", "borders", "cellStyleXfs", "cellXfs", "cellStyles", "dxfs", "tableStyles", "colors", "extLst"];
         XElement Collection(string name)
         {
             var node = document.Root!.Element(S + name); if (node is not null) return node;
             node = E(S, name, new XAttribute("count", 0));
-            if (name == "numFmts") document.Root.AddFirst(node); else document.Root.Add(node); return node;
+            // Insert in schema order so an existing extLst or dxfs stays after new collections.
+            var later = document.Root.Elements().FirstOrDefault(e => Array.IndexOf(order, e.Name.LocalName) > Array.IndexOf(order, name));
+            if (later is null) document.Root.Add(node); else later.AddBeforeSelf(node); return node;
         }
         int Add(string collection, XElement element)
         {
