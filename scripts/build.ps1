@@ -1,9 +1,11 @@
 param([string]$Output = 'artifacts/publish/win-x64')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+# Resolve against the caller's PowerShell location before moving to the repository;
+# [IO.Path]::GetFullPath alone would use the process start directory instead.
+$destination = [IO.Path]::GetFullPath($Output, (Get-Location -PSProvider FileSystem).ProviderPath)
 Push-Location $repo
 try {
-    $destination = [IO.Path]::GetFullPath($Output)
     if (Test-Path -LiteralPath $destination) { throw 'Build output must be absent; choose a fresh directory to avoid stale distribution files.' }
     dotnet restore src/Folira/Folira.csproj -r win-x64 --locked-mode
     if ($LASTEXITCODE) { throw 'Restore failed' }

@@ -227,7 +227,7 @@ public static class WritingVerification
     static async Task Protocol(string directory)
     {
         var start = Office.StartInfo("serve", "--root", directory);
-        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira M4 test", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
+        await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira M4 test", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
         var list = await client.ListToolsAsync();
         Check(new[] { "create_workbook", "create_word", "create_working_copy", "edit_workbook", "edit_word" }.All(n => list.Any(t => t.Name == n)), "official SDK discovers all M4 tools");
         var tool = list.Single(t => t.Name == "create_workbook");

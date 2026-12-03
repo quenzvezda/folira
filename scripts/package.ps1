@@ -1,6 +1,9 @@
 param([string]$Output = '', [string]$Zip = '', [switch]$Force, [switch]$AllowDirty)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+# Relative -Zip/-Output values (and their defaults) resolve against the caller's
+# PowerShell location, captured before moving to the repository.
+$callerLocation = (Get-Location -PSProvider FileSystem).ProviderPath
 Push-Location $repo
 try {
     $sourceStatus = @(git status --porcelain --untracked-files=all)
@@ -9,10 +12,11 @@ try {
     [xml]$project = Get-Content src/Folira/Folira.csproj
     $version = [string]$project.Project.PropertyGroup.Version
     if (-not $Zip) { $Zip = "artifacts/folira-$version-win-x64.zip" }
-    $archive = [IO.Path]::GetFullPath($Zip)
+    $archive = [IO.Path]::GetFullPath($Zip, $callerLocation)
     $hashFile = $archive + '.sha256'
     if (((Test-Path -LiteralPath $archive) -or (Test-Path -LiteralPath $hashFile)) -and -not $Force) { throw 'Package or checksum already exists; use a new destination or explicit -Force.' }
     if (-not $Output) { $Output = 'artifacts/publish/package-' + [guid]::NewGuid().ToString('N') }
+    $Output = [IO.Path]::GetFullPath($Output, $callerLocation)
     & (Join-Path $PSScriptRoot 'build.ps1') -Output $Output
     $stage = Join-Path (Split-Path -Parent $archive) ([IO.Path]::GetFileNameWithoutExtension($archive) + '.' + [guid]::NewGuid().ToString('N') + '.zip')
     New-Item -ItemType Directory -Force (Split-Path -Parent $archive) | Out-Null

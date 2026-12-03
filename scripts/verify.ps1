@@ -1,9 +1,11 @@
 param([string]$Binary = 'artifacts/publish/win-x64/folira.exe', [switch]$Office)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+# Resolve against the caller's PowerShell location before moving to the repository;
+# [IO.Path]::GetFullPath alone would use the process start directory instead.
+$binaryPath = [IO.Path]::GetFullPath($Binary, (Get-Location -PSProvider FileSystem).ProviderPath)
 Push-Location $repo
 try {
-    $binaryPath = [IO.Path]::GetFullPath($Binary)
     $output = Join-Path $repo ('artifacts/check-' + [guid]::NewGuid().ToString('N'))
     $native = @(); if ($Office) { $native = @('--office') }
     & $binaryPath access-test (Join-Path $output 'access')

@@ -73,7 +73,7 @@ internal sealed class CheckpointDeletion : IDisposable
 
     public CheckpointDeletion(string path, string expectedRevision, long maxSourceBytes)
     {
-        var handle = CreateFile(path, DeleteAccess | GenericRead, 0, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
+        var handle = CreateFile(LongPath.Win32(path), DeleteAccess | GenericRead, 0, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
         if (handle.IsInvalid)
         {
             int error = Marshal.GetLastWin32Error();

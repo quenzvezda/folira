@@ -465,7 +465,7 @@ public static class WordVerification
     static async Task Protocol(string directory)
     {
         var start = Office.StartInfo("serve", "--root", directory);
-        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira Word test", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
+        await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira Word test", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
         var list = await client.ListToolsAsync();
         Check(new[] { "find_word_text", "read_word_outline", "read_word_parts", "edit_word", "read_word" }.All(n => list.Any(t => t.Name == n)), "official SDK discovers Word tools");
         string editSchema = list.Single(t => t.Name == "edit_word").JsonSchema.ToString();

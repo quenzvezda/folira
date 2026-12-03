@@ -149,7 +149,7 @@ public static class RenderVerification
     static async Task Protocol(string directory, string pdf)
     {
         var start = Office.StartInfo("serve", "--root", directory);
-        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira M5 test", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
+        await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira M5 test", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
         var list = await client.ListToolsAsync(); Check(new[] { "render_pages", "render_range", "get_render_artifact", "export_pdf", "clear_render_cache" }.All(name => list.Any(t => t.Name == name)), "official SDK discovers all M5 tools");
         Check(list.Single(t => t.Name == "render_pages").JsonSchema.ToString().Contains("pages") && list.Single(t => t.Name == "render_range").JsonSchema.ToString().Contains("sheet"), "official SDK page/range schemas expose explicit selection");
         var rendered = Data(await client.CallToolAsync("render_pages", new Dictionary<string, object?> { ["path"] = pdf, ["pages"] = new[] { 3, 1 }, ["maxWidth"] = 700, ["maxHeight"] = 500 }));

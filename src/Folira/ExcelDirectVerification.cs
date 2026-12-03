@@ -201,7 +201,7 @@ public static partial class ExcelDirectVerification
     {
         string path = Path.Combine(directory, "lookup.xlsx");
         var start = Office.StartInfo("serve", "--root", directory);
-        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
+        await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions
         {
             Name = "Folira excel direct verification",
             Command = start.FileName,

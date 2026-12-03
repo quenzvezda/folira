@@ -37,6 +37,7 @@ public static class Office
     {
         requestId ??= Guid.NewGuid().ToString("N");
         string Failure(string code, bool running = false, int? pid = null) => JsonSerializer.Serialize(new { success = false, requestId, code, workMayStillBeRunning = running, resourcesRetained = running && pid.HasValue && onLateCompletion is not null, workerPid = pid, state = code == "cleanup_unknown" ? "quarantined-cleanup-unknown" : running ? "quarantined-until-worker-exit" : "stopped-or-not-started" });
+        if (!testWorker) { LongPath.RequireOfficeStage(input); LongPath.RequireOfficeStage(output); }
         if (!testWorker && (Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1" || Type.GetTypeFromProgID(kind == "excel" ? "Excel.Application" : "Word.Application") is null))
         {
             return Failure("backend_unavailable");

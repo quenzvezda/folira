@@ -193,7 +193,7 @@ public static class ReadingVerification
     static async Task ProtocolChecksAsync(string directory, string x, string w)
     {
         var info = Office.StartInfo("serve", "--root", directory);
-        await using (var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira M2 test", Command = info.FileName, Arguments = info.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) })))
+        await using (var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira M2 test", Command = info.FileName, Arguments = info.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) })))
         {
             var list = await client.ListToolsAsync();
             Check(new[] { "read_ranges", "find_rows", "read_word", "compare_ranges", "compare_word", "read_word_image", "open_read_session", "close_read_session", "inspect_workbook", "read_comments" }.All(name => list.Any(t => t.Name == name)), "MCP discovery includes complete M2 tool surface");

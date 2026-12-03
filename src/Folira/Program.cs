@@ -185,9 +185,13 @@ public partial class Tools(FilePolicy policy) : IDisposable
             if (kind == "excel") Contract.Range(range);
             artifacts = new ArtifactLease(policy);
             string pdf = Path.Combine(artifacts.DirectoryPath, "preview.pdf");
+            // Office opens a read-only snapshot in the owned temporary directory, never the
+            // saved source path, so the source path length does not reach Office.
+            string snapshot = Path.Combine(artifacts.DirectoryPath, "source" + Path.GetExtension(source.Path).ToLowerInvariant());
+            using (var copy = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { source.Stream.Position = 0; await source.Stream.CopyToAsync(copy, cancellationToken); }
             // Completion owns leases, including after a timeout response. It releases only after exit/drain.
             var retainedSource = source; var retainedArtifacts = artifacts;
-            string result = await Office.RunAsync(kind, source.Path, pdf, range, requestId: id, cancellationToken: cancellationToken,
+            string result = await Office.RunAsync(kind, snapshot, pdf, range, requestId: id, cancellationToken: cancellationToken,
                 onLateCompletion: () => { retainedSource.Dispose(); retainedArtifacts.Dispose(); });
             using var native = JsonDocument.Parse(result);
             if (native.RootElement.TryGetProperty("resourcesRetained", out var running) && running.GetBoolean()) { source = null; artifacts = null; }

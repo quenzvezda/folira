@@ -88,7 +88,7 @@ public static class DateLookupVerification
             Error(tools.FindRows(p, ["Data"], "Date", invalid, ["Label"], keyType: "date"), "invalid_input");
         Error(tools.FindRows(p, ["Data"], "Date", "2026-11-26", ["Label"], keyType: "Date"), "invalid_input");
         var start = Office.StartInfo("serve", "--root", directory);
-        await using (var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira typed date verification", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) })))
+        await using (var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira typed date verification", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) })))
         {
             Check((await client.ListToolsAsync()).Single(t => t.Name == "find_rows").JsonSchema.GetRawText().Contains("keyType"), "SDK discovers typed-date lookup option");
             var args = new Dictionary<string, object?> { ["path"] = p, ["sheets"] = new[] { "Data" }, ["keyHeader"] = "Date", ["key"] = "2026-11-26", ["columns"] = new[] { "Label" }, ["keyType"] = "date", ["pageSize"] = 2 };

@@ -190,6 +190,7 @@ public sealed partial class NativeExcel : IDisposable
         NativeReadLimits.Check((long)(rect.C2 - rect.C1 + 1) * (rect.R2 - rect.R1 + 1), appearance, outputPath is not null);
         string? destination = outputPath is null ? null : policy.Authorize(outputPath);
         if (destination is not null && (!Path.GetExtension(destination).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) || destination.Equals(policy.Authorize(path), StringComparison.OrdinalIgnoreCase))) throw new ArgumentException("Output must be a different .xlsx path");
+        if (fake is null) LongPath.RequireExcelStaging(destination is null ? policy.InternalParent : Path.GetDirectoryName(destination)!, destination is not null);
         if (!await Office.Lane.WaitAsync(0, ct)) throw Error("native_busy", "Another native operation is running.");
         try
         {

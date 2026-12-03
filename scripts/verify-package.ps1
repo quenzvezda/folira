@@ -1,8 +1,10 @@
 param([Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$Destination, [string]$Checksum = '')
 $ErrorActionPreference = 'Stop'
-$archive = [IO.Path]::GetFullPath($Zip)
-$target = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Destination))
-if (-not $Checksum) { $Checksum = $archive + '.sha256' }
+# Relative paths resolve against the caller's PowerShell location, not the process start directory.
+$callerLocation = (Get-Location -PSProvider FileSystem).ProviderPath
+$archive = [IO.Path]::GetFullPath($Zip, $callerLocation)
+$target = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Destination, $callerLocation))
+if ($Checksum) { $Checksum = [IO.Path]::GetFullPath($Checksum, $callerLocation) } else { $Checksum = $archive + '.sha256' }
 if (Test-Path -LiteralPath $target) { throw 'Extraction destination must be absent.' }
 $line = (Get-Content -LiteralPath $Checksum -Raw).Trim()
 if ($line -notmatch '^([a-fA-F0-9]{64})  (.+)$') { throw 'Expected SHA256 checksum with filename.' }
