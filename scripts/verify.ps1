@@ -18,7 +18,7 @@ try {
     if ($LASTEXITCODE) { throw "M3 native tests failed" }
     & $binaryPath writing-test (Join-Path $output 'writing') @native
     if ($LASTEXITCODE) { throw 'M4 writing tests failed' }
-    & $binaryPath word-test (Join-Path $output 'word')
+    & $binaryPath word-test (Join-Path $output 'word') @native
     if ($LASTEXITCODE) { throw 'Word feature tests failed' }
     & $binaryPath reports-test (Join-Path $output 'reports')
     if ($LASTEXITCODE) { throw 'Issue report tests failed' }

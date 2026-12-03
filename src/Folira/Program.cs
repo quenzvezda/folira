@@ -79,7 +79,7 @@ public static class Program
                     return ok ? 0 : 1;
                 case "render-test": await RenderVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"), args.Contains("--clipping-only"), args.Contains("--lease-only")); return 0;
                 case "writing-test": await WritingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
-                case "word-test": await WordVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
+                case "word-test": await WordVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "native-test": await NativeVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office"), args.Contains("--skip-benchmark"), args.Contains("--skip-long-idle")); return 0;
                 case "native-parent-harness": await NativeVerification.Harness(Path.GetFullPath(args[1])); return 0;
                 case "native-excel-worker": return NativeExcelWorker.Run(args.Skip(1).ToArray());

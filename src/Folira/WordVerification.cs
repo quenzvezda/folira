@@ -84,7 +84,7 @@ public static class WordVerification
 
     static string Fresh(string directory, string name) => Path.Combine(directory, name + "-" + Guid.NewGuid().ToString("N")[..8] + ".docx");
 
-    public static async Task RunAsync(string directory)
+    public static async Task RunAsync(string directory, bool office = false)
     {
         if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
             throw new ArgumentException("Choose a fresh verification directory");
@@ -99,11 +99,18 @@ public static class WordVerification
             await SearchAndOutline(tools, directory);
             await InheritedHeadings(tools, directory);
             await RelatedParts(tools, directory);
+            await WordEditingVerification.RunAsync(tools, directory);
             await Protocol(directory);
         }
         finally
         {
             Environment.SetEnvironmentVariable("FOLIRA_DISABLE_OFFICE", priorDisabled);
+        }
+        if (office)
+        {
+            await WordEditingVerification.OfficeAsync(Path.Combine(directory, "office"));
+            Console.WriteLine("Word feature verification complete, including owned Word-saved fixtures and native Word preview.");
+            return;
         }
         Console.WriteLine("Word feature verification complete; synthetic direct-only fixtures, no Office activation.");
     }
@@ -282,7 +289,10 @@ public static class WordVerification
         string anchored = Path.Combine(directory, "runs-anchor.docx");
         File.Copy(created, anchored);
         Modify(anchored, "word/document.xml", x => x.Descendants(W + "p").Last().Add(new XElement(W + "hyperlink", new XAttribute(W + "anchor", "Section"), new XElement(W + "r", new XElement(W + "t", " internal")))));
-        Error(await tools.EditWord(anchored, Fresh(directory, "anchor-edit"), Revision(anchored), [new(L(1), new("paragraph", "x"))]), "unsupported_edit", "bookmark hyperlink");
+        // Bookmark hyperlinks are preserved when untargeted (relaxed in the second Word wave).
+        string anchorEdit = Fresh(directory, "anchor-edit");
+        Data(await tools.EditWord(anchored, anchorEdit, Revision(anchored), [new(L(1), new("paragraph", "x"))]));
+        Check(XNode.DeepEquals(Part(anchorEdit, "word/document.xml").Descendants(W + "p").Last(), Part(anchored, "word/document.xml").Descendants(W + "p").Last()), "an untargeted paragraph with a bookmark hyperlink is preserved node-for-node");
         var anchorRuns = Items(tools.ReadWord(anchored, includeRuns: true))[2].GetProperty("runs");
         Check(anchorRuns[1].GetProperty("unsupportedHyperlink").GetString()!.Contains("anchor"), "internal anchor hyperlinks are reported as unsupported runs");
     }
@@ -451,8 +461,13 @@ public static class WordVerification
         var all = Items(tools.FindWordText(path, "Synthetic", scope: "all"));
         Check(all.EnumerateArray().Skip(1).Any(m => m.GetProperty("locator").GetString() == "word/footnotes.xml#footnote/1/block/1" && m.GetProperty("area").GetString() == "footnote" && m.GetProperty("editLocator").ValueKind == JsonValueKind.Null), "all-scope search returns read-only related-part locators");
 
-        string refused = Fresh(directory, "parts-edit");
-        Error(await tools.EditWord(path, refused, revision, [new(L(5), new("paragraph", "x"))]), "unsupported_edit", "editing a document with notes/comments parts");
+        // Notes/comments parts are preserved; their anchors keep the anchoring blocks refused.
+        string preserved = Fresh(directory, "parts-edit");
+        Data(await tools.EditWord(path, preserved, revision, [new(L(5), new("paragraph", "x"))]));
+        Check(new[] { "word/footnotes.xml", "word/endnotes.xml", "word/comments.xml", "word/commentsExtended.xml" }.All(p => Part(preserved, p).ToString() == Part(path, p).ToString()) && Texts(tools, preserved)[4] == "x", "editing beside notes/comments parts preserves those parts");
+        string refused = Fresh(directory, "parts-anchor-edit");
+        Error(await tools.EditWord(path, refused, revision, [new(L(4), new("paragraph", "x"))]), "unsupported_edit", "replacing the block that anchors a comment");
+        Error(await tools.EditWord(path, refused, revision, [new(L(2), action: "delete")]), "unsupported_edit", "deleting the block that anchors a footnote");
         Check(!File.Exists(refused) && Revision(path) == revision, "related-part reads and refused edit leave the source unchanged");
 
         string missing = Path.Combine(directory, "parts-missing.docx");

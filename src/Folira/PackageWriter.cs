@@ -395,7 +395,7 @@ public static partial class PackageWriter
 
     public static void Word(FilePolicy policy, string? source, string output, WordInput? input, WordEdit[]? edits)
     {
-        var parts = Package(source, false);
+        var parts = WordPackage(source);
         if (input is not null) { Preset(input.preset); Require(input.blocks is { Length: <= 1000 } && (input.marginInches is null or >= .25 and <= 3), "Max1000 blocks; margins .25..3 inches"); Text(input.header); Text(input.footer); }
         if (edits is not null) Require(edits.Length is > 0 and <= 1000, "Block edits1..1000");
         if (source is null)
@@ -404,28 +404,29 @@ public static partial class PackageWriter
             Put(parts, "word/document.xml", Doc(E(W, "document", new XAttribute(XNamespace.Xmlns + "w", W), new XAttribute(XNamespace.Xmlns + "r", R), E(W, "body", E(W, "sectPr", E(W, "pgSz", Attr(W, "w", 11906), Attr(W, "h", 16838)))))));
             Put(parts, "word/_rels/document.xml.rels", Doc(E(P, "Relationships")));
         }
-        if (parts.ContainsKey("word/settings.xml") && Get(parts, "word/settings.xml").Descendants().Any(e => e.Name == W + "documentProtection" || e.Name == W + "writeProtection"))
-            Refuse("Word document/editing protection is outside targeted editing support; protection is not removed or bypassed.");
         var doc = Get(parts, "word/document.xml");
         var body = doc.Root!.Element(W + "body") ?? throw new InvalidDataException("No Word body");
-        ValidateWord(doc);
-        foreach (var part in parts.Where(p => Regex.IsMatch(p.Key, @"^word/(header|footer)[0-9]+\.xml$")))
-        {
-            var footer = Xml(part.Value);
-            if (footer.Descendants().Any(e => e.Name == W + "fldChar" || e.Name == W + "instrText" || e.Name == W + "fldSimple" && ((string?)e.Attribute(W + "instr"))?.Trim() != "PAGE")) Refuse("Only simple PAGE fields in headers/footers are supported for editing.");
-        }
         var rels = parts.ContainsKey("word/_rels/document.xml.rels") ? Get(parts, "word/_rels/document.xml.rels") : Doc(E(P, "Relationships"));
-        ValidateWordHyperlinks(doc, rels);
+        ValidateWordDocument(parts, doc, rels);
+        string relsBefore = rels.ToString(SaveOptions.DisableFormatting);
+        // Template layout changes rewrite the final section and its header/footer parts,
+        // so they keep the narrower subset: one section and simple PAGE fields only.
+        if (source is not null && input is not null && (input.marginInches is not null || input.header is not null || input.footer is not null || input.pageNumbers is not null))
+        {
+            if (body.Descendants(W + "sectPr").Count() > 1) Refuse("Template margin/header/footer/page-number changes are supported only for single-section documents.");
+            foreach (var part in parts.Where(p => Regex.IsMatch(p.Key, @"^word/(header|footer)[0-9]+\.xml$")))
+            {
+                var footer = Xml(part.Value);
+                if (footer.Descendants().Any(e => e.Name == W + "fldChar" || e.Name == W + "instrText" || e.Name == W + "fldSimple" && ((string?)e.Attribute(W + "instr"))?.Trim() != "PAGE")) Refuse("Only simple PAGE fields in headers/footers are supported for template header/footer changes.");
+            }
+        }
         var section = body.Element(W + "sectPr"); if (section is null) { section = E(W, "sectPr"); body.Add(section); }
-        int pageWidth = (int?)section.Element(W + "pgSz")?.Attribute(W + "w") ?? 11906;
-        int leftMargin = input?.marginInches is null ? (int?)section.Element(W + "pgMar")?.Attribute(W + "left") ?? 1440 : (int)Math.Round(input.marginInches.Value * 1440);
-        int rightMargin = input?.marginInches is null ? (int?)section.Element(W + "pgMar")?.Attribute(W + "right") ?? 1440 : leftMargin;
-        Require(pageWidth - leftMargin - rightMargin >= 1440, "At least1inch content width required");
-        int pageHeight = (int?)section.Element(W + "pgSz")?.Attribute(W + "h") ?? 16838;
-        int topMargin = input?.marginInches is null ? (int?)section.Element(W + "pgMar")?.Attribute(W + "top") ?? 1440 : leftMargin;
-        int bottomMargin = input?.marginInches is null ? (int?)section.Element(W + "pgMar")?.Attribute(W + "bottom") ?? 1440 : leftMargin;
-        Require(pageHeight - topMargin - bottomMargin >= 1440, "At least1inch content height required");
-        var author = new WordAuthor(policy, parts, rels, pageWidth - leftMargin - rightMargin, pageHeight - topMargin - bottomMargin);
+        var (contentWidth, contentHeight) = ContentArea(body, input?.marginInches);
+        Require(contentWidth >= 1440, "At least1inch content width required");
+        Require(contentHeight >= 1440, "At least1inch content height required");
+        var author = new WordAuthor(policy, parts, rels, contentWidth, contentHeight);
+        if (source is not null && input is not null && body.Elements().LastOrDefault(e => e.Name != W + "sectPr") is { } lastBlock)
+            new WordEditGuard(body, [lastBlock]).CheckInsertion(lastBlock, false, "end of the template body");
         if (source is null)
         {
             Put(parts, "word/styles.xml", WordStyles(input!.preset));
@@ -449,23 +450,7 @@ public static partial class PackageWriter
         if (edits is not null) ApplyWordEdits(parts, rels, body, edits, author);
         Require(body.Elements().Count() <= 1001, "Total body blocks max1000");
         PruneWordHyperlinks(doc, rels);
-        Put(parts, "word/document.xml", doc); Put(parts, "word/_rels/document.xml.rels", rels); author.Save(); Save(output, parts);
-    }
-    static void ValidateWord(XDocument document)
-    {
-        var body = document.Root?.Element(W + "body") ?? throw new InvalidDataException("Missing body");
-        if (body.Elements().Any(e => e.Name != W + "p" && e.Name != W + "tbl" && e.Name != W + "sectPr")) Refuse("Only main-body paragraphs/tables and one final section are editable.");
-        if (body.Elements(W + "sectPr").Count() > 1 || body.Elements(W + "sectPr").Any(s => s != body.Elements().Last())) Refuse("Multiple/nonfinal sections are outside editing support.");
-        string wordNames = "document body p pPr pStyle outlineLvl spacing jc ind keepNext keepLines pageBreakBefore r rPr rStyle rFonts b i u color sz szCs lang noProof t tab br cr hyperlink tbl tblPr tblStyle tblW tblBorders top left bottom right insideH insideV tblLook tblLayout tblGrid gridCol tr trPr tblHeader tc tcPr tcW gridSpan vMerge shd vAlign numPr ilvl numId sectPr pgSz pgMar headerReference footerReference cols docGrid drawing";
-        var allowed = wordNames.Split(' ').ToHashSet();
-        var drawingNamespaces = new[] { A.NamespaceName, WP.NamespaceName, PIC.NamespaceName };
-        foreach (var element in document.Descendants())
-        {
-            if (element.Name.Namespace == W) { if (!allowed.Contains(element.Name.LocalName)) Refuse("Unsupported Word editing element: " + element.Name.LocalName); }
-            else if (!drawingNamespaces.Contains(element.Name.NamespaceName)) Refuse("Unsupported Word drawing namespace.");
-        }
-        if (body.Descendants(W + "sectPr").Any(s => s.Parent != body)) Refuse("Paragraph section breaks are outside editing support.");
-        if (body.Descendants(A + "blip").Any(e => e.Attribute(R + "link") is not null)) Refuse("Linked images are outside editing support.");
+        PutExact(parts, "word/document.xml", doc); if (!parts.ContainsKey("word/_rels/document.xml.rels") || relsBefore != rels.ToString(SaveOptions.DisableFormatting)) PutExact(parts, "word/_rels/document.xml.rels", rels); author.Save(); Save(output, parts);
     }
     static XElement Run(string text)
     {
@@ -558,8 +543,9 @@ public static partial class PackageWriter
             var definition = E(W, "abstractNum", Attr(W, "abstractNumId", abstractId), E(W, "multiLevelType", Attr(W, "val", "multilevel")));
             for (int level = 0; level < 6; level++)
                 definition.Add(E(W, "lvl", Attr(W, "ilvl", level), E(W, "start", Attr(W, "val", 1)), E(W, "numFmt", Attr(W, "val", bullet ? "bullet" : "decimal")), E(W, "lvlText", Attr(W, "val", bullet ? "â€¢" : "%" + (level + 1) + ".")), E(W, "lvlJc", Attr(W, "val", "left")), E(W, "pPr", E(W, "ind", Attr(W, "left", (level + 1) * 720), Attr(W, "hanging", 360)))));
-            var firstNum = numbering.Root.Element(W + "num"); if (firstNum is null) numbering.Root.Add(definition); else firstNum.AddBeforeSelf(definition);
-            numbering.Root.Add(E(W, "num", Attr(W, "numId", numId), E(W, "abstractNumId", Attr(W, "val", abstractId))));
+            // CT_Numbering order: numPicBullet*, abstractNum*, num*, numIdMacAtCleanup? (Word writes the last one).
+            InsertInOrder(numbering.Root, definition, "num", "numIdMacAtCleanup");
+            InsertInOrder(numbering.Root, E(W, "num", Attr(W, "numId", numId), E(W, "abstractNumId", Attr(W, "val", abstractId))), "numIdMacAtCleanup");
             if (bullet) bullets = numId; else numbers = numId;
             AddRel(rels, "numbering", "numbering.xml"); Content(parts, "word/numbering.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"); return numId;
         }
