@@ -1,3 +1,4 @@
+using ModelContextProtocol;
 using System.ComponentModel;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
@@ -122,6 +123,7 @@ public sealed class DocumentWrites(FilePolicy policy, NativeExcel native) : IDis
                 verify.Verify();
             }
             ct.ThrowIfCancellationRequested();
+            NativeProgress.Report("Publishing the output");
             BeforeCommit?.Invoke(destination);
             ct.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(disposed, this);
@@ -175,22 +177,34 @@ public partial class Tools
     DocumentWrites? writeService;
     bool toolsDisposed;
     internal DocumentWrites Writes { get { lock (writeGate) { ObjectDisposedException.ThrowIf(toolsDisposed, this); return writeService ??= new(policy, nativeExcel); } } }
-    async Task<CallToolResult> WriteGuard(Func<Task<object>> action)
+    async Task<CallToolResult> WriteGuard(Func<Task<object>> action, IProgress<ProgressNotificationValue>? progress = null)
     {
+        using var progressScope = NativeProgress.Begin(progress);
         string id = Guid.NewGuid().ToString("N");
         try { return Contract.Result(id, await action()); }
         catch (WriteRecoveryException e) { return Contract.Result(id, new { recovery = e.Recovery }, new FoliraException("write_recovery_required", e.Message, "Inspect recovery paths and revisions before retrying.")); }
         catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "create_working_copy"), Description("Copy a saved XLSX/DOCX unchanged to a distinct absent outputPath. Requires source expectedRevision; returns both identities. No Office activation or transformation; unknown features preserved byte-for-byte.")]
+    [McpServerTool(Name = "create_working_copy", Title = "Create working copy",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Copy a saved XLSX/DOCX unchanged to a distinct absent outputPath. Requires source expectedRevision; returns both identities. No Office activation or transformation; unknown features preserved byte-for-byte.")]
     public Task<CallToolResult> CreateWorkingCopy(string path, string outputPath, string expectedRevision, CancellationToken cancellationToken = default)
         => WriteGuard(() => Writes.Write(outputPath, Path.GetExtension(path).ToLowerInvariant(), path, expectedRevision, false, cancellationToken, (source, output) => { File.Copy(source!, output, false); return Task.CompletedTask; }));
-    [McpServerTool(Name = "create_workbook"), Description("Create bounded XLSX from structured sheets/cells/tables/styles; presets plain/report/compact. Optional templatePath+expectedTemplateRevision seeds a validated supported workbook then applies sheet cell updates. Formula expressions accept one optional leading equals. Formula-bearing outputs require native Excel recalculation; no stale-cache publication. Output must be absent. Max20 requested sheets/10000 cells/32 tables, 1M aggregate text chars; cell text32767/formula8192 chars; no raw XML.")]
-    public Task<CallToolResult> CreateWorkbook(string outputPath, WorkbookInput workbook, string? templatePath = null, string? expectedTemplateRevision = null, CancellationToken cancellationToken = default)
-        => WriteGuard(async () => { IReadOnlyList<string> notes = []; var published = await Writes.Write(outputPath, ".xlsx", templatePath, expectedTemplateRevision, false, cancellationToken, async (source, output) => { notes = PackageWriter.Workbook(source, output, workbook, source is not null); await Writes.Recalculate(output, workbook.sheets[0].name, cancellationToken); }); return WithNotes(published, notes); });
-    [McpServerTool(Name = "edit_workbook"), Description("Targeted XLSX cell value/formula/style, column/freeze/table, data validation, conditional format and hyperlink changes; other content (Excel-saved charts, formats, names) is carried unchanged. expectedRevision+outputPath required; same-copy needs overwrite=true and keeps a checkpoint. Formulas require native recalculation.")]
-    public Task<CallToolResult> EditWorkbook(string path, string outputPath, string expectedRevision, WorkbookInput changes, bool overwrite = false, CancellationToken cancellationToken = default)
-        => WriteGuard(async () => { IReadOnlyList<string> notes = []; var published = await Writes.Write(outputPath, ".xlsx", path, expectedRevision, overwrite, cancellationToken, async (source, output) => { notes = PackageWriter.Workbook(source, output, changes, true); await Writes.Recalculate(output, changes.sheets[0].name, cancellationToken); }); return WithNotes(published, notes); });
+    [McpServerTool(Name = "create_workbook", Title = "Create workbook",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Create a new XLSX at an absent outputPath from structured sheets: typed cells, formulas, tables, "
+        + "styles, column widths, freeze panes, validations, conditional formats and hyperlinks, with "
+        + "plain, report or compact presets. templatePath seeds an existing workbook. Formula "
+        + "output needs native Excel recalculation and is refused without it. No raw XML.")]
+    public Task<CallToolResult> CreateWorkbook(string outputPath, WorkbookInput workbook, string? templatePath = null, string? expectedTemplateRevision = null, CancellationToken cancellationToken = default,
+        IProgress<ProgressNotificationValue>? progress = null)
+        => WriteGuard(async () => { IReadOnlyList<string> notes = []; var published = await Writes.Write(outputPath, ".xlsx", templatePath, expectedTemplateRevision, false, cancellationToken, async (source, output) => { notes = PackageWriter.Workbook(source, output, workbook, source is not null); await Writes.Recalculate(output, workbook.sheets[0].name, cancellationToken); }); return WithNotes(published, notes); }, progress);
+    [McpServerTool(Name = "edit_workbook", Title = "Edit workbook",
+        ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
+    [Description("Targeted XLSX cell value/formula/style, column/freeze/table, data validation, conditional format and hyperlink changes; other content (Excel-saved charts, formats, names) is carried unchanged. expectedRevision+outputPath required; same-copy needs overwrite=true and keeps a checkpoint. Formulas require native recalculation.")]
+    public Task<CallToolResult> EditWorkbook(string path, string outputPath, string expectedRevision, WorkbookInput changes, bool overwrite = false, CancellationToken cancellationToken = default,
+        IProgress<ProgressNotificationValue>? progress = null)
+        => WriteGuard(async () => { IReadOnlyList<string> notes = []; var published = await Writes.Write(outputPath, ".xlsx", path, expectedRevision, overwrite, cancellationToken, async (source, output) => { notes = PackageWriter.Workbook(source, output, changes, true); await Writes.Recalculate(output, changes.sheets[0].name, cancellationToken); }); return WithNotes(published, notes); }, progress);
     internal static object WithNotes(object published, IReadOnlyList<string> notes)
     {
         if (notes.Count == 0) return published;
@@ -198,10 +212,17 @@ public partial class Tools
         result["notes"] = System.Text.Json.JsonSerializer.SerializeToNode(notes);
         return result;
     }
-    [McpServerTool(Name = "create_word"), Description("Create DOCX titles/headings/paragraphs/bullet or numbered lists/tables/embedded PNG-JPEG, margins/header/footer/PAGE field. Presets plain/report/compact. Optional validated templatePath+expectedTemplateRevision retains its blocks and appends requested blocks. Text blocks accept text or runs [{text,bold,italic,underline,hyperlink}] (absolute http/https/mailto, never fetched). Max1000 blocks/10000 table cells/16 images; paths root-guarded and image SHA256 required. Omitted template margins/footer/page settings are preserved; new documents default to1inch margins and PAGE footer. Output absent.")]
+    [McpServerTool(Name = "create_word", Title = "Create Word document",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Create a DOCX at an absent outputPath from title, heading, paragraph, bullet, numbered, "
+        + "table and PNG/JPEG image blocks, with margins, header, footer, page numbers and plain, report or "
+        + "compact presets. Runs support bold, italic, underline and http/https/mailto hyperlinks. "
+        + "templatePath appends to an existing document. Images need a SHA-256 revision.")]
     public Task<CallToolResult> CreateWord(string outputPath, WordInput document, string? templatePath = null, string? expectedTemplateRevision = null, CancellationToken cancellationToken = default)
         => WriteGuard(() => Writes.Write(outputPath, ".docx", templatePath, expectedTemplateRevision, false, cancellationToken, (source, output) => { PackageWriter.Word(policy, source, output, document, null); return Task.CompletedTask; }));
-    [McpServerTool(Name = "edit_word"), Description("Edit DOCX body blocks by read_word locator, including table cells (.../row/R/cell/C replaces a whole cell). action replace (default), delete, insertBefore/insertAfter (blocks); locators address the source revision. expectedRevision+outputPath required; overwrite=true keeps a checkpoint. Untargeted content preserved; unsafe targets refused.")]
+    [McpServerTool(Name = "edit_word", Title = "Edit Word document",
+        ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
+    [Description("Edit DOCX body blocks by read_word locator, including table cells (.../row/R/cell/C replaces a whole cell). action replace (default), delete, insertBefore/insertAfter (blocks); locators address the source revision. expectedRevision+outputPath required; overwrite=true keeps a checkpoint. Untargeted content preserved; unsafe targets refused.")]
     public Task<CallToolResult> EditWord(string path, string outputPath, string expectedRevision, WordEdit[] edits, bool overwrite = false, CancellationToken cancellationToken = default)
         => WriteGuard(() => Writes.Write(outputPath, ".docx", path, expectedRevision, overwrite, cancellationToken, (source, output) => { PackageWriter.Word(policy, source, output, null, edits); return Task.CompletedTask; }));
 }

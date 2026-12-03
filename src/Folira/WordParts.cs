@@ -291,7 +291,12 @@ public sealed partial class WordReader
 
 public partial class Tools
 {
-    [McpServerTool(Name = "read_word_parts"), Description("Read DOCX content outside the main body, read-only and separate from read_word blocks: headers/footers (with referencing section numbers and types), footnotes/endnotes and comments (id, author, initials, date) with anchors = main-body block locators holding the reference or comment range. kinds subset of header, footer, footnote, endnote, comment, unsupported (default all). Note separators skipped; comment threading/resolved metadata and other related parts reported as unsupported. includeRuns adds inline runs. First item is a summary. Locators are not editable.")]
+    [McpServerTool(Name = "read_word_parts", Title = "Read Word headers, notes and comments",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Read DOCX content outside the main body: headers and footers with their sections, footnotes, "
+        + "endnotes and comments, each anchored to main-body block locators. Use read_word for the body. "
+        + "kinds selects part types. These locators are read-only and cannot be edited; comment replies and "
+        + "resolved state are reported as unsupported.")]
     public CallToolResult ReadWordParts(string path, string[]? kinds = null, bool includeRuns = false, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {

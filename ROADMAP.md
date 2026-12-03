@@ -4,6 +4,8 @@ This roadmap defines the intended first release and the evidence required to shi
 
 **Current state** · The engine and portable ZIP are at unsigned preview.6. The desktop companion and Inno Setup installer are in development. See [validation and release status](docs/VALIDATION.md) for recorded results and open checks.
 
+**Update 2026-12-04** · Since preview.6 the engine gained: checkpoint list/restore/delete tools; tolerant matching and AND filters in `find_rows`; header-free `search_values`; workbook structure details in `inspect_workbook`; derived shared-formula followers and edits beside shared groups; threaded comments in `read_comments`; native `restructure_workbook`; `render_range` and `export_pdf` selections anywhere on the sheet; 5,000-cell `read_native_range`; editing of workbooks and documents saved by Excel or Word under a preservation rule; `append_rows` and `replace_values`; data validations, conditional formats and hyperlinks in workbook inputs; Word block insertion and deletion, inline runs, table-cell edits, `replace_word_text` and `fill_word_template`; Word text search, outline, headers, notes, comments and a tracked-change view; Word web hyperlinks in previews and exports; local issue reports; local paths up to 32,000 characters; and a direct-only CI workflow. The 2026-12-04 cleanup removed the M0 `read_document` and `render_document` prototypes (the direct baseline benchmark now times `read_ranges`, so it is no longer the M0 measurement method), added MCP tool annotations, shorter tool descriptions and coarse progress notifications for native work, and moved the verification commands into the separate, undistributed `folira-verify.exe`. Locally validated on 2026-12-04 (Windows 11 x64 build 26200, .NET SDK 10.0.402): Release build, format check, the direct-only `scripts/verify.ps1` run with Office disabled, packaging and package verification. Not yet validated for this work: the `-Office`/`--office` native checks, product-client sessions with the new tools, a GitHub CI run and a clean host.
+
 ## Product direction
 
 Provide local document tools that agents can call without generating one-off scripts for routine Office work. Prioritize reliable results, explicit document semantics, bounded resource use, and reviewable changes.
@@ -74,7 +76,7 @@ Work:
 - Inspect workbook sheets and used areas; read multiple bounded ranges per call.
 - Find rows by key and selected columns, with explicit or detected header locations and ambiguity reporting.
 - Expose stored values and formulas, labeling cached formula results accurately.
-- Read supported Excel comments/notes with clear limits on comment types.
+- Read Excel legacy notes and, since 2026-12-03, threaded comment conversations; unreadable comment parts are reported as unsupported.
 - Read Word headings, paragraphs, tables, and supported embedded images with stable locators.
 - Compare selected workbook ranges and Word content, distinguishing content differences from rendering differences.
 - Add pagination, truncation metadata, and document-change detection.
@@ -110,7 +112,7 @@ Acceptance:
 
 ## M4 - Create, edit, and revise working copies (complete locally)
 
-Locally validated 2026-11-29 with synthetic structured authoring, official SDK calls, stale-revision/checkpoint/failure tests and a small native Excel/Word creation smoke. Scope is an explicit simple OpenXML subset; advanced unsupported transformations are refused. Formula-bearing workbooks require native recalculation with verified scalar cache transplantation. Same-copy revision retains the previous file and has a documented recoverable path gap, without an atomic CAS/crash-durability claim. Full visual review and actual product-client/clean-host matrices remain M5/M6.
+Locally validated 2026-11-29 with synthetic structured authoring, official SDK calls, stale-revision/checkpoint/failure tests and a small native Excel/Word creation smoke. The scope was first an explicit simple OpenXML subset. Since 2026-12-03, workbooks and documents saved by Excel or Word are editable under a preservation rule that carries untargeted content unchanged and still refuses active, external or structurally risky content ([tool reference](docs/TOOLS.md#create-edit-and-revise)); their native round trips belong to the `-Office` checks tracked in [validation status](docs/VALIDATION.md). Formula-bearing workbooks require native recalculation with verified scalar cache transplantation. Same-copy revision retains the previous file and has a documented recoverable path gap, without an atomic CAS/crash-durability claim. Full visual review and actual product-client/clean-host matrices remain M5/M6.
 
 
 Work:
@@ -134,7 +136,7 @@ Acceptance:
 
 ## M5 - Render and review (complete locally)
 
-Locally validated 2026-11-29 with explicit Word/PDF page selection, native nonoverwrite PDF export, bounded PNG retrieval and revision-aware cache reuse/invalidation. Excel uses the exact requested visible worksheet and bounded top-of-sheet print area, including native charts/merges; arbitrary deep rows remain refused before activation after the M0 pagination hang. This experimental milestone does not claim arbitrary-range/exact-crop fidelity or production lifecycle hardening. M4 preset families and a deliberate clipping→same-copy revision fixture receive visual review.
+Locally validated 2026-11-29 with explicit Word/PDF page selection, native nonoverwrite PDF export, bounded PNG retrieval and revision-aware cache reuse/invalidation. Excel uses the exact requested visible worksheet and selected print area, including native charts/merges. The first version accepted only top-of-sheet areas because exporting deep selections was very slow (the M0 pagination hang). Since 2026-12-03, any rectangle of up to 10,000 cells is accepted; selections starting below row 200 are rendered from a disposable snapshot with the rows above cleared, as described in the [tool reference](docs/TOOLS.md#render-retrieve-and-export). Native checks of that isolation are tracked in [validation status](docs/VALIDATION.md). This experimental milestone does not claim arbitrary-range/exact-crop fidelity or production lifecycle hardening. M4 preset families and a deliberate clipping→same-copy revision fixture receive visual review.
 
 Work:
 

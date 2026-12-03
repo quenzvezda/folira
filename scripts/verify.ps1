@@ -1,52 +1,61 @@
-param([string]$Binary = 'artifacts/publish/win-x64/folira.exe', [switch]$Office)
+param([string]$Binary = 'artifacts/publish/win-x64/folira.exe', [string]$Verifier = '', [switch]$Office)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 # Resolve against the caller's PowerShell location before moving to the repository;
 # [IO.Path]::GetFullPath alone would use the process start directory instead.
-$binaryPath = [IO.Path]::GetFullPath($Binary, (Get-Location -PSProvider FileSystem).ProviderPath)
+$callerLocation = (Get-Location -PSProvider FileSystem).ProviderPath
+$binaryPath = [IO.Path]::GetFullPath($Binary, $callerLocation)
+# -Binary is the product under test. The checks run in folira-verify.exe, which build.ps1
+# publishes to '<output>-verification' beside the product; -Verifier overrides that location.
+if ($Verifier) { $verifierPath = [IO.Path]::GetFullPath($Verifier, $callerLocation) }
+else { $verifierPath = Join-Path ([IO.Path]::GetDirectoryName($binaryPath) + '-verification') 'folira-verify.exe' }
+if (-not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) { throw "Product binary not found: $binaryPath" }
+if (-not (Test-Path -LiteralPath $verifierPath -PathType Leaf)) { throw "Verification tool not found: $verifierPath. Publish it with scripts/build.ps1 or pass -Verifier." }
+# Every check starts the product under test for servers, workers and doctor.
+function Invoke-Check { & $verifierPath --product $binaryPath @args }
 Push-Location $repo
 try {
     $output = Join-Path $repo ('artifacts/check-' + [guid]::NewGuid().ToString('N'))
     $native = @(); if ($Office) { $native = @('--office') }
-    & $binaryPath access-test (Join-Path $output 'access')
+    Invoke-Check access-test (Join-Path $output 'access')
     if ($LASTEXITCODE) { throw 'Access policy tests failed' }
-    & $binaryPath foundation-test (Join-Path $output 'foundation')
+    Invoke-Check foundation-test (Join-Path $output 'foundation')
     if ($LASTEXITCODE) { throw 'Foundation tests failed' }
-    & $binaryPath reading-test (Join-Path $output 'reading')
+    Invoke-Check reading-test (Join-Path $output 'reading')
     if ($LASTEXITCODE) { throw 'M2 reading tests failed' }
-    & $binaryPath native-test (Join-Path $output "native") @native
+    Invoke-Check native-test (Join-Path $output "native") @native
     if ($LASTEXITCODE) { throw "M3 native tests failed" }
-    & $binaryPath writing-test (Join-Path $output 'writing') @native
+    Invoke-Check writing-test (Join-Path $output 'writing') @native
     if ($LASTEXITCODE) { throw 'M4 writing tests failed' }
-    & $binaryPath word-test (Join-Path $output 'word') @native
+    Invoke-Check word-test (Join-Path $output 'word') @native
     if ($LASTEXITCODE) { throw 'Word feature tests failed' }
-    & $binaryPath reports-test (Join-Path $output 'reports')
+    Invoke-Check reports-test (Join-Path $output 'reports')
     if ($LASTEXITCODE) { throw 'Issue report tests failed' }
-    & $binaryPath render-test (Join-Path $output 'render') @native
+    Invoke-Check render-test (Join-Path $output 'render') @native
     if ($LASTEXITCODE) { throw 'M5 render tests failed' }
-    & $binaryPath readiness-test (Join-Path $output 'readiness') @native
+    Invoke-Check readiness-test (Join-Path $output 'readiness') @native
     if ($LASTEXITCODE) { throw 'M6 readiness tests failed' }
-    & $binaryPath hardening-test (Join-Path $output 'hardening') @native
+    Invoke-Check hardening-test (Join-Path $output 'hardening') @native
     if ($LASTEXITCODE) { throw 'M6 hardening tests failed' }
-    & $binaryPath compact-reading-test (Join-Path $output 'compact-reading')
+    Invoke-Check compact-reading-test (Join-Path $output 'compact-reading')
     if ($LASTEXITCODE) { throw 'Compact reading tests failed' }
-    & $binaryPath date-lookup-test (Join-Path $output 'date-lookup')
+    Invoke-Check date-lookup-test (Join-Path $output 'date-lookup')
     if ($LASTEXITCODE) { throw 'Date lookup tests failed' }
-    & $binaryPath excel-direct-test (Join-Path $output 'excel-direct')
+    Invoke-Check excel-direct-test (Join-Path $output 'excel-direct')
     if ($LASTEXITCODE) { throw 'Excel direct-processing tests failed' }
-    & $binaryPath native-output-test (Join-Path $output 'native-output') @native
+    Invoke-Check native-output-test (Join-Path $output 'native-output') @native
     if ($LASTEXITCODE) { throw 'Native output tests failed' }
-    & $binaryPath restructure-test (Join-Path $output 'restructure') @native
+    Invoke-Check restructure-test (Join-Path $output 'restructure') @native
     if ($LASTEXITCODE) { throw 'Restructure tests failed' }
-    & $binaryPath excel-edit-test (Join-Path $output 'excel-edit') @native
+    Invoke-Check excel-edit-test (Join-Path $output 'excel-edit') @native
     if ($LASTEXITCODE) { throw 'Excel editing tests failed' }
-    & $binaryPath deep-render-test (Join-Path $output 'deep-render') @native
+    Invoke-Check deep-render-test (Join-Path $output 'deep-render') @native
     if ($LASTEXITCODE) { throw 'Deep render tests failed' }
-    & $binaryPath native-read-limit-test (Join-Path $output 'native-read-limit') @native
+    Invoke-Check native-read-limit-test (Join-Path $output 'native-read-limit') @native
     if ($LASTEXITCODE) { throw 'Native read limit tests failed' }
-    & $binaryPath selftest (Join-Path $output 'smoke') @native
+    Invoke-Check selftest (Join-Path $output 'smoke') @native
     if ($LASTEXITCODE) { throw 'Smoke test failed' }
-    & $binaryPath benchmark (Join-Path $output 'baseline') @native
+    Invoke-Check benchmark (Join-Path $output 'baseline') @native
     if ($LASTEXITCODE) { throw 'Baseline failed' }
     Write-Host "Evidence: $output"
 } finally { Pop-Location }

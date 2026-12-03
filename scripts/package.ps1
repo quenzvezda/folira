@@ -17,7 +17,8 @@ try {
     if (((Test-Path -LiteralPath $archive) -or (Test-Path -LiteralPath $hashFile)) -and -not $Force) { throw 'Package or checksum already exists; use a new destination or explicit -Force.' }
     if (-not $Output) { $Output = 'artifacts/publish/package-' + [guid]::NewGuid().ToString('N') }
     $Output = [IO.Path]::GetFullPath($Output, $callerLocation)
-    & (Join-Path $PSScriptRoot 'build.ps1') -Output $Output
+    # The distribution contains the product only; the verification tool is never packaged.
+    & (Join-Path $PSScriptRoot 'build.ps1') -Output $Output -ProductOnly
     $stage = Join-Path (Split-Path -Parent $archive) ([IO.Path]::GetFileNameWithoutExtension($archive) + '.' + [guid]::NewGuid().ToString('N') + '.zip')
     New-Item -ItemType Directory -Force (Split-Path -Parent $archive) | Out-Null
     try {

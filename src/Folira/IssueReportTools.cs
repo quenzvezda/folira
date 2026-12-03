@@ -64,7 +64,9 @@ public partial class Tools
 {
     internal IssueReporting Reporting { get; set; } = IssueReporting.NotConfigured;
 
-    [McpServerTool(Name = "report_issue"), Description("Record a Folira problem locally for its maintainer; never uploaded. Call at most once per distinct problem, after finishing or abandoning the affected step, and not for your own argument mistakes. Failed calls are already logged; add intent, expected vs actual and workaround.")]
+    [McpServerTool(Name = "report_issue", Title = "Report a Folira issue",
+        ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
+    [Description("Record a Folira problem locally for its maintainer; never uploaded. Call at most once per distinct problem, after finishing or abandoning the affected step, and not for your own argument mistakes. Failed calls are already logged; add intent, expected vs actual and workaround.")]
     public CallToolResult ReportIssue(
         [Description("refused|wrong_result|slow|missing_capability|confusing_contract|other")] string category,
         [Description("What you were trying to do.")] string attempted,

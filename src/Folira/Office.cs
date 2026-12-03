@@ -9,9 +9,15 @@ public static class Office
 {
     [DllImport("user32.dll")]
     static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
-    public static ProcessStartInfo StartInfo(params string[] args)
+    // The executable that hosts serve and the Office workers: this process by default. The
+    // separate verification host points it at the real folira.exe, so in-process checks still
+    // start the product binary for servers and workers.
+    internal static string ProductExecutable { get; set; } = Environment.ProcessPath!;
+
+    public static ProcessStartInfo StartInfo(params string[] args) => StartInfo(ProductExecutable, args);
+
+    static ProcessStartInfo StartInfo(string exe, string[] args)
     {
-        var exe = Environment.ProcessPath!;
         var p = new ProcessStartInfo(exe)
         {
             UseShellExecute = false,
@@ -20,7 +26,7 @@ public static class Office
             RedirectStandardError = true
         };
         if (Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-            p.ArgumentList.Add(typeof(Program).Assembly.Location);
+            p.ArgumentList.Add(System.Reflection.Assembly.GetEntryAssembly()!.Location);
         foreach (var arg in args)
             p.ArgumentList.Add(arg);
         return p;
@@ -48,9 +54,12 @@ public static class Office
         // Quarantine can change between the first check and acquiring the shared lane.
         if (NativeQuarantined) { Lane.Release(); return Failure("cleanup_unknown", true); }
         Process? process = null;
+        if (!testWorker) NativeProgress.Report("Starting Office for the PDF export");
         try
         {
-            process = Process.Start(testWorker ? StartInfo("test-worker", input) : StartInfo("office-worker", kind, input, output, range, renderPlan is null ? (encryptedFixture ? "encrypted-fixture" : benchmark ? "benchmark" : "render") : "general", requestId, JsonSerializer.Serialize(renderPlan)))!;
+            // Lifecycle fault tests (testWorker) use the fake worker of the verification host
+            // that runs them; folira.exe itself has no fake legacy worker command.
+            process = Process.Start(testWorker ? StartInfo(Environment.ProcessPath!, ["test-worker", input]) : StartInfo("office-worker", kind, input, output, range, renderPlan is null ? (encryptedFixture ? "encrypted-fixture" : benchmark ? "benchmark" : "render") : "general", requestId, JsonSerializer.Serialize(renderPlan)))!;
         }
         catch { Lane.Release(); throw; }
         int workerPid = process.Id;

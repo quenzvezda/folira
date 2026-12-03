@@ -1,14 +1,24 @@
-param([string]$Output = 'artifacts/publish/win-x64')
+param([string]$Output = 'artifacts/publish/win-x64', [string]$VerificationOutput = '', [switch]$ProductOnly)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 # Resolve against the caller's PowerShell location before moving to the repository;
 # [IO.Path]::GetFullPath alone would use the process start directory instead.
-$destination = [IO.Path]::GetFullPath($Output, (Get-Location -PSProvider FileSystem).ProviderPath)
+$callerLocation = (Get-Location -PSProvider FileSystem).ProviderPath
+$destination = [IO.Path]::GetFullPath($Output, $callerLocation)
+# The verification tool is a build and test tool: it is published beside the distribution,
+# never into it. -ProductOnly (used by package.ps1) skips it.
+if (-not $VerificationOutput) { $VerificationOutput = [IO.Path]::TrimEndingDirectorySeparator($destination) + '-verification' }
+$verification = [IO.Path]::GetFullPath($VerificationOutput, $callerLocation)
 Push-Location $repo
 try {
     if (Test-Path -LiteralPath $destination) { throw 'Build output must be absent; choose a fresh directory to avoid stale distribution files.' }
+    if (-not $ProductOnly -and (Test-Path -LiteralPath $verification)) { throw 'Verification output must be absent; choose a fresh -VerificationOutput directory.' }
     dotnet restore src/Folira/Folira.csproj -r win-x64 --locked-mode
     if ($LASTEXITCODE) { throw 'Restore failed' }
+    if (-not $ProductOnly) {
+        dotnet restore src/Folira.Verification/Folira.Verification.csproj -r win-x64 --locked-mode
+        if ($LASTEXITCODE) { throw 'Verification restore failed' }
+    }
     $commit = (git rev-parse HEAD).Trim()
     if ($LASTEXITCODE) { throw 'Cannot establish source commit' }
     $status = @(git status --porcelain --untracked-files=all)
@@ -17,6 +27,7 @@ try {
     $suffix = $commit; if ($dirty) { $suffix += '.dirty' }
     dotnet publish src/Folira/Folira.csproj -c Release -r win-x64 --self-contained true --no-restore -p:PublishSingleFile=false "-p:SourceRevisionId=$suffix" -o $destination
     if ($LASTEXITCODE) { throw 'Publish failed' }
+    if (Get-ChildItem -LiteralPath $destination -Recurse -Filter 'folira-verify*') { throw 'The distribution output must not contain the verification tool.' }
     New-Item -ItemType Directory (Join-Path $destination 'licenses') | Out-Null
     Copy-Item LICENSE,THIRD-PARTY-NOTICES.txt,README.md,ROADMAP.md,CONTRIBUTING.md $destination
     New-Item -ItemType Directory (Join-Path $destination 'docs') | Out-Null
@@ -74,4 +85,10 @@ try {
     $files = Get-ChildItem -LiteralPath $destination -File -Recurse | Sort-Object FullName
     $files | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetRelativePath($destination,$_.FullName).Replace('\','/') } | Set-Content (Join-Path $destination 'SHA256SUMS') -Encoding utf8NoBOM
     Write-Host "Unsigned local candidate: $destination (runtime $runtimeVersion; source dirty=$dirty)"
+    if (-not $ProductOnly) {
+        # Self-contained with the same pinned runtime, so CI and clean hosts can run it without an SDK.
+        dotnet publish src/Folira.Verification/Folira.Verification.csproj -c Release -r win-x64 --self-contained true --no-restore -p:PublishSingleFile=false "-p:SourceRevisionId=$suffix" -o $verification
+        if ($LASTEXITCODE) { throw 'Verification publish failed' }
+        Write-Host "Verification tool (not for distribution): $verification\folira-verify.exe"
+    }
 } finally { Pop-Location }

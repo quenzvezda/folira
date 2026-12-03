@@ -57,6 +57,8 @@ public static class LongPathVerification
 
     static string Sibling(string path, string prefix) => Path.Combine(Path.GetDirectoryName(path)!, prefix + Path.GetFileName(path)[prefix.Length..]);
 
+    static CallToolResult Read(Tools tools, string path) => tools.ReadRanges(path, [new RangeSelection("Data", "A1:B2")]);
+
     static int FoliraDirectories(string directory) => Directory.GetDirectories(directory, ".folira-*").Length;
 
     public static async Task RunAsync(string directory)
@@ -97,7 +99,7 @@ public static class LongPathVerification
         string revision = created.GetProperty("output").GetProperty("revision").GetString()!;
         Check(Revision(workbook) == revision, $"{length}: create publishes through a staged long directory");
 
-        var read = Data(tools.ReadDocument(workbook));
+        var read = Data(Read(tools, workbook));
         Check(read.GetProperty("source").GetProperty("path").GetString() == workbook && read.GetProperty("source").GetProperty("revision").GetString() == revision, $"{length}: read");
         Check(Data(tools.SearchValues(workbook, "ITEM-001")).ToString().Contains("ITEM-001", StringComparison.Ordinal), $"{length}: search");
 
@@ -138,7 +140,7 @@ public static class LongPathVerification
         string outside = PathOfLength(Path.Combine(directory, "root-other"), 400, "out-", ".xlsx");
         Directory.CreateDirectory(Path.GetDirectoryName(outside)!);
         File.Copy(Path.Combine(fixtures, "synthetic.xlsx"), outside);
-        Error(tools.ReadDocument(outside), "out_of_root", "400: sibling outside the allow root is refused");
+        Error(Read(tools, outside), "out_of_root", "400: sibling outside the allow root is refused");
 
         // A junction placed beyond MAX_PATH: the ancestor guard must still open and inspect it.
         string target = Path.Combine(root, "junction-target");
@@ -154,7 +156,7 @@ public static class LongPathVerification
         try
         {
             string through = Path.Combine(link, "synthetic.xlsx");
-            Error(tools.ReadDocument(through), "reparse_point", $"{through.Length}: junction ancestor refused for reads");
+            Error(Read(tools, through), "reparse_point", $"{through.Length}: junction ancestor refused for reads");
             string revision = Revision(Path.Combine(target, "synthetic.xlsx"));
             Error(await tools.CreateWorkingCopy(Path.Combine(target, "synthetic.xlsx"), Path.Combine(link, "copy.xlsx"), revision), "reparse_point", "junction ancestor refused for outputs");
             Check(!File.Exists(Path.Combine(target, "copy.xlsx")), "nothing published through the junction");
@@ -166,11 +168,11 @@ public static class LongPathVerification
         while (LongPath.MaxLength - builder.Length > 201) builder.Append('a', 200).Append('\\');
         string atLimit = builder.Append('b', LongPath.MaxLength - builder.Length).ToString();
         Check(atLimit.Length == LongPath.MaxLength && new FilePolicy(true, [], []).Authorize(atLimit) == atLimit, $"{LongPath.MaxLength}: maximum supported length is accepted by policy");
-        Error(tools.ReadDocument(atLimit + "c"), "path_too_long", $"{LongPath.MaxLength + 1}: longer path refused");
-        Error(tools.ReadDocument(Path.Combine(root, new string('c', 256) + ".xlsx")), "path_too_long", "name above 255 characters refused");
-        Error(tools.ReadDocument(@"\\?\" + PathOfLength(Path.Combine(root, "L400"), 400, "doc-", ".xlsx")), "invalid_path", "extended-length input form stays refused");
-        Error(tools.ReadDocument(PathOfLength(Path.Combine(root, "L400"), 400, "doc-", ".xlsx") + ":stream"), "invalid_path", "alternate stream on a long path stays refused");
-        Error(tools.ReadDocument(Path.Combine(PathOfLength(Path.Combine(root, "L400"), 400, "doc-", ".xlsx"), "..", "..", "x.xlsx")), "invalid_path", "traversal in a long path stays refused");
+        Error(Read(tools, atLimit + "c"), "path_too_long", $"{LongPath.MaxLength + 1}: longer path refused");
+        Error(Read(tools, Path.Combine(root, new string('c', 256) + ".xlsx")), "path_too_long", "name above 255 characters refused");
+        Error(Read(tools, @"\\?\" + PathOfLength(Path.Combine(root, "L400"), 400, "doc-", ".xlsx")), "invalid_path", "extended-length input form stays refused");
+        Error(Read(tools, PathOfLength(Path.Combine(root, "L400"), 400, "doc-", ".xlsx") + ":stream"), "invalid_path", "alternate stream on a long path stays refused");
+        Error(Read(tools, Path.Combine(PathOfLength(Path.Combine(root, "L400"), 400, "doc-", ".xlsx"), "..", "..", "x.xlsx")), "invalid_path", "traversal in a long path stays refused");
         Check(policy.InternalDirectories.Length == 0, "internal cache registry is empty after long-path routes");
     }
 
@@ -187,7 +189,7 @@ public static class LongPathVerification
         {
             // backend_unavailable (rather than office_path_too_long) shows that Office would
             // receive the short snapshot and temporary PDF paths, never the long document paths.
-            Error(await tools.RenderDocument(workbook), "backend_unavailable", "400: render_document hands Office a snapshot, not the source path");
+            Error(await tools.RenderRange(workbook, "Data", "A1:D10"), "backend_unavailable", "400: render_range hands Office a snapshot, not the source path");
             string exported = Sibling(document, "pdf-")[..^5] + ".pdf";
             Error(await tools.ExportPdf(document, exported), "backend_unavailable", "400: export_pdf stages under TEMP and publishes the long output itself");
             Check(!File.Exists(exported) && FoliraDirectories(Path.GetDirectoryName(document)!) == 0, "refused export leaves nothing next to the output");
@@ -208,7 +210,7 @@ public static class LongPathVerification
         string workbook = PathOfLength(Path.Combine(root, "L400"), 400, "doc-", ".xlsx");
         var start = Office.StartInfo("serve", "--root", root);
         await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira long paths", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
-        var read = Data(await client.CallToolAsync("read_document", new Dictionary<string, object?> { ["path"] = workbook }));
+        var read = Data(await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = workbook, ["ranges"] = new[] { new RangeSelection("Data", "A1:B2") } }));
         Check(read.GetProperty("source").GetProperty("path").GetString() == workbook, "400: stdio read through the server");
     }
 }

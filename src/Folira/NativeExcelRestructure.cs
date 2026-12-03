@@ -24,6 +24,7 @@ public sealed partial class NativeExcel
             bool retain = false;
             try
             {
+                NativeProgress.Report("Staging a disposable workbook copy");
                 string working = Path.Combine(artifacts.DirectoryPath, "working-" + artifacts.Id + ".xlsx");
                 using (var from = File.OpenRead(input))
                 using (var copy = new FileStream(working, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -47,6 +48,7 @@ public sealed partial class NativeExcel
                         snapshots.RemoveAt(0);
                         old.Artifacts.Dispose();
                     }
+                    NativeProgress.Report("Excel is applying the operations");
                     return await SendAsync(command);
                 }
 

@@ -396,7 +396,7 @@ public static class IssueReportVerification
             Check(await Until(async () => (await Capabilities(client)).GetProperty("process").GetProperty("recorded").GetInt64() == 2), "capabilities count automatic records");
             var state = await Capabilities(client);
             Check(state.GetProperty("state").GetString() == "enabled" && state.GetProperty("directory").GetString() == reports && state.GetProperty("privacy").GetString() == "dogfood" && state.GetProperty("stored").GetProperty("files").GetInt32() == 3, "capabilities report state, directory, mode and stored count");
-            var refused = await client.CallToolAsync("read_document", new Dictionary<string, object?> { ["path"] = Path.Combine(reports, "x.docx") });
+            var refused = await client.CallToolAsync("read_word", new Dictionary<string, object?> { ["path"] = Path.Combine(reports, "x.docx") });
             Check(Code(refused) is "internal_path" or "out_of_root", "tools refuse paths inside the reports directory");
         }
         var stored = Reports(reports);

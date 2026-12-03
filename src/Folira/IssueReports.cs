@@ -23,14 +23,6 @@ public sealed class IssueReportOptions
     public static string DefaultDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Folira", "reports");
 
-    // Verification commands must not fill the maintainer's real reports directory. Child
-    // servers inherit this process-level setting; the reports test opts its children back in.
-    public static void DisableForVerification(string? command)
-    {
-        if (command is not null && (command.EndsWith("-test") || command is "selftest" or "benchmark" or "native-parent-harness"))
-            Environment.SetEnvironmentVariable(DisableVariable, "off");
-    }
-
     static bool DisabledByEnvironment =>
         Environment.GetEnvironmentVariable(DisableVariable)?.Trim().ToLowerInvariant() is "off" or "0" or "false";
 

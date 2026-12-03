@@ -137,7 +137,9 @@ public partial class Tools
     const int MaxListedCheckpoints = 50, MaxScannedCheckpoints = 10_000;
     const long MaxListedCheckpointBytes = 1_000_000_000;
 
-    [McpServerTool(Name = "list_checkpoints"), Description("List files named .folira-checkpoint-<32 lowercase hex>.xlsx|.docx in one authorized directory (or a document's directory); not recursive. Returns path, bytes, lastWriteUtc and SHA256 revision, newest first, with offset/maxItems (1-50) and explicit truncation. The name pattern proves only the name, not that Folira created the file.")]
+    [McpServerTool(Name = "list_checkpoints", Title = "List checkpoints",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("List files named .folira-checkpoint-<32 lowercase hex>.xlsx|.docx in one authorized directory (or a document's directory); not recursive. Returns path, bytes, lastWriteUtc and SHA256 revision, newest first, with offset/maxItems (1-50) and explicit truncation. The name pattern proves only the name, not that Folira created the file.")]
     public CallToolResult ListCheckpoints(string path, int offset = 0, int maxItems = 20, CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N");
@@ -193,7 +195,9 @@ public partial class Tools
         catch (Exception e) { return Contract.Result(id, error: e); }
     }
 
-    [McpServerTool(Name = "restore_checkpoint"), Description("Copy a checkpoint file (.folira-checkpoint-<32 hex>.xlsx|.docx) to a distinct absent outputPath with the same extension. Requires the checkpoint expectedRevision; uses verified nonoverwrite publication and never replaces an existing file. The checkpoint is retained. The name pattern proves only the name, not that Folira created the file.")]
+    [McpServerTool(Name = "restore_checkpoint", Title = "Restore checkpoint",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Copy a checkpoint file (.folira-checkpoint-<32 hex>.xlsx|.docx) to a distinct absent outputPath with the same extension. Requires the checkpoint expectedRevision; uses verified nonoverwrite publication and never replaces an existing file. The checkpoint is retained. The name pattern proves only the name, not that Folira created the file.")]
     public Task<CallToolResult> RestoreCheckpoint(string checkpointPath, string outputPath, string expectedRevision, CancellationToken cancellationToken = default)
         => WriteGuard(async () =>
         {
@@ -207,7 +211,9 @@ public partial class Tools
             return new { restore = result, checkpoint = new { path = checkpoint, retention = "retained; restore copies the checkpoint and never moves or deletes it" } };
         });
 
-    [McpServerTool(Name = "delete_checkpoint"), Description("Delete exactly one regular file named .folira-checkpoint-<32 lowercase hex>.xlsx|.docx inside the access policy. Requires its exact path and expectedRevision; the file is hashed and deleted through one exclusive handle. No wildcards, directories, links or bulk deletion. The name pattern proves only the name, not that Folira created the file.")]
+    [McpServerTool(Name = "delete_checkpoint", Title = "Delete checkpoint",
+        ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false)]
+    [Description("Delete exactly one regular file named .folira-checkpoint-<32 lowercase hex>.xlsx|.docx inside the access policy. Requires its exact path and expectedRevision; the file is hashed and deleted through one exclusive handle. No wildcards, directories, links or bulk deletion. The name pattern proves only the name, not that Folira created the file.")]
     public CallToolResult DeleteCheckpoint(string path, string expectedRevision, CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N");

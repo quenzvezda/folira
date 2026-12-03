@@ -46,11 +46,6 @@ public static class Contract
             return Result(requestId, error: new FoliraException("output_limit", "Selected content exceeds the 512 KB JSON response limit.", "Request fewer rows or paragraphs."));
         return new CallToolResult { IsError = error is not null, Content = image is null ? [new TextContentBlock { Text = json }] : [new TextContentBlock { Text = json }, image] };
     }
-    public static void Selection(string sheet, int start, int count)
-    {
-        if (string.IsNullOrWhiteSpace(sheet) || sheet.Length > 128 || start is < 1 or > 1_048_576 || count is < 1 or > 100 || (long)start + count - 1 > 1_048_576)
-            throw new ArgumentException("Invalid selection");
-    }
     public static void Range(string range)
     {
         var m = Regex.Match(range ?? "", @"^([A-Z]{1,3})([1-9][0-9]{0,6}):([A-Z]{1,3})([1-9][0-9]{0,6})$");

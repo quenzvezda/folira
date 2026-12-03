@@ -172,7 +172,12 @@ public sealed partial class WordReader
 
 public partial class Tools
 {
-    [McpServerTool(Name = "find_word_text"), Description("Search DOCX paragraph text and return matching block locators with bounded context. match exact (default, ordinal) or ignoreCase. query 1..1000 chars; matches never span paragraphs. contextChars 0..500 per side (default 60). First item is a summary with full matchCount; at most maxMatches (1..1000, default 100) matches follow, with matchesTruncated when more exist. scope body (default; includes table cells; editLocator gives the top-level edit_word block) or all (adds headers/footers/footnotes/endnotes/comments, read-only). Paged with continuation.")]
+    [McpServerTool(Name = "find_word_text", Title = "Find text in Word document",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Search DOCX paragraph text and return paragraph locators with bounded context; editLocator names "
+        + "the block to pass to edit_word, and replace_word_text changes matches in place. match exact "
+        + "(default) or ignoreCase; matches never span paragraphs. scope=all adds headers, footers, notes "
+        + "and comments. The first item has the complete matchCount.")]
     public CallToolResult FindWordText(string path, string query, string match = "exact", int contextChars = 60, int maxMatches = 100, string scope = "body", int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
@@ -204,7 +209,12 @@ public partial class Tools
             yield return item;
     }
 
-    [McpServerTool(Name = "read_word_outline"), Description("Headings-only outline of DOCX top-level main-body paragraphs: locator, block number (use as read_word startBlock), level 1..9, styleId and text. Heading levels use direct outline level, then paragraph style and its basedOn chain. maxLevel 1..9 (default 9). First item is a summary with bodyBlocks, headingCount and unresolved style chains. Paged with continuation.")]
+    [McpServerTool(Name = "read_word_outline", Title = "Read Word outline",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("List the headings of a DOCX main body with locator, block number (use as read_word startBlock), "
+        + "level, style and text. Use it to navigate a long document before reading blocks. Levels come "
+        + "from direct outline levels, then the paragraph style chain; maxLevel filters deeper headings. "
+        + "The first item summarizes counts.")]
     public CallToolResult ReadWordOutline(string path, int maxLevel = 9, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
