@@ -132,9 +132,19 @@ public static partial class ExcelDirectVerification
         string array = Path.Combine(directory, "array.xlsx");
         Package(array, [new("Calc", Sheet($"<row r='1'>{Formula("A1", "t='array' ref='A1'", "SUM(B1:B2*C1:C2)")}</row><row r='2'>{Number("B2", "1")}</row>")), new("Other", Sheet(""))]);
         RefusedEdit(array, new([new("Calc", [new("B2", number: 2)])]), "array formulas remain refused");
+        string dataTable = Path.Combine(directory, "data-table.xlsx");
+        Package(dataTable, [new("Calc", Sheet($"<row r='1'>{Formula("A1", "t='dataTable' ref='A1:A2' dt2D='0' dtr='0' r1='B2'")}</row><row r='2'>{Number("B2", "1")}</row>"))]);
+        RefusedEdit(dataTable, new([new("Calc", [new("C2", number: 2)])]), "data-table formulas remain refused");
+        string assignName = Path.Combine(directory, "assign-name.xlsx");
+        Package(assignName, [new("Calc", Sheet($"<row r='1'>{Formula("A1", "bx='1'", "B2")}</row><row r='2'>{Number("B2", "1")}</row>"))]);
+        RefusedEdit(assignName, new([new("Calc", [new("B2", number: 2)])]), "other attributed normal formulas remain refused");
+        // ca only schedules recalculation of volatile formulas; the formula text is certain.
         string calcAttribute = Path.Combine(directory, "calculate-always.xlsx");
-        Package(calcAttribute, [new("Calc", Sheet($"<row r='1'>{Formula("A1", "ca='1'", "NOW()")}</row><row r='2'>{Number("B2", "1")}</row>"))]);
-        RefusedEdit(calcAttribute, new([new("Calc", [new("B2", number: 2)])]), "attributed normal formulas remain refused");
+        Package(calcAttribute, [new("Calc", Sheet($"<row r='1'>{Formula("A1", "ca='1'", "NOW()")}{Formula("B1", "t='shared' ref='B1:B2' si='0' ca='1'", "OFFSET(A1,0,0)")}</row><row r='2'>{Number("A2", "1")}{Formula("B2", "t='shared' si='0' ca='1'")}</row>"))]);
+        string calcEdited = Path.Combine(directory, "calculate-always-edited.xlsx");
+        PackageWriter.Workbook(calcAttribute, calcEdited, new([new("Calc", [new("C2", number: 2)])]), true);
+        Check(SharedFormulaEditing.EffectiveFormulas(XDocument.Parse(Text3(calcEdited))).Values.SequenceEqual(["NOW()", "OFFSET(A1,0,0)", "OFFSET(A2,0,0)"]),
+            "calculate-always (ca) normal and shared formulas are editable around and keep their effective text");
 
         string? priorDisabled = Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE");
         Environment.SetEnvironmentVariable("FOLIRA_DISABLE_OFFICE", "1");
@@ -181,7 +191,7 @@ public static partial class ExcelDirectVerification
         foreach (var (name, change, label) in new (string, Action<XDocument>, string)[]
         {
             ("calculated-changed.xlsx", s => CellOf(s, "C4").Element(S + "f")!.ReplaceWith(new XElement(S + "f", "A4*$E$1+1")), "a follower whose native formula differs refuses the transplant"),
-            ("calculated-ca.xlsx", s => CellOf(s, "D2").Element(S + "f")!.SetAttributeValue("ca", "1"), "an added calculate-always attribute refuses the transplant"),
+            ("calculated-bx.xlsx", s => CellOf(s, "D2").Element(S + "f")!.SetAttributeValue("bx", "1"), "an added assign-to-name attribute refuses the transplant"),
             ("calculated-array.xlsx", s => CellOf(s, "C3").Element(S + "f")!.ReplaceWith(new XElement(S + "f", new XAttribute("t", "array"), new XAttribute("ref", "C3"), "A3*$E$1+Other!A3+'My Sheet'!B$2")), "a follower turned into an array formula refuses the transplant"),
             ("calculated-orphan.xlsx", s => CellOf(s, "C2").Element(S + "f")!.Attribute("si")!.Value = "8", "native followers without a derivable master refuse the transplant"),
         })
@@ -194,7 +204,19 @@ public static partial class ExcelDirectVerification
             catch (FoliraException e) when (e.Code == "unsupported_edit") { refused = true; }
             Check(refused && Hash(target) == before, label);
         }
-        return new { translatorCases = cases.Length, editRefusals = 8, transplantScenarios = 5, nativeRoundTrip = "not run: requires Office (edit_workbook recalculation on a shared-formula workbook)" };
+        string caTarget = Path.Combine(directory, "transfer-calculated-ca.xlsx");
+        File.Copy(staged, caTarget);
+        PackageWriter.TransferCalculation(caTarget, Simulated("calculated-ca.xlsx", s => CellOf(s, "D2").Element(S + "f")!.SetAttributeValue("ca", "1")));
+        Check(FormulaElements(caTarget).Zip(edited).All(p => XNode.DeepEquals(p.First, p.Second)) && Cells2(caTarget, "D2") == "200",
+            "a calculate-always attribute added by the native save keeps the transplant and the original formula elements");
+        return new { translatorCases = cases.Length, editRefusals = 9, transplantScenarios = 6, nativeRoundTrip = "covered by excel-edit-test --office" };
+    }
+
+    static string Text3(string path)
+    {
+        using var zip = ZipFile.OpenRead(path);
+        using var reader = new StreamReader(zip.GetEntry("xl/worksheets/sheet1.xml")!.Open());
+        return reader.ReadToEnd();
     }
 
     static string? Cells2(string path, string address)
