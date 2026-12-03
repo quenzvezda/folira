@@ -101,7 +101,7 @@ public static class NativeCompactVerification
     {
         byte[] originalHash = SHA256.HashData(File.ReadAllBytes(source));
         var start = Office.StartInfo("serve", "--root", directory);
-        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira native compact", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "0" }, ShutdownTimeout = TimeSpan.FromSeconds(20) }));
+        await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira native compact", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "0" }, ShutdownTimeout = TimeSpan.FromSeconds(20) }));
         var args = new Dictionary<string, object?> { ["path"] = source, ["sheet"] = "Data", ["range"] = "A1:D5", ["appearance"] = true, ["pageSize"] = 5 };
         var first = Data(await client.CallToolAsync("read_native_range", args));
         Check(first.GetProperty("native").GetProperty("responseFormat").GetString() == "compact", "live SDK native default compact");

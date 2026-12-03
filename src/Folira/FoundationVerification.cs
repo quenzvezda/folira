@@ -84,7 +84,7 @@ public static class FoundationVerification
         {
             Check(Code(await tools.RenderDocument(path)) == "backend_unavailable", "missing backend actionable");
             var start = Office.StartInfo("serve", "--root", root);
-            await using var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" } }));
+            await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" } }));
             var read = await client.CallToolAsync("read_document", new Dictionary<string, object?> { ["path"] = path });
             Check(read.IsError != true, "Office-disabled MCP startup/direct read");
             var denied = await client.CallToolAsync("read_document", new Dictionary<string, object?> { ["path"] = Path.Combine(sibling, "synthetic.xlsx") });

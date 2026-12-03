@@ -278,7 +278,7 @@ public static class NativeVerification
         await File.WriteAllTextAsync(Path.Combine(directory, "m3-native-measurements.json"), JsonSerializer.Serialize(evidence, Program.Json));
         // Official SDK protocol coverage, native tools and shutdown, without client config.
         var pi = Office.StartInfo("serve", "--root", root);
-        await using (var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira M3 test", Command = pi.FileName, Arguments = pi.ArgumentList.ToArray(), ShutdownTimeout = TimeSpan.FromSeconds(20) })))
+        await using (var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira M3 test", Command = pi.FileName, Arguments = pi.ArgumentList.ToArray(), ShutdownTimeout = TimeSpan.FromSeconds(20) })))
         {
             var tools = await client.ListToolsAsync();
             Check(tools.Any(t => t.Name == "read_native_range") && tools.Any(t => t.Name == "recalculate_workbook"), "official SDK discovers native tool schemas");

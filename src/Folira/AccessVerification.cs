@@ -66,7 +66,7 @@ public static class AccessVerification
         try { Environment.SetEnvironmentVariable("FOLIRA_ROOTS", null); Check(AccessOptions.Parse([]).CreatePolicy().LocalAccess, "serve no access args defaults local"); Environment.SetEnvironmentVariable("FOLIRA_ROOTS", a); Check(!AccessOptions.Parse([]).CreatePolicy().LocalAccess, "legacy environment roots remain restricted"); Check(AccessOptions.Parse(["--access", "local"]).CreatePolicy().LocalAccess, "explicit local overrides environment roots"); }
         finally { Environment.SetEnvironmentVariable("FOLIRA_ROOTS", previous); }
         var start = Office.StartInfo("serve");
-        await using (var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira broad-default access", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_ROOTS"] = "", ["FOLIRA_DISABLE_OFFICE"] = "1" } })))
+        await using (var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira broad-default access", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_ROOTS"] = "", ["FOLIRA_DISABLE_OFFICE"] = "1" } })))
         {
             var caps = Data(await client.CallToolAsync("capabilities", new Dictionary<string, object?>()));
             Check(caps.GetProperty("fileAccess").GetProperty("mode").GetString() == "local", "actual stdio no-root defaults local");
@@ -89,7 +89,7 @@ public static class AccessVerification
         using (var file = File.OpenWrite(oversized)) file.SetLength(limit + 1);
         Refused(() => { using var target = new RevisionTarget(oversized, revision, limit); }, "invalid_document");
         var sizedStart = Office.StartInfo("serve", "--root", a, "--max-source-bytes", limitArgument);
-        await using (var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira configured source limit", Command = sizedStart.FileName, Arguments = sizedStart.ArgumentList.ToArray() })))
+        await using (var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira configured source limit", Command = sizedStart.FileName, Arguments = sizedStart.ArgumentList.ToArray() })))
         {
             var caps = Data(await client.CallToolAsync("capabilities", new Dictionary<string, object?>()));
             Check(caps.GetProperty("limits").GetProperty("sourceBytes").GetInt64() == limit, "actual stdio advertises configured source limit");

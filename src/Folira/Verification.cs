@@ -44,7 +44,7 @@ public static class Verification
         {
             ["FOLIRA_DISABLE_OFFICE"] = office ? "0" : "1"
         };
-        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira M0 test", Command = info.FileName, Arguments = info.ArgumentList.ToArray(), EnvironmentVariables = env, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
+        await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira M0 test", Command = info.FileName, Arguments = info.ArgumentList.ToArray(), EnvironmentVariables = env, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
         var tools = await client.ListToolsAsync();
         Check(tools.Any(t => t.Name == "read_document") && tools.Any(t => t.Name == "render_document"), "actual MCP initialize/list-tools over stdio");
         var read = await client.CallToolAsync("read_document", new Dictionary<string, object?> { ["path"] = xlsx });
@@ -163,7 +163,7 @@ public static class Verification
         samplerCancel.Cancel();
         await sampler;
         var info = Office.StartInfo("serve", "--root", fixtures);
-        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira benchmark", Command = info.FileName, Arguments = info.ArgumentList.ToArray() }));
+        await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira benchmark", Command = info.FileName, Arguments = info.ArgumentList.ToArray() }));
         await Task.Delay(1000);
         var idleServer = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
         await client.CallToolAsync("read_document", new Dictionary<string, object?> { ["path"] = path, ["startRow"] = 99990, ["rowCount"] = 10 });

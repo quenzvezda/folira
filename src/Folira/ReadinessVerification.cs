@@ -33,7 +33,7 @@ public static class ReadinessVerification
     static async Task<McpClient> Client(string root, bool office)
     {
         var start = Office.StartInfo("serve", "--root", root);
-        return await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira M6 isolated SDK", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = office ? "0" : "1" }, ShutdownTimeout = TimeSpan.FromSeconds(15) }));
+        return await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira M6 isolated SDK", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = office ? "0" : "1" }, ShutdownTimeout = TimeSpan.FromSeconds(15) }));
     }
     static WorkbookInput Book(bool formula) => new([new("Data", [new("A1", text: "Key"), new("B1", text: "Amount"), new("C1", text: "Double"), new("A2", text: "ITEM-001"), new("B2", number: 12.5), formula ? new("C2", formula: "B2*2") : new("C2", number: 25)], [new(1, 32), new(2, 15), new(3, 15)])]);
     static string Id(JsonElement rendered) => rendered.GetProperty("artifacts")[0].GetProperty("id").GetString()!;

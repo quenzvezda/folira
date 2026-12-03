@@ -22,7 +22,7 @@ public static class HardeningVerification
     static async Task<McpClient> Client(string directory, bool office)
     {
         var start = Office.StartInfo("serve", "--root", directory);
-        return await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira bounded hardening", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = office ? "0" : "1" }, ShutdownTimeout = TimeSpan.FromSeconds(15) }));
+        return await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira bounded hardening", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = office ? "0" : "1" }, ShutdownTimeout = TimeSpan.FromSeconds(15) }));
     }
     static void Part(string path, string name, Action<XDocument> change)
     {

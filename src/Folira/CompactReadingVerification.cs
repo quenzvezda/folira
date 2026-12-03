@@ -128,7 +128,7 @@ public static class CompactReadingVerification
     static async Task Protocol(string directory, string source)
     {
         var info = Office.StartInfo("serve", "--root", directory);
-        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions { Name = "Folira compact output", Command = info.FileName, Arguments = info.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" } }));
+        await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira compact output", Command = info.FileName, Arguments = info.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" } }));
         var tools = await client.ListToolsAsync(); string schema = tools.Single(t => t.Name == "read_ranges").JsonSchema.GetRawText();
         Check(new[] { "format", "skipBlanks", "maxPageBytes" }.All(schema.Contains), "SDK discovers compact/blank/budget options");
         var response = await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = source, ["ranges"] = new[] { new RangeSelection("Data", "A2:B2") } });

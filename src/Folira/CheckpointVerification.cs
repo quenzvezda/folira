@@ -208,7 +208,7 @@ public static class CheckpointVerification
             EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" },
             ShutdownTimeout = TimeSpan.FromSeconds(10),
         };
-        await using var client = await McpClient.CreateAsync(new StdioClientTransport(options));
+        await using var client = await McpClient.CreateAsync(new DirectStdioTransport(options));
         var tools = await client.ListToolsAsync();
         Check(new[] { "list_checkpoints", "restore_checkpoint", "delete_checkpoint" }.All(n => tools.Any(t => t.Name == n)), "official SDK discovers checkpoint tools");
         Check(tools.Where(t => t.Name.EndsWith("_checkpoint") || t.Name == "list_checkpoints").All(t => t.Description!.Contains("proves only the name")), "tool descriptions state that the name does not prove origin");
