@@ -16,6 +16,7 @@ public sealed class IssueReporting(IssueReportStore? store, string? disabledBy, 
         disabledBy,
         directory = options?.Directory,
         privacy = options is null ? null : IssueReportStore.PrivacyName(options.Privacy),
+        warning = options?.Warning,
         upload = "never; local files only",
     };
 
@@ -23,8 +24,8 @@ public sealed class IssueReporting(IssueReportStore? store, string? disabledBy, 
     {
         if (!options.Enabled) return new(null, options.DisabledBy, options);
         // Tools treat the reports directory like other server-owned locations, not as a document path.
-        try { policy.RegisterInternal(FilePolicy.Canonical(options.Directory)); } catch { }
-        return new(new IssueReportStore(options.Directory, options.Privacy, policy), null, options);
+        try { policy.RegisterInternal(FilePolicy.Canonical(options.Directory!)); } catch { }
+        return new(new IssueReportStore(options.Directory!, options.Privacy, policy), null, options);
     }
 
     // The single automatic hook: every tools/call passes through this SDK filter. Recording
