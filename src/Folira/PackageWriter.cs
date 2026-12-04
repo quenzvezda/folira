@@ -143,13 +143,19 @@ public static partial class PackageWriter
         int sheetIndex = 1, tableIndex = 1;
         while (parts.ContainsKey($"xl/worksheets/sheet{sheetIndex}.xml")) sheetIndex++;
         while (parts.ContainsKey($"xl/tables/table{tableIndex}.xml")) tableIndex++;
-        var allTableNames = parts.Where(p => p.Key.StartsWith("xl/tables/")).Select(p => (string?)Xml(p.Value).Root!.Attribute("name")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Excel renumbers table parts on save but keeps table ids, so part number and id are independent.
+        var existingTables = parts.Where(p => p.Key.StartsWith("xl/tables/") && p.Key.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)).Select(p => Xml(p.Value).Root!).ToArray();
+        int nextTableId = existingTables.Select(t => int.TryParse((string?)t.Attribute("id"), out int v) ? v : 0).DefaultIfEmpty().Max() + 1;
+        var allTableNames = existingTables.SelectMany(t => new[] { (string?)t.Attribute("name"), (string?)t.Attribute("displayName") }).Where(n => n is not null).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var request in input.sheets)
         {
             Require(!string.IsNullOrWhiteSpace(request.name) && request.name.Length <= 31 && !Regex.IsMatch(request.name, @"[\[\]:*?/\\]") && !request.name.StartsWith('\'') && !request.name.EndsWith('\''), "Invalid sheet name");
             Require(request.freezeRows is >= 0 and <= 1000 && request.freezeColumns is >= 0 and <= 100, "Freeze bounds");
             Require(request.cells is not null && request.cells.Select(c => c.address).Distinct(StringComparer.Ordinal).Count() == request.cells.Length, "Unique cell addresses required");
             var entry = workbook.Root!.Element(S + "sheets")!.Elements(S + "sheet").SingleOrDefault(s => (string?)s.Attribute("name") == request.name);
+            // Excel sheet names are case-insensitive: a case variant would be a duplicate sheet.
+            if (entry is null && workbook.Root.Element(S + "sheets")!.Elements(S + "sheet").FirstOrDefault(s => string.Equals((string?)s.Attribute("name"), request.name, StringComparison.OrdinalIgnoreCase)) is { } variant)
+                Refuse("Sheet '" + request.name + "' differs only by case from existing sheet '" + (string?)variant.Attribute("name") + "'; Excel sheet names are case-insensitive, so use the existing name exactly.");
             string part;
             XDocument sheet;
             if (entry is null)
@@ -202,6 +208,7 @@ public static partial class PackageWriter
                     if (formula is not null) result.Add(E(S, "f", formula));
                 }
                 if (cell.style is not null || source is null) result.SetAttributeValue("s", styles.Style(cell.style, oldStyle, source is null && address.Row == 1, source is null));
+                else if (existing is null && InheritedStyle(sheet.Root, row, address.Col) is string inherited) result.SetAttributeValue("s", inherited);
                 if (existing is not null) existing.ReplaceWith(result); else { var next = row.Elements(S + "c").FirstOrDefault(c => ReadingPackage.Address((string)c.Attribute("r")!).Col > address.Col); if (next is null) row.Add(result); else next.AddBeforeSelf(result); }
             }
             if (request.columns is not null)
@@ -255,7 +262,7 @@ public static partial class PackageWriter
                     Require(!string.IsNullOrWhiteSpace(text) && text.Length <= 255 && !headers.Contains(text, StringComparer.OrdinalIgnoreCase), "Table headers must be unique inline strings max255"); headers.Add(text!);
                 }
                 int ti = tableIndex++; string tablePart = $"xl/tables/table{ti}.xml";
-                Put(parts, tablePart, Doc(E(S, "table", new XAttribute("id", ti), new XAttribute("name", table.name), new XAttribute("displayName", table.name), new XAttribute("ref", table.range), new XAttribute("totalsRowShown", 0), E(S, "autoFilter", new XAttribute("ref", table.range)), E(S, "tableColumns", new XAttribute("count", headers.Count), headers.Select((h, i) => E(S, "tableColumn", new XAttribute("id", i + 1), new XAttribute("name", h)))), E(S, "tableStyleInfo", new XAttribute("name", input.preset == "plain" ? "TableStyleLight1" : "TableStyleMedium2"), new XAttribute("showFirstColumn", 0), new XAttribute("showLastColumn", 0), new XAttribute("showRowStripes", 1), new XAttribute("showColumnStripes", 0)))));
+                Put(parts, tablePart, Doc(E(S, "table", new XAttribute("id", nextTableId++), new XAttribute("name", table.name), new XAttribute("displayName", table.name), new XAttribute("ref", table.range), new XAttribute("totalsRowShown", 0), E(S, "autoFilter", new XAttribute("ref", table.range)), E(S, "tableColumns", new XAttribute("count", headers.Count), headers.Select((h, i) => E(S, "tableColumn", new XAttribute("id", i + 1), new XAttribute("name", h)))), E(S, "tableStyleInfo", new XAttribute("name", input.preset == "plain" ? "TableStyleLight1" : "TableStyleMedium2"), new XAttribute("showFirstColumn", 0), new XAttribute("showLastColumn", 0), new XAttribute("showRowStripes", 1), new XAttribute("showColumnStripes", 0)))));
                 Content(parts, tablePart, "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml");
                 string tid = AddRel(tableRels, "table", "../tables/table" + ti + ".xml");
                 var tableParts = sheet.Root.Element(S + "tableParts"); if (tableParts is null) { tableParts = E(S, "tableParts"); InsertOrdered(sheet.Root, tableParts); }

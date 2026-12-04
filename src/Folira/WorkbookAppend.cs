@@ -123,6 +123,9 @@ public static partial class PackageWriter
         var block = Enumerable.Range(first, last - first + 1).ToHashSet();
         var previous = new Dictionary<int, StoredCell>();
         int limit = (tableName is null ? 1_048_576 : lastRow) + count;
+        FoliraException Occupied(int row) => AppendError("rows_not_empty", $"Row {row} below the {(tableName is null ? "header block" : "table")} already holds values in {ReadingPackage.Column(first)}..{ReadingPackage.Column(last)}; appending would overwrite them.");
+        bool tableData = false;
+        var below = new List<int>();
         foreach (var row in reader.Rows(sheet, ct, found.Row + 1, Math.Min(1_048_576, limit), block))
         {
             if (tableName is null && row.Row > lastRow + count)
@@ -130,17 +133,48 @@ public static partial class PackageWriter
             bool used = row.Cells.Any(c => c.ValueType != "blank" || c.FormulaType is not null);
             if (!used)
                 continue;
-            if (tableName is null && row.Row == lastRow + 1)
+            if (tableName is not null)
+            {
+                if (row.Row <= lastRow) tableData = true; else below.Add(row.Row);
+            }
+            else if (row.Row == lastRow + 1)
                 lastRow = row.Row;
             else if (row.Row > lastRow && row.Row <= lastRow + count)
-                throw AppendError("rows_not_empty", $"Row {row.Row} below the {(tableName is null ? "header block" : "table")} already holds values in {ReadingPackage.Column(first)}..{ReadingPackage.Column(last)}; appending would overwrite them.");
+                throw Occupied(row.Row);
         }
+        // Excel keeps one empty data row in a header-only table: records then start there.
+        if (tableName is not null && !tableData)
+            lastRow = found.Row;
+        if (below.FirstOrDefault(r => r > lastRow && r <= lastRow + count) is int blocked and > 0)
+            throw Occupied(blocked);
         Require(lastRow + count <= 1_048_576, "Appended rows would pass the last worksheet row");
         if (lastRow > found.Row)
             foreach (var row in reader.Rows(sheet, ct, lastRow, lastRow, block))
                 foreach (var cell in row.Cells)
                     previous[ReadingPackage.Address(cell.Address).Col] = cell;
         return new(info.Part, found.Row, first, last, lastRow, columns, found.Texts, previous, tableName);
+    }
+
+    // Conditional formatting and data validation ranges that end at the table's last row
+    // within its columns grow with it, as Excel's own table expansion does. A one-row range
+    // on the last row of a longer table is left alone; other ranges are not interpreted.
+    static int ExtendTableRules(XElement worksheet, (int C1, int R1, int C2, int R2) table, int last)
+    {
+        int extended = 0;
+        string Extend(string sqref) => string.Join(' ', sqref.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(item =>
+        {
+            if (Area(item) is not { } a || a.R2 != table.R2 || a.R1 < table.R1 || a.C1 < table.C1 || a.C2 > table.C2 || a.R1 == a.R2 && a.R1 != table.R1 + 1)
+                return item;
+            extended++;
+            return $"{ReadingPackage.Column(a.C1)}{a.R1}:{ReadingPackage.Column(a.C2)}{last}";
+        }));
+        foreach (var rule in worksheet.Descendants().Where(e => e.Name == S + "conditionalFormatting" || e.Name == S + "dataValidation"))
+            if ((string?)rule.Attribute("sqref") is string sqref)
+                rule.SetAttributeValue("sqref", Extend(sqref));
+        // x14 extension rules carry their range in an xm:sqref child element.
+        foreach (var sqref in worksheet.Descendants().Where(e => e.Name.LocalName == "sqref" && e.Parent?.Name.LocalName is "conditionalFormatting" or "dataValidation" && !e.HasElements))
+            sqref.Value = Extend(sqref.Value);
+        return extended;
     }
 
     public static (IReadOnlyList<string> Notes, object Appended) AppendRows(string source, string output, string sheet, Dictionary<string, JsonElement>[] records, int? headerRow, string headerMatch, bool fillFormulas, CancellationToken ct)
@@ -176,9 +210,18 @@ public static partial class PackageWriter
         var sheetXml = Get(parts, target.Part);
         var data = sheetXml.Root!.Element(S + "sheetData") ?? throw new InvalidDataException("Worksheet without sheetData");
         var previousRow = data.Elements(S + "row").SingleOrDefault(r => (int?)r.Attribute("r") == target.LastRow && target.LastRow > target.HeaderRow);
-        string? Style(int column) => target.LastRow > target.HeaderRow
-            ? (string?)previousRow?.Elements(S + "c").SingleOrDefault(c => (string?)c.Attribute("r") == ReadingPackage.Column(column) + target.LastRow)?.Attribute("s")
-            : null;
+        var targetRows = data.Elements(S + "row").Where(r => (int?)r.Attribute("r") > target.LastRow && (int?)r.Attribute("r") <= target.LastRow + records.Length).ToDictionary(r => (int)r.Attribute("r")!);
+        // The cell above sets the style; without one, a styled blank placeholder, then the
+        // row's (a new row copies the previous row's) or the column's style.
+        string? Style(int column, int rowNumber)
+        {
+            if (previousRow?.Elements(S + "c").SingleOrDefault(c => (string?)c.Attribute("r") == ReadingPackage.Column(column) + target.LastRow) is { } above)
+                return (string?)above.Attribute("s");
+            var row = targetRows.GetValueOrDefault(rowNumber);
+            if (row?.Elements(S + "c").SingleOrDefault(c => (string?)c.Attribute("r") == ReadingPackage.Column(column) + rowNumber) is { } placeholder)
+                return (string?)placeholder.Attribute("s");
+            return InheritedStyle(sheetXml.Root, row ?? previousRow, column);
+        }
         var filled = new Dictionary<int, string>();
         bool formulas = false;
         var rowsWritten = new List<(int Row, List<XElement> Cells)>();
@@ -192,7 +235,7 @@ public static partial class PackageWriter
                 string address = ReadingPackage.Column(column) + rowNumber;
                 var key = target.Keys.FirstOrDefault(k => k.Value.Column == column).Key;
                 var cell = E(S, "c", new XAttribute("r", address));
-                if (Style(column) is string style)
+                if (Style(column, rowNumber) is string style)
                     cell.SetAttributeValue("s", style);
                 if (key is not null && values.TryGetValue(key, out var value))
                 {
@@ -250,6 +293,7 @@ public static partial class PackageWriter
                 if (after is null) row.Add(cell); else after.AddBeforeSelf(cell);
             }
         }
+        int tableEnd = 0, extendedRules = 0;
         if (target.Table is not null)
         {
             foreach (var relation in SheetRelationships(parts, target.Part, "table"))
@@ -259,10 +303,13 @@ public static partial class PackageWriter
                 if ((string?)table.Root!.Attribute("name") != target.Table)
                     continue;
                 var range = Area((string?)table.Root.Attribute("ref"))!.Value;
-                string reference = $"{ReadingPackage.Column(range.C1)}{range.R1}:{ReadingPackage.Column(range.C2)}{range.R2 + records.Length}";
+                tableEnd = Math.Max(range.R2, target.LastRow + records.Length);
+                string reference = $"{ReadingPackage.Column(range.C1)}{range.R1}:{ReadingPackage.Column(range.C2)}{tableEnd}";
                 table.Root.SetAttributeValue("ref", reference);
                 table.Root.Element(S + "autoFilter")?.SetAttributeValue("ref", reference);
                 PutCompact(parts, tablePart, table);
+                if (tableEnd > range.R2)
+                    extendedRules = ExtendTableRules(sheetXml.Root, range, tableEnd);
             }
         }
         UpdateDimension(sheetXml, rowsWritten.SelectMany(r => r.Cells).Select(c => (string)c.Attribute("r")!));
@@ -278,6 +325,10 @@ public static partial class PackageWriter
         Save(output, parts);
         var validations = sheetXml.Descendants().Any(e => e.Name.LocalName == "dataValidations");
         var notes = CarriedContentNotes(parts, chainRemoved, records.Any(r => r.Values.Any(v => v.ValueKind == JsonValueKind.String)) && parts.Keys.Any(n => n.EndsWith("sharedStrings.xml", StringComparison.OrdinalIgnoreCase)), validations);
+        const string Fixed = "chart series, defined names, PivotTable sources, formulas with fixed ranges and other conditional formatting or data validation ranges keep their previous last row; extend them in Excel if they should cover the new rows.";
+        notes.Add(target.Table is null
+            ? "No range was extended: " + Fixed
+            : $"The table ref and autofilter now end at row {tableEnd}" + (extendedRules > 0 ? $"; {extendedRules} conditional formatting or data validation range(s) that ended at the table's last row within its columns were extended with it" : "") + ". Otherwise " + Fixed);
         return (notes, new
         {
             sheet,
@@ -289,7 +340,7 @@ public static partial class PackageWriter
             rows = records.Length,
             columns = target.Keys.Select(k => new { header = k.Key, storedHeader = k.Value.Header, column = ReadingPackage.Column(k.Value.Column) }).ToArray(),
             filledFormulas = filled.OrderBy(f => f.Key).Select(f => new { column = ReadingPackage.Column(f.Key), header = target.Headers.GetValueOrDefault(f.Key), firstRowFormula = f.Value }).ToArray(),
-            styles = target.LastRow > target.HeaderRow ? "copied from row " + target.LastRow.ToString(CultureInfo.InvariantCulture) : "none: the block had no data row to copy from",
+            styles = target.LastRow > target.HeaderRow ? "copied from row " + target.LastRow.ToString(CultureInfo.InvariantCulture) + "; cells with nothing above take their row or column style" : "the block had no data row to copy from; cells take their row or column style",
             matching = "headers: " + TextMatch.Describe(headerMatch) + (headerRow is null ? "; detected headers scan rows 1..50" : "")
         });
     }
