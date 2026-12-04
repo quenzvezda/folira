@@ -360,7 +360,7 @@ public partial class Tools
         + "appearance=true, displayed text, effective formats, merges and view. Starts Excel on demand; "
         + "prefer read_ranges for stored values. Values are not freshly recalculated; use "
         + "recalculate_workbook for that. Paged like read_ranges; continuations never restart Excel.")]
-    public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, string format = "compact", bool skipBlanks = false, int pageSize = 200, int maxPageBytes = 20000, string? continuation = null, bool numberFormatHints = false,
+    public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, [OutputFormats] string format = "compact", bool skipBlanks = false, int pageSize = 200, int maxPageBytes = 20000, string? continuation = null, bool numberFormatHints = false,
         IProgress<ProgressNotificationValue>? progress = null)
     {
         using var progressScope = NativeProgress.Begin(progress);

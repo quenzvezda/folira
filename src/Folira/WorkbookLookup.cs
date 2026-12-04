@@ -1,4 +1,3 @@
-using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using System.Text.Json.Serialization;
 using static Folira.ReadingPackage;
@@ -9,14 +8,14 @@ namespace Folira;
 public record ColumnFilter(
     [property: JsonPropertyName("header")] string Header,
     [property: JsonPropertyName("value")] string Value,
-    [property: JsonPropertyName("match"), AllowedValues("exact", "trimmed", "caseInsensitive", "trimmedCaseInsensitive", "contains", "containsCaseInsensitive")] string Match = "exact");
+    [property: JsonPropertyName("match"), ValueModes] string Match = "exact");
 
 // Opt-in text matching for lookups and value search. "exact" is ordinal equality of the
 // decoded stored/cached string, exactly as the original find_rows contract.
 internal static class TextMatch
 {
-    internal static readonly string[] HeaderModes = ["exact", "trimmed", "caseInsensitive", "trimmedCaseInsensitive"];
-    internal static readonly string[] ValueModes = [.. HeaderModes, "contains", "containsCaseInsensitive"];
+    internal static readonly string[] HeaderModes = AllowedValueSets.Values(new HeaderModesAttribute());
+    internal static readonly string[] ValueModes = AllowedValueSets.Values(new ValueModesAttribute());
 
     static bool Trims(string mode) => mode is "trimmed" or "trimmedCaseInsensitive";
 

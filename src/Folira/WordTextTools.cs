@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -203,7 +204,7 @@ public partial class Tools
     [McpServerTool(Name = "replace_word_text", Title = "Replace Word text",
         ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Replace text in DOCX paragraphs in place: paragraph and other runs keep their formatting; new text takes the formatting of the run where the match starts. match exact|ignoreCase, mode all|first, expectedCount refuses any other count, from/toLocator bound the body, scope body|all (+headers/footers). Unsafe matches are listed, not changed.")]
-    public Task<CallToolResult> ReplaceWordText(string path, string outputPath, string expectedRevision, string find, string replace, string match = "exact", string mode = "all", int? expectedCount = null, string? fromLocator = null, string? toLocator = null, string scope = "body", bool overwrite = false, CancellationToken cancellationToken = default)
+    public Task<CallToolResult> ReplaceWordText(string path, string outputPath, string expectedRevision, string find, string replace, [WordTextMatches] string match = "exact", [AllowedValues("all", "first")] string mode = "all", int? expectedCount = null, string? fromLocator = null, string? toLocator = null, [WordScopes] string scope = "body", bool overwrite = false, CancellationToken cancellationToken = default)
         => WriteGuard(async () =>
         {
             object? report = null;

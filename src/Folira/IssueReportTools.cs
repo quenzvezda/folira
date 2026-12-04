@@ -69,7 +69,7 @@ public partial class Tools
         ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Record a Folira problem locally for its maintainer; never uploaded. Call at most once per distinct problem, after finishing or abandoning the affected step, and not for your own argument mistakes. Failed calls are already logged; add intent, expected vs actual and workaround.")]
     public CallToolResult ReportIssue(
-        [Description("refused|wrong_result|slow|missing_capability|confusing_contract|other")] string category,
+        [ReportCategories] string category,
         [Description("What you were trying to do.")] string attempted,
         string? expected = null,
         string? actual = null,

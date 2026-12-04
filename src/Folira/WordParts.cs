@@ -12,7 +12,7 @@ namespace Folira;
 // locators are not editable. Other related parts are reported, never silently dropped.
 public sealed partial class WordReader
 {
-    internal static readonly string[] PartKinds = ["header", "footer", "footnote", "endnote", "comment", "unsupported"];
+    internal static readonly string[] PartKinds = ["header", "footer", "footnote", "endnote", "comment", "unsupported"]; // also listed in the kinds description
     internal const int MaxBlocksPerPartItem = 1000;
     // Relationship kinds that carry no reader-visible text or are covered elsewhere.
     static readonly HashSet<string> BenignRelationships = new(StringComparer.Ordinal)
@@ -297,7 +297,7 @@ public partial class Tools
         + "endnotes and comments, each anchored to main-body block locators. Use read_word for the body. "
         + "kinds selects part types. These locators are read-only and cannot be edited; comment replies and "
         + "resolved state are reported as unsupported.")]
-    public CallToolResult ReadWordParts(string path, string[]? kinds = null, bool includeRuns = false, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
+    public CallToolResult ReadWordParts(string path, [Description("Any of header, footer, footnote, endnote, comment, unsupported; omit for all.")] string[]? kinds = null, bool includeRuns = false, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "word-parts",

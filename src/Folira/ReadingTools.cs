@@ -55,7 +55,7 @@ public partial class Tools
         + "know the addresses; locate data first with find_rows or search_values. Values are stored or "
         + "cached results, never recalculated. Output is compact and paged by bytes; pass pagination.next "
         + "as continuation with every other argument unchanged.")]
-    public CallToolResult ReadRanges(string path, RangeSelection[] ranges, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, string format = "compact", bool skipBlanks = false, int maxPageBytes = 20000)
+    public CallToolResult ReadRanges(string path, RangeSelection[] ranges, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, [OutputFormats] string format = "compact", bool skipBlanks = false, int maxPageBytes = 20000)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "ranges",

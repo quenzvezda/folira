@@ -27,7 +27,7 @@ public partial class Tools
         + "do not know the headers. Default match is containsCaseInsensitive; dates are also compared by "
         + "their interpretation. Returns complete per-sheet counts, then matches with cell locators and row "
         + "context. Formula text and displayed text are not searched.")]
-    public CallToolResult SearchValues(string path, string query, string[]? sheets = null, string match = "containsCaseInsensitive", int? headerRow = null, int contextCells = 8, int contextChars = 200, int maxMatches = 500, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
+    public CallToolResult SearchValues(string path, string query, string[]? sheets = null, [ValueModes] string match = "containsCaseInsensitive", int? headerRow = null, int contextCells = 8, int contextChars = 200, int maxMatches = 500, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
     {
         return ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {

@@ -17,7 +17,7 @@ public static partial class PackageWriter
     internal const int MaxRunsPerBlock = 1000;
     internal const int MaxHyperlinkLength = 2048;
     internal const string HyperlinkColor = "0563C1";
-    static readonly string[] WordEditActions = ["replace", "delete", "insertBefore", "insertAfter"];
+    static readonly string[] WordEditActions = AllowedValueSets.Values(new WordEditActionsAttribute());
 
     // Word text may also hold page (\f) and column (U+000E) breaks, which read_word reports
     // for w:br of those types; other control characters are refused like everywhere else.

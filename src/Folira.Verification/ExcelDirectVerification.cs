@@ -229,16 +229,17 @@ public static partial class ExcelDirectVerification
         var list = await client.ListToolsAsync();
         string findSchema = list.Single(t => t.Name == "find_rows").JsonSchema.GetRawText();
         Check(new[] { "headerMatch", "keyMatch", "filters", "\"header\"", "\"value\"", "\"match\"" }.All(findSchema.Contains), "SDK discovers find_rows match modes and lowercase filter fields");
-        using (var schema = JsonDocument.Parse(findSchema))
+        var offList = await client.CallToolAsync("find_rows", new Dictionary<string, object?>
         {
-            string[] Allowed(JsonElement property) => property.TryGetProperty("enum", out var values) ? values.EnumerateArray().Select(v => v.GetString()!).ToArray() : [];
-            var properties = schema.RootElement.GetProperty("properties");
-            var filterMatch = properties.GetProperty("filters").GetProperty("items").GetProperty("properties").GetProperty("match");
-            Check(Allowed(properties.GetProperty("format")).SequenceEqual(["compact", "detailed"]) && Allowed(properties.GetProperty("keyType")).SequenceEqual(["stored", "date"]) &&
-                Allowed(properties.GetProperty("headerMatch")).SequenceEqual(TextMatch.HeaderModes) && Allowed(properties.GetProperty("keyMatch")).SequenceEqual(TextMatch.ValueModes) &&
-                Allowed(filterMatch).SequenceEqual(TextMatch.ValueModes),
-                "find_rows schema lists format, keyType, headerMatch, keyMatch and filter match as enums");
-        }
+            ["path"] = path,
+            ["sheets"] = new[] { "Loose" },
+            ["keyHeader"] = "Key",
+            ["key"] = "CASE",
+            ["columns"] = new[] { "Owner" },
+            ["format"] = "full"
+        });
+        Check(ErrorField(offList, "code") == "invalid_input" && ErrorField(offList, "message") == "format must be compact or detailed.",
+            "a value outside a schema enum still reaches Folira's validation over the SDK and is named in the error");
         var lookup = Items(await client.CallToolAsync("find_rows", new Dictionary<string, object?>
         {
             ["path"] = path,

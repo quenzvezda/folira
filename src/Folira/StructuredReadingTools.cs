@@ -15,7 +15,7 @@ public partial class Tools
         + "Start here with an unfamiliar workbook. detail=structures adds defined names, tables, merged "
         + "areas and data validations per sheet, capped by maxStructureItems with complete counts. Direct "
         + "read; Office is not started.")]
-    public CallToolResult InspectWorkbook(string path, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, string detail = "summary", int maxStructureItems = 200)
+    public CallToolResult InspectWorkbook(string path, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, [AllowedValues("summary", "structures")] string detail = "summary", int maxStructureItems = 200)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "inspect",
@@ -30,9 +30,9 @@ public partial class Tools
         + "Missing or ambiguous headers and duplicate keys are reported, never guessed.")]
     public CallToolResult FindRows(string path, string[] sheets, string keyHeader, string key, string[] columns, int? headerRow = null, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default,
         [AllowedValues("stored", "date")] string keyType = "stored",
-        [AllowedValues("compact", "detailed")] string format = "compact",
-        [AllowedValues("exact", "trimmed", "caseInsensitive", "trimmedCaseInsensitive")] string headerMatch = "exact",
-        [AllowedValues("exact", "trimmed", "caseInsensitive", "trimmedCaseInsensitive", "contains", "containsCaseInsensitive")] string keyMatch = "exact",
+        [OutputFormats] string format = "compact",
+        [HeaderModes] string headerMatch = "exact",
+        [ValueModes] string keyMatch = "exact",
         ColumnFilter[]? filters = null)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
@@ -138,7 +138,7 @@ public partial class Tools
         + "(default) compares decoded values and dates, raw compares stored values, types and formats, "
         + "formula compares effective formulas (derived for shared-formula followers). Returns paged "
         + "differences and both revisions; never recalculates or compares appearance.")]
-    public CallToolResult CompareRanges(string leftPath, RangeSelection left, string rightPath, RangeSelection right, string mode = "value", int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null, CancellationToken cancellationToken = default)
+    public CallToolResult CompareRanges(string leftPath, RangeSelection left, string rightPath, RangeSelection right, [AllowedValues("value", "raw", "formula")] string mode = "value", int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null, CancellationToken cancellationToken = default)
         => ComparePage(leftPath, rightPath, expectedLeftRevision, expectedRightRevision, pageSize, continuation, new
         {
             operation = "compare-ranges",

@@ -183,7 +183,7 @@ public sealed class IssueReportStore : IDisposable
     const int MaxDedupEntries = 1000;
     const int QueueCapacity = 128;
 
-    public static readonly string[] Categories = ["refused", "wrong_result", "slow", "missing_capability", "confusing_contract", "other"];
+    public static readonly string[] Categories = AllowedValueSets.Values(new ReportCategoriesAttribute());
     internal static readonly JsonSerializerOptions FileJson = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     static readonly Regex fileName = new(@"^[0-9]{8}T[0-9]{9}Z-[0-9a-f]{12}\.json$", RegexOptions.CultureInvariant);
     public static bool IsReportFile(string name) => fileName.IsMatch(name);

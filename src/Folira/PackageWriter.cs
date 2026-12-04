@@ -20,7 +20,7 @@ public static partial class PackageWriter
     static void Require(bool condition, string message) { if (!condition) throw new InputException(message); }
     static void Refuse(string message) => throw new FoliraException("unsupported_edit", message, "Create a supported simple document or copy the original unchanged; no transformed output was published.");
     static void Text(string? text) { ReadingPackage.TextBound(text); if (text is not null && text.Any(c => c < 32 && c is not ('\t' or '\n' or '\r'))) throw new InputException("Text contains a control character; only tab, line feed and carriage return are allowed."); }
-    static void Preset(string preset) => Require(preset is "plain" or "report" or "compact", "Preset must be plain/report/compact");
+    static void Preset(string preset) => Require(preset is "plain" or "report" or "compact", "preset must be plain, report or compact.");
     static Dictionary<string, byte[]> Package(string? source, bool workbook)
     {
         if (source is null) return [];
@@ -369,14 +369,14 @@ public static partial class PackageWriter
             var font = new XElement(Collection("fonts").Elements().ElementAt((int?)xf.Attribute("fontId") ?? 0));
             void Font(string name, object? value) { font.Elements(S + name).Remove(); if (value is not null) font.Add(E(S, name, new XAttribute("val", value))); }
             if (style.font is not null) { Text(style.font); Require(style.font.Length <= 128, "Font name length"); Font("name", style.font); }
-            if (style.fontSize is not null || usePreset) { double size = style.fontSize ?? (preset == "compact" ? 10 : 11); Require(size is >= 6 and <= 72, "Font size6..72"); Font("sz", N(size)); }
+            if (style.fontSize is not null || usePreset) { double size = style.fontSize ?? (preset == "compact" ? 10 : 11); Require(size is >= 6 and <= 72, "fontSize must be 6..72."); Font("sz", N(size)); }
             if (style.bold is not null || usePreset) { font.Elements(S + "b").Remove(); if (style.bold ?? (header && preset != "plain")) font.Add(E(S, "b")); }
             if (style.fontColor is not null || usePreset && header && preset == "report") { font.Elements(S + "color").Remove(); font.Add(E(S, "color", new XAttribute("rgb", Color(style.fontColor ?? "FFFFFF")))); }
             xf.SetAttributeValue("fontId", Add("fonts", font)); xf.SetAttributeValue("applyFont", 1);
             if (style.fill is not null || usePreset && header && preset == "report") { xf.SetAttributeValue("fillId", Add("fills", E(S, "fill", E(S, "patternFill", new XAttribute("patternType", "solid"), E(S, "fgColor", new XAttribute("rgb", Color(style.fill ?? "17365D"))), E(S, "bgColor", new XAttribute("indexed", 64)))))); xf.SetAttributeValue("applyFill", 1); }
             if (style.border is not null)
             {
-                Require(style.border is "none" or "thin" or "medium", "Border none/thin/medium");
+                Require(style.border is "none" or "thin" or "medium", "border must be none, thin or medium.");
                 xf.SetAttributeValue("borderId", Add("borders", E(S, "border", new[] { "left", "right", "top", "bottom" }.Select(side => E(S, side, style.border == "none" ? null : new XAttribute("style", style.border), style.border == "none" ? null : E(S, "color", new XAttribute("rgb", "FFB8C4D0")))), E(S, "diagonal")))); xf.SetAttributeValue("applyBorder", 1);
             }
             if (style.numberFormat is not null)
@@ -390,7 +390,7 @@ public static partial class PackageWriter
             if (style.horizontal is not null || style.wrap is not null || usePreset)
             {
                 var alignment = xf.Element(S + "alignment") ?? E(S, "alignment"); if (alignment.Parent is null) xf.Add(alignment);
-                if (style.horizontal is not null) { Require(style.horizontal is "left" or "center" or "right" or "general", "Horizontal alignment"); alignment.SetAttributeValue("horizontal", style.horizontal); }
+                if (style.horizontal is not null) { Require(style.horizontal is "left" or "center" or "right" or "general", "horizontal must be left, center, right or general."); alignment.SetAttributeValue("horizontal", style.horizontal); }
                 if (style.wrap is not null || usePreset) alignment.SetAttributeValue("wrapText", (style.wrap ?? preset != "compact") ? 1 : 0);
                 xf.SetAttributeValue("applyAlignment", 1);
             }
@@ -507,7 +507,7 @@ public static partial class PackageWriter
         public XElement Block(WordBlock block)
         {
             ArgumentNullException.ThrowIfNull(block); WordText(block.text); textCharacters += block.text?.Length ?? 0; textCharacters += ValidateRuns(block); Require(textCharacters <= 1_000_000, "Word request text max1million characters");
-            Require(block.type is "title" or "heading" or "paragraph" or "bullet" or "numbered" or "table" or "image", "Unknown Word block type");
+            Require(block.type is "title" or "heading" or "paragraph" or "bullet" or "numbered" or "table" or "image", "Block type must be title, heading, paragraph, bullet, numbered, table or image.");
             if (block.type == "image") return Image(block);
             if (block.type == "table")
             {

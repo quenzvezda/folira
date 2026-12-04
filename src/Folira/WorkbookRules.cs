@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using System.Xml.Linq;
 
@@ -6,10 +7,10 @@ namespace Folira;
 // Lower-case property names are intentional: the MCP input schema and JSON agree.
 // type: list | whole | decimal | date. comparison (not for list): between | notBetween |
 // equal | notEqual | greaterThan | lessThan | greaterThanOrEqual | lessThanOrEqual.
-public record ValidationInput(string range, string type, string[]? list = null, string comparison = "between", double? value1 = null, double? value2 = null,
+public record ValidationInput(string range, [property: AllowedValues("list", "whole", "decimal", "date")] string type, string[]? list = null, [property: RuleComparisons] string comparison = "between", double? value1 = null, double? value2 = null,
     string? date1 = null, string? date2 = null, bool allowBlank = true, string? errorMessage = null);
 // type: cellValue (comparison, value1[, value2], fill and/or fontColor) | colorScale (2 or 3 colors).
-public record ConditionalFormatInput(string range, string type, string comparison = "greaterThan", double? value1 = null, double? value2 = null,
+public record ConditionalFormatInput(string range, [property: AllowedValues("cellValue", "colorScale")] string type, [property: RuleComparisons] string comparison = "greaterThan", double? value1 = null, double? value2 = null,
     string? fill = null, string? fontColor = null, string[]? colors = null);
 public record HyperlinkInput(string address, string url, string? tooltip = null);
 
@@ -30,7 +31,7 @@ public static partial class PackageWriter
         "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"
     ];
 
-    static readonly string[] comparisons = ["between", "notBetween", "equal", "notEqual", "greaterThan", "lessThan", "greaterThanOrEqual", "lessThanOrEqual"];
+    static readonly string[] comparisons = AllowedValueSets.Values(new RuleComparisonsAttribute());
 
     // Inserts a worksheet child before the first sibling that the schema orders after it;
     // markup-compatibility wrappers and other namespaces are skipped when comparing.
@@ -123,8 +124,8 @@ public static partial class PackageWriter
                 }
                 else
                 {
-                    Require(input.type is "whole" or "decimal" or "date", "Validation type list/whole/decimal/date");
-                    Require(comparisons.Contains(input.comparison), "Validation comparison " + string.Join("/", comparisons));
+                    Require(input.type is "whole" or "decimal" or "date", "Validation type must be list, whole, decimal or date.");
+                    Require(comparisons.Contains(input.comparison), "Validation comparison must be one of " + string.Join(", ", comparisons) + ".");
                     validation.SetAttributeValue("operator", input.comparison);
                     bool pair = input.comparison is "between" or "notBetween";
                     string First() => input.type == "date" ? DateSerial(input.date1, date1904, "date1") : Number(input.value1, "value1");
@@ -160,7 +161,7 @@ public static partial class PackageWriter
                 var rule = E(S, "cfRule", new XAttribute("type", input.type == "cellValue" ? "cellIs" : input.type));
                 if (input.type == "cellValue")
                 {
-                    Require(comparisons.Contains(input.comparison), "Conditional comparison " + string.Join("/", comparisons));
+                    Require(comparisons.Contains(input.comparison), "Conditional format comparison must be one of " + string.Join(", ", comparisons) + ".");
                     Require(input.fill is not null || input.fontColor is not null, "A cellValue format needs fill and/or fontColor");
                     var dxf = E(S, "dxf",
                         input.fontColor is null ? null : E(S, "font", E(S, "color", new XAttribute("rgb", RuleColor(input.fontColor, "fontColor")))),
@@ -174,7 +175,7 @@ public static partial class PackageWriter
                 }
                 else
                 {
-                    Require(input.type == "colorScale", "Conditional format type cellValue/colorScale");
+                    Require(input.type == "colorScale", "Conditional format type must be cellValue or colorScale.");
                     Require(input.colors is { Length: 2 or 3 }, "A colorScale needs 2 or 3 colors");
                     rule.SetAttributeValue("priority", ++priority);
                     var scale = E(S, "colorScale", E(S, "cfvo", new XAttribute("type", "min")),

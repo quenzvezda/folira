@@ -178,7 +178,7 @@ public partial class Tools
         + "the block to pass to edit_word, and replace_word_text changes matches in place. match exact "
         + "(default) or ignoreCase; matches never span paragraphs. scope=all adds headers, footers, notes "
         + "and comments. The first item has the complete matchCount.")]
-    public CallToolResult FindWordText(string path, string query, string match = "exact", int contextChars = 60, int maxMatches = 100, string scope = "body", int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
+    public CallToolResult FindWordText(string path, string query, [WordTextMatches] string match = "exact", int contextChars = 60, int maxMatches = 100, [WordScopes] string scope = "body", int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "word-find",

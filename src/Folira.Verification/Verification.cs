@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -120,6 +121,75 @@ public static class Verification
             (t.ProtocolTool.Annotations!.ReadOnlyHint == true && (Accepts(t, "outputPath") || t.ProtocolTool.Annotations.DestructiveHint == true))
             || (Accepts(t, "overwrite") && t.ProtocolTool.Annotations.DestructiveHint != true)).Select(t => t.Name).ToArray();
         Check(inconsistent.Length == 0, $"writing tools are not read-only and overwrite-capable tools are destructive {string.Join(", ", inconsistent)}");
+        ToolEnums(tools);
+    }
+
+    // Every enumerated argument is advertised as a JSON Schema enum holding exactly the values the
+    // tool's validation accepts; an enum added, dropped or changed on either side fails here.
+    static void ToolEnums(IList<McpClientTool> tools)
+    {
+        static string[] V(AllowedValuesAttribute values) => AllowedValueSets.Values(values);
+        string[] formats = V(new OutputFormatsAttribute()), presets = V(new StylePresetsAttribute()), comparisons = V(new RuleComparisonsAttribute());
+        string[] wordMatch = V(new WordTextMatchesAttribute()), wordScope = V(new WordScopesAttribute());
+        string[] blockTypes = ["title", "heading", "paragraph", "bullet", "numbered", "table", "image"];
+        var expected = new Dictionary<string, string[]>
+        {
+            ["find_rows .keyType"] = ["stored", "date"],
+            ["find_rows .format"] = formats,
+            ["find_rows .headerMatch"] = TextMatch.HeaderModes,
+            ["find_rows .keyMatch"] = TextMatch.ValueModes,
+            ["find_rows .filters[].match"] = TextMatch.ValueModes,
+            ["search_values .match"] = TextMatch.ValueModes,
+            ["replace_values .match"] = TextMatch.ValueModes,
+            ["append_rows .headerMatch"] = TextMatch.HeaderModes,
+            ["read_ranges .format"] = formats,
+            ["read_native_range .format"] = formats,
+            ["inspect_workbook .detail"] = ["summary", "structures"],
+            ["compare_ranges .mode"] = ["value", "raw", "formula"],
+            ["find_word_text .match"] = wordMatch,
+            ["find_word_text .scope"] = wordScope,
+            ["replace_word_text .match"] = wordMatch,
+            ["replace_word_text .mode"] = ["all", "first"],
+            ["replace_word_text .scope"] = wordScope,
+            ["report_issue .category"] = IssueReportStore.Categories,
+            ["restructure_workbook .operations[].type"] = ["addSheet", "renameSheet", "deleteSheet", "moveSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "mergeCells", "unmergeCells"],
+            ["create_word .document.preset"] = presets,
+            ["create_word .document.blocks[].type"] = blockTypes,
+            ["edit_word .edits[].action"] = V(new WordEditActionsAttribute()),
+            ["edit_word .edits[].replacement.type"] = blockTypes,
+            ["edit_word .edits[].blocks[].type"] = blockTypes,
+        };
+        foreach (string root in new[] { "create_workbook .workbook", "edit_workbook .changes" })
+        {
+            expected[root + ".preset"] = presets;
+            expected[root + ".sheets[].cells[].style.border"] = ["none", "thin", "medium"];
+            expected[root + ".sheets[].cells[].style.horizontal"] = ["left", "center", "right", "general"];
+            expected[root + ".sheets[].validations[].type"] = ["list", "whole", "decimal", "date"];
+            expected[root + ".sheets[].validations[].comparison"] = comparisons;
+            expected[root + ".sheets[].conditionalFormats[].type"] = ["cellValue", "colorScale"];
+            expected[root + ".sheets[].conditionalFormats[].comparison"] = comparisons;
+        }
+        var actual = new Dictionary<string, string[]>();
+        void Walk(string tool, JsonElement node, string path)
+        {
+            if (node.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in node.EnumerateArray()) Walk(tool, item, path);
+                return;
+            }
+            if (node.ValueKind != JsonValueKind.Object) return;
+            if (node.TryGetProperty("enum", out var values)) actual[tool + " " + path] = values.EnumerateArray().Select(v => v.ToString()).ToArray();
+            foreach (var child in node.EnumerateObject())
+                if (child.Name == "properties") foreach (var property in child.Value.EnumerateObject()) Walk(tool, property.Value, path + "." + property.Name);
+                else if (child.Name == "items") Walk(tool, child.Value, path + "[]");
+                else if (child.Name is "anyOf" or "oneOf" or "allOf") Walk(tool, child.Value, path);
+        }
+        foreach (var tool in tools) Walk(tool.Name, tool.JsonSchema, "");
+        string[] wrong = expected.Keys.Union(actual.Keys).Order(StringComparer.Ordinal)
+            .Where(key => !(expected.TryGetValue(key, out var want) && actual.TryGetValue(key, out var got) && want.SequenceEqual(got))).ToArray();
+        Check(wrong.Length == 0, $"{expected.Count} enumerated arguments advertise exactly their accepted values as schema enums {string.Join(", ", wrong)}");
+        Check(tools.Single(t => t.Name == "read_word_parts").JsonSchema.GetProperty("properties").GetProperty("kinds").GetProperty("description").GetString()!.Contains(string.Join(", ", WordReader.PartKinds), StringComparison.Ordinal),
+            "read_word_parts kinds (an array, which an enum would misdescribe) lists its values in the description");
     }
 
     // Records progress notifications as the client receives them.

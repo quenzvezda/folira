@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using ModelContextProtocol;
 using System.ComponentModel;
 using System.Text.Json;
@@ -11,7 +12,7 @@ namespace Folira;
 // Lower-case property names are intentional: the MCP input schema and JSON agree.
 // type: addSheet | renameSheet | deleteSheet | moveSheet | insertRows | deleteRows |
 //       insertColumns | deleteColumns | mergeCells | unmergeCells
-public record RestructureOperation(string type, string? sheet = null, string? name = null, string? before = null, string? after = null, int? row = null, int? column = null, int? count = null, string? range = null);
+public record RestructureOperation([property: AllowedValues("addSheet", "renameSheet", "deleteSheet", "moveSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "mergeCells", "unmergeCells")] string type, string? sheet = null, string? name = null, string? before = null, string? after = null, int? row = null, int? column = null, int? count = null, string? range = null);
 
 // Input validation and the pre-activation package checks for restructure_workbook.
 // Structural edits run in native Excel so that formulas, defined names, tables and

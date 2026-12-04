@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using ModelContextProtocol;
 using System.ComponentModel;
 using System.IO.Compression;
@@ -12,17 +13,17 @@ using ModelContextProtocol.Server;
 namespace Folira;
 
 // Lower-case property names are intentional: the MCP input schema and JSON agree.
-public record CellStyle(string? numberFormat = null, string? font = null, double? fontSize = null, bool? bold = null, string? fontColor = null, string? fill = null, string? border = null, string? horizontal = null, bool? wrap = null);
+public record CellStyle(string? numberFormat = null, string? font = null, double? fontSize = null, bool? bold = null, string? fontColor = null, string? fill = null, [property: AllowedValues("none", "thin", "medium")] string? border = null, [property: AllowedValues("left", "center", "right", "general")] string? horizontal = null, bool? wrap = null);
 public record CellInput(string address, string? text = null, double? number = null, bool? boolean = null, string? formula = null, CellStyle? style = null, bool clear = false);
 public record ColumnInput(int column, double width);
 public record TableInput(string name, string range);
 public record SheetInput(string name, CellInput[] cells, ColumnInput[]? columns = null, int freezeRows = 0, int freezeColumns = 0, TableInput[]? tables = null,
     ValidationInput[]? validations = null, ConditionalFormatInput[]? conditionalFormats = null, HyperlinkInput[]? hyperlinks = null);
-public record WorkbookInput(SheetInput[] sheets, string preset = "report");
-public record WordBlock(string type, string? text = null, int level = 1, string[][]? rows = null, string? imagePath = null, string? expectedImageRevision = null, double widthInches = 4, double heightInches = 3, WordRun[]? runs = null);
-public record WordInput(WordBlock[] blocks, string preset = "report", double? marginInches = null, string? header = null, string? footer = null, bool? pageNumbers = null);
+public record WorkbookInput(SheetInput[] sheets, [property: StylePresets] string preset = "report");
+public record WordBlock([property: AllowedValues("title", "heading", "paragraph", "bullet", "numbered", "table", "image")] string type, string? text = null, int level = 1, string[][]? rows = null, string? imagePath = null, string? expectedImageRevision = null, double widthInches = 4, double heightInches = 3, WordRun[]? runs = null);
+public record WordInput(WordBlock[] blocks, [property: StylePresets] string preset = "report", double? marginInches = null, string? header = null, string? footer = null, bool? pageNumbers = null);
 // action: replace (default) | delete | insertBefore | insertAfter; insertions use blocks.
-public record WordEdit(string locator, WordBlock? replacement = null, string action = "replace", WordBlock[]? blocks = null);
+public record WordEdit(string locator, WordBlock? replacement = null, [property: WordEditActions] string action = "replace", WordBlock[]? blocks = null);
 
 public sealed class WriteRecoveryException(string state, string output, string? checkpoint, string? stage, string? expectedPreviousRevision, string? preparedOutputRevision, Exception cause)
     : Exception("Document publication did not complete; inspect recovery paths.", cause)
