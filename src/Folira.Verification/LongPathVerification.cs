@@ -146,13 +146,26 @@ public static class LongPathVerification
         string target = Path.Combine(root, "junction-target");
         Directory.CreateDirectory(target);
         File.Copy(Path.Combine(fixtures, "synthetic.xlsx"), Path.Combine(target, "synthetic.xlsx"));
+        // mklink cannot reach a path beyond MAX_PATH when the host has long paths disabled, so the
+        // junction is created below short folder names, which .NET then renames (deepest
+        // first) to 60-character names until the junction lies beyond MAX_PATH.
         string deep = Path.Combine(root, "junction");
-        while (deep.Length < 270) deep = Path.Combine(deep, new string('j', 60));
-        Directory.CreateDirectory(deep);
-        string link = Path.Combine(deep, "link");
+        var shortNames = new List<string>();
+        for (int length = deep.Length; length < 270; length += 61) shortNames.Add(shortNames.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        string shallow = Path.Combine([deep, .. shortNames]);
+        Directory.CreateDirectory(shallow);
         var info = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (string argument in new[] { "/c", "mklink", "/J", link, target }) info.ArgumentList.Add(argument);
-        using (var mklink = Process.Start(info)!) { await mklink.WaitForExitAsync(); Check(mklink.ExitCode == 0 && link.Length > 260, "create synthetic junction beyond MAX_PATH"); }
+        foreach (string argument in new[] { "/c", "mklink", "/J", Path.Combine(shallow, "link"), target }) info.ArgumentList.Add(argument);
+        int created;
+        using (var mklink = Process.Start(info)!) { await mklink.WaitForExitAsync(); created = mklink.ExitCode; }
+        for (int level = shortNames.Count; level > 0; level--)
+        {
+            string current = Path.Combine([deep, .. shortNames.Take(level)]);
+            Directory.Move(current, Path.Combine(Path.GetDirectoryName(current)!, new string('j', 60)));
+        }
+        deep = Path.Combine([deep, .. shortNames.Select(_ => new string('j', 60))]);
+        string link = Path.Combine(deep, "link");
+        Check(created == 0 && link.Length > 260 && new DirectoryInfo(link).LinkTarget is not null, "create synthetic junction beyond MAX_PATH");
         try
         {
             string through = Path.Combine(link, "synthetic.xlsx");
