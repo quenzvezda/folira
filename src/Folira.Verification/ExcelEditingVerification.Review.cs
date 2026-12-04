@@ -49,7 +49,7 @@ public static partial class ExcelEditingVerification
         // A header-only Excel table keeps one empty data row; the first record fills it.
         var empty = AppendWorkbook();
         empty["xl/worksheets/sheet2.xml"] = Xml($"<worksheet xmlns=\"{SNs}\" xmlns:r=\"{RNs}\"><dimension ref=\"A1:C2\"/><sheetData><row r=\"1\">{InlineCell("A1", "Code")}{InlineCell("B1", "Qty")}{InlineCell("C1", "Price")}</row><row r=\"2\"><c r=\"C2\" s=\"2\"/></row></sheetData>" +
-            "<conditionalFormatting sqref=\"B2\"><cfRule type=\"cellIs\" dxfId=\"0\" priority=\"1\" operator=\"greaterThan\"><formula>3</formula></cfRule></conditionalFormatting><tableParts count=\"1\"><tablePart r:id=\"rId1\"/></tableParts></worksheet>");
+            "<conditionalFormatting sqref=\"B2\"><cfRule type=\"cellIs\" priority=\"1\" operator=\"greaterThan\"><formula>3</formula></cfRule></conditionalFormatting><tableParts count=\"1\"><tablePart r:id=\"rId1\"/></tableParts></worksheet>");
         empty["xl/tables/table1.xml"] = empty["xl/tables/table1.xml"].Replace("A1:C4", "A1:C2");
         string emptyPath = Path.Combine(directory, "review-empty-table.xlsx");
         empty.Write(emptyPath);
@@ -66,7 +66,7 @@ public static partial class ExcelEditingVerification
         // Rule ranges ending at the table's last row within its columns grow with the table.
         var rules = AppendWorkbook();
         rules["xl/worksheets/sheet2.xml"] = rules["xl/worksheets/sheet2.xml"].Replace("<tableParts",
-            "<conditionalFormatting sqref=\"B2:B4 E2:E4 C4\"><cfRule type=\"cellIs\" dxfId=\"0\" priority=\"1\" operator=\"greaterThan\"><formula>3</formula></cfRule></conditionalFormatting>" +
+            "<conditionalFormatting sqref=\"B2:B4 E2:E4 C4\"><cfRule type=\"cellIs\" priority=\"1\" operator=\"greaterThan\"><formula>3</formula></cfRule></conditionalFormatting>" +
             "<dataValidations count=\"2\"><dataValidation type=\"whole\" sqref=\"A2:A4\"><formula1>0</formula1></dataValidation><dataValidation type=\"whole\" sqref=\"B2:B3\"><formula1>0</formula1></dataValidation></dataValidations><tableParts");
         string rulesPath = Path.Combine(directory, "review-table-rules.xlsx");
         rules.Write(rulesPath);
