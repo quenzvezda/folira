@@ -56,6 +56,39 @@ public static partial class WordEditingVerification
         Preserved(path, output, [], "localized styles: insertions keep every original block", "word/styles.xml", "[Content_Types].xml");
     }
 
+    // Page and column breaks are not line breaks: they read, replace and round-trip as themselves.
+    static async Task Breaks(Tools tools, string directory)
+    {
+        string path = Path.Combine(directory, "breaks.docx");
+        Create(path, blocks:
+        [
+            P("80000001", R("Before") + "<w:r><w:br w:type=\"page\"/></w:r>" + R("After")),
+            P("80000002", "<w:r><w:t>Left</w:t><w:br w:type=\"column\"/><w:t>Right</w:t><w:br w:type=\"textWrapping\"/><w:t>Line</w:t><w:br/><w:t>Two</w:t></w:r>"),
+        ]);
+        string revision = Revision(path);
+        var texts = Texts(tools, path);
+        Check(texts[0] == "Before\fAfter" && texts[1] == "Left\u000ERight\nLine\nTwo", "read_word reports page breaks as \\f, column breaks as U+000E and line breaks as \\n");
+        var runs = Items(tools.ReadWord(path, includeRuns: true))[0].GetProperty("runs");
+        Check(runs.EnumerateArray().Single().GetProperty("text").GetString() == "Before\fAfter", "includeRuns keeps the page break distinct from a line break");
+
+        string kept = Fresh(directory, "breaks-page");
+        Data(await tools.ReplaceWordText(path, kept, revision, "Before", "Start"));
+        Check(Texts(tools, kept)[0] == "Start\fAfter" && BodyBlock(kept, 1).Descendants(W + "br").Single().Attribute(W + "type")?.Value == "page", "replacing text beside a page break keeps the page break");
+        string lines = Fresh(directory, "breaks-lines");
+        Data(await tools.ReplaceWordText(path, lines, revision, "Line\nTwo", "One line"));
+        Check(Texts(tools, lines)[1] == "Left\u000ERight\nOne line" && BodyBlock(lines, 2).Descendants(W + "br").Count(b => b.Attribute(W + "type")?.Value == "column") == 1, "a line break can be replaced; the column break stays");
+
+        string roundTrip = Fresh(directory, "breaks-round-trip");
+        var readRuns = JsonSerializer.Deserialize<WordRun[]>(runs.GetRawText())!;
+        Data(await tools.EditWord(path, roundTrip, revision,
+        [
+            new(L(1), new("paragraph", runs: readRuns)),
+            new(L(2), new("paragraph", "Left\u000ERight\nLine")),
+        ]));
+        var breaks = BodyBlock(roundTrip, 1).Descendants(W + "br").Concat(BodyBlock(roundTrip, 2).Descendants(W + "br")).Select(b => b.Attribute(W + "type")?.Value ?? "line").ToArray();
+        Check(Texts(tools, roundTrip)[0] == "Before\fAfter" && breaks.SequenceEqual(["page", "column", "line"]), "read_word runs passed back to edit_word write page and column breaks, not line breaks");
+    }
+
     // Word joins tables that touch, so edits that would leave two tables adjacent are refused.
     static async Task AdjacentTables(Tools tools, string directory)
     {

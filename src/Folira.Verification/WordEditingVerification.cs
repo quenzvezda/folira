@@ -100,6 +100,7 @@ public static partial class WordEditingVerification
         await TextReplacement(tools, directory);
         await TemplateFill(tools, directory);
         await LocalizedStyles(tools, directory);
+        await Breaks(tools, directory);
         await AdjacentTables(tools, directory);
         await TableCells(tools, directory);
         await TrackedChanges(tools, directory);

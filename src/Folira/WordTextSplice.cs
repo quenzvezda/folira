@@ -100,8 +100,10 @@ internal static class WordTextSplice
                     problem = "inside a field; updating the field would discard the change";
                 if (problem is null && e.Parent?.Element(W + "rPr")?.Element(W + "rPrChange") is not null)
                     problem = "the run carries a tracked formatting change";
+                string chars = name == "t" ? e.Value : name == "tab" ? "\t" : WordMarkup.BreakText(e);
+                if (problem is null && chars is [WordMarkup.PageBreak or WordMarkup.ColumnBreak])
+                    problem = "a page or column break lies in the match";
                 model.Tokens.Add(new(e, null));
-                string chars = name == "t" ? e.Value : name == "tab" ? "\t" : "\n";
                 for (int i = 0; i < chars.Length; i++)
                     model.Atoms.Add(new(e, i, model.Tokens.Count - 1, context, problem));
                 text.Append(chars);

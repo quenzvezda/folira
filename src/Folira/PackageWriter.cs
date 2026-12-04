@@ -453,8 +453,8 @@ public static partial class PackageWriter
     }
     static XElement Run(string text)
     {
-        Text(text);
-        return E(W, "r", text.Split('\n').Select((line, index) => new object[] { index > 0 ? E(W, "br") : null!, E(W, "t", new XAttribute(XNamespace.Xml + "space", "preserve"), line) }));
+        WordText(text);
+        return E(W, "r", WordMarkup.Lines(text).Select(line => new object?[] { line.Break, E(W, "t", new XAttribute(XNamespace.Xml + "space", "preserve"), line.Text) }));
     }
     static XElement Paragraph(string text, string? style = null) => E(W, "p", style is null ? null : E(W, "pPr", E(W, "pStyle", Attr(W, "val", style))), Run(text));
     static XDocument WordStyles(string preset)
@@ -499,7 +499,7 @@ public static partial class PackageWriter
         public Dictionary<string, string> StyleIds { get; set; } = [];
         public XElement Block(WordBlock block)
         {
-            ArgumentNullException.ThrowIfNull(block); Text(block.text); textCharacters += block.text?.Length ?? 0; textCharacters += ValidateRuns(block); Require(textCharacters <= 1_000_000, "Word request text max1million characters");
+            ArgumentNullException.ThrowIfNull(block); WordText(block.text); textCharacters += block.text?.Length ?? 0; textCharacters += ValidateRuns(block); Require(textCharacters <= 1_000_000, "Word request text max1million characters");
             Require(block.type is "title" or "heading" or "paragraph" or "bullet" or "numbered" or "table" or "image", "Unknown Word block type");
             if (block.type == "image") return Image(block);
             if (block.type == "table")
@@ -514,7 +514,7 @@ public static partial class PackageWriter
                     var row = E(W, "tr", r == 0 ? E(W, "trPr", E(W, "tblHeader")) : null);
                     foreach (string text in block.rows[r])
                     {
-                        Text(text); textCharacters += text.Length; Require(textCharacters <= 1_000_000, "Word request text bound");
+                        WordText(text); textCharacters += text.Length; Require(textCharacters <= 1_000_000, "Word request text bound");
                         var p = Paragraph(text);
                         if (r == 0) p.Descendants(W + "r").First().AddFirst(E(W, "rPr", E(W, "b")));
                         row.Add(E(W, "tc", E(W, "tcPr", E(W, "tcW", Attr(W, "w", width), Attr(W, "type", "dxa")), r == 0 ? E(W, "shd", Attr(W, "fill", "E8EFF7")) : null), p));

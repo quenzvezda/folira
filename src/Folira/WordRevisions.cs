@@ -68,7 +68,7 @@ public sealed partial class WordReader
             {
                 "t" or "delText" => e.Value,
                 "tab" when inRun => "\t",
-                "br" or "cr" when inRun => "\n",
+                "br" or "cr" when inRun => WordMarkup.BreakText(e),
                 _ => null,
             };
             if (chars is null)

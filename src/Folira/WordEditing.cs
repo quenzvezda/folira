@@ -19,6 +19,10 @@ public static partial class PackageWriter
     internal const string HyperlinkColor = "0563C1";
     static readonly string[] WordEditActions = ["replace", "delete", "insertBefore", "insertAfter"];
 
+    // Word text may also hold page (\f) and column (U+000E) breaks, which read_word reports
+    // for w:br of those types; other control characters are refused like everywhere else.
+    static void WordText(string? text) => Text(text?.Replace(WordMarkup.PageBreak, ' ').Replace(WordMarkup.ColumnBreak, ' '));
+
     static FoliraException InvalidWordInput(string message)
         => new("invalid_input", message, "Correct the structured request; no output was published.");
 
@@ -271,7 +275,7 @@ public static partial class PackageWriter
         {
             if (run is null || string.IsNullOrEmpty(run.text))
                 throw InvalidWordInput("Each run requires non-empty text.");
-            Text(run.text);
+            WordText(run.text);
             characters += run.text.Length;
             if (run.hyperlink is not null && !IsAllowedHyperlink(run.hyperlink))
                 throw InvalidWordInput("Hyperlinks must be absolute http, https or mailto URLs of at most 2048 characters without whitespace or control characters. Targets are written as relationships and never fetched.");
@@ -326,12 +330,10 @@ public static partial class PackageWriter
             link ? E(W, "color", Attr(W, "val", HyperlinkColor)) : null,
             run.underline || link ? E(W, "u", Attr(W, "val", "single")) : null);
         var element = E(W, "r", properties.HasElements ? properties : null);
-        var lines = run.text.Split('\n');
-        for (int line = 0; line < lines.Length; line++)
+        foreach (var (lineBreak, line) in WordMarkup.Lines(run.text))
         {
-            if (line > 0)
-                element.Add(E(W, "br"));
-            var segments = lines[line].Split('\t');
+            element.Add(lineBreak);
+            var segments = line.Split('\t');
             for (int segment = 0; segment < segments.Length; segment++)
             {
                 if (segment > 0)
