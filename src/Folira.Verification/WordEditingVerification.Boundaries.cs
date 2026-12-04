@@ -89,6 +89,37 @@ public static partial class WordEditingVerification
         Check(Texts(tools, roundTrip)[0] == "Before\fAfter" && breaks.SequenceEqual(["page", "column", "line"]), "read_word runs passed back to edit_word write page and column breaks, not line breaks");
     }
 
+    // Objects in the text flow stop a match even when they hold no extracted text; emptied runs go.
+    static async Task InlineBoundaries(Tools tools, string directory)
+    {
+        const string Shape = "<w:r><mc:AlternateContent><mc:Choice Requires=\"wps\"><w:drawing><wp:inline><wp:extent cx=\"9525\" cy=\"9525\"/><wp:docPr id=\"20\" name=\"Shape 20\"/>"
+            + "<a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr/><wps:spPr/><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice>"
+            + "<mc:Fallback><w:pict/></mc:Fallback></mc:AlternateContent></w:r>";
+        string path = Path.Combine(directory, "inline-boundaries.docx");
+        Create(path, blocks:
+        [
+            P("80000003", R("Shape") + Shape + R("Between")),
+            P("80000004", R("Eq") + "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>" + R("Join")),
+            P("80000005", R("Fld") + "<w:fldSimple w:instr=\" NUMPAGES \"/>" + R("Gap")),
+            P("80000006", R("Keep ") + R("Drop", Bold) + R(" end")),
+        ]);
+        string revision = Revision(path);
+        var report = Data(await tools.ReplaceWordText(path, Fresh(directory, "inline-objects"), revision, "e", "E")).GetProperty("replacement");
+        Check(report.GetProperty("skippedCount").GetInt32() == 0, "single characters beside shapes, equations and simple fields are still replaceable");
+        foreach (var (find, fragment, label) in new[]
+        {
+            ("ShapeBetween", "drawing or object", "a shape in mc:AlternateContent"),
+            ("EqJoin", "equation", "an equation"),
+            ("FldGap", "field boundary", "an empty simple field"),
+        })
+            Error(await tools.ReplaceWordText(path, Fresh(directory, "r"), revision, find, "x"), "no_replaceable_match", "replace_word_text across " + label, fragment);
+
+        string empty = Fresh(directory, "inline-empty-run");
+        Data(await tools.ReplaceWordText(path, empty, revision, "Drop", ""));
+        var emptied = BodyBlock(empty, 4);
+        Check(Texts(tools, empty)[3] == "Keep  end" && emptied.Elements(W + "r").Count() == 2 && emptied.Elements(W + "r").All(r => r.Elements(W + "t").Any()), "a run emptied by replacing with \"\" is removed");
+    }
+
     // Word joins tables that touch, so edits that would leave two tables adjacent are refused.
     static async Task AdjacentTables(Tools tools, string directory)
     {

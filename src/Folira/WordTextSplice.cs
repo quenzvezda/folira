@@ -89,8 +89,17 @@ internal static class WordTextSplice
             model.ParagraphProblem = "the paragraph contains tracked revisions";
         foreach (var e in paragraph.Descendants())
         {
-            if (e.Name.Namespace != W || Skipped(e, paragraph))
+            if (Skipped(e, paragraph))
                 continue;
+            if (e.Name.Namespace != W)
+            {
+                // Shapes (mc:AlternateContent), equations and other foreign content are objects
+                // in the text flow even when they contribute no extracted text.
+                if (e.Parent?.Name.Namespace == W && e.Parent.Name.LocalName is not ("rPr" or "sdtPr" or "sdtEndPr"))
+                    model.Tokens.Add(new(e, e.Name == WordMarkup.Mc + "AlternateContent" ? "a drawing or object"
+                        : e.Name.NamespaceName == "http://schemas.openxmlformats.org/officeDocument/2006/math" ? "an equation" : "inline " + e.Name.LocalName + " markup"));
+                continue;
+            }
             string name = e.Name.LocalName;
             bool inRun = e.Parent?.Name == W + "r";
             if (name == "t" || inRun && name is "tab" or "br" or "cr")
@@ -131,6 +140,15 @@ internal static class WordTextSplice
             }
             else if (name is "del" or "moveFrom")
                 model.Tokens.Add(new(e, "a tracked deletion"));
+            else if (name switch
+            {
+                "fldSimple" => "a field boundary",
+                "sdt" => "a content control boundary",
+                "smartTag" or "customXml" => "a smart-tag or custom XML boundary",
+                "subDoc" => "a subdocument",
+                _ => null,
+            } is { } boundary)
+                model.Tokens.Add(new(e, boundary));
         }
         model.Text = text.ToString();
         return model;
@@ -223,10 +241,11 @@ internal static class WordTextSplice
                     throw new InvalidOperationException("Unsafe match passed to Apply");
                 Splice(model.Atoms.GetRange(match.Offset, match.Length), replacement, touched);
             }
-            foreach (var run in touched.Where(r => r.Parent is not null && !r.Elements().Any(e => e.Name != W + "rPr")).ToList())
-                run.Remove();
+            // Emptied text first, so a run left with nothing but properties is removed too.
             foreach (var t in paragraph.Descendants(W + "t").Where(t => t.Value.Length == 0 && touched.Contains(t.Parent!)).ToList())
                 t.Remove();
+            foreach (var run in touched.Where(r => r.Parent is not null && !r.Elements().Any(e => e.Name != W + "rPr")).ToList())
+                run.Remove();
         }
     }
 

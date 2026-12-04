@@ -181,7 +181,7 @@ Matching works on the extracted paragraph text that `read_word` and `find_word_t
 
 - inside a field result (complex or simple field), where a field update would discard the change;
 - in a paragraph with tracked revisions, or in a run with a tracked formatting change;
-- across a hyperlink boundary, a field boundary, a bookmark (other than `_GoBack`), comment or permission range boundary, a note or comment reference, a drawing or other inline object;
+- across a hyperlink boundary, a field boundary (including an empty simple field), a bookmark (other than `_GoBack`), comment or permission range boundary, a content-control, smart-tag or custom XML boundary, a note or comment reference, a drawing, shape (`mc:AlternateContent`), equation or other inline object;
 - inside a content control, smart tag, custom XML markup or text box.
 
 Proofing marks and rendered page breaks between the matched characters are inert and do not prevent a replacement. Page and column breaks (`\f` and U+000E in the text) are never part of a match, because `find` and `replace` accept only tab and `\n` as control characters; a replacement next to such a break keeps it. Only line breaks can be matched and replaced.
