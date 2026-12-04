@@ -90,6 +90,15 @@ public static partial class ExcelDirectVerification
         Check(partialItems.Count(i => i.GetProperty("type").GetString() == "legacy_note") == 5 && partialItems.Any(i => i.GetProperty("type").GetString() == "legacy_note" && i.GetProperty("address").GetString() == "A1"),
             "a threaded part that fails midway reports no thread, so even its first thread's placeholder note stays visible");
 
+        string badAddress = Path.Combine(directory, "threads-bad-address.xlsx");
+        File.Copy(path, badAddress);
+        using (var zip = ZipFile.Open(badAddress, ZipArchiveMode.Update))
+            ReadingFixtures.Put(zip, "xl/threadedComments/threadedComment1.xml", threads.Replace("ref='B2'", "ref='Sheet1!B2'"));
+        var badItems = Items(tools.ReadComments(badAddress, "Review")).EnumerateArray().ToArray();
+        Check(badItems.Count(i => i.GetProperty("type").GetString() == "legacy_note") == 5 && badItems.Single(i => i.GetProperty("type").GetString() == "threaded_comment") is var bad &&
+            !bad.GetProperty("supported").GetBoolean() && bad.GetProperty("reason").GetString()!.Contains("invalid cell reference"),
+            "one invalid threaded comment address reports that part unsupported instead of failing read_comments");
+
         string noPersons = Path.Combine(directory, "threads-no-persons.xlsx");
         File.Copy(path, noPersons);
         using (var zip = ZipFile.Open(noPersons, ZipArchiveMode.Update))

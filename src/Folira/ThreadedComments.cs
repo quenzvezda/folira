@@ -145,8 +145,9 @@ public sealed partial class WorkbookReader
     static object ThreadedItem(string sheet, string part, XElement comment, string? threadId, string role, int? position, int? replyCount, bool? resolved,
         (Dictionary<string, string> Names, string Status) persons, string? parentStatus)
     {
-        string address = (string?)comment.Attribute("ref") ?? throw new InvalidDataException("Threaded comment cell missing");
-        Address(address);
+        string address = (string?)comment.Attribute("ref") ?? throw Unsupported("A threaded comment has no cell reference.");
+        try { Address(address); }
+        catch (ArgumentException) { throw Unsupported("A threaded comment has an invalid cell reference."); }
         string text = comment.Element(TC + "text")?.Value ?? "";
         TextBound(text);
         string? personId = (string?)comment.Attribute("personId");
