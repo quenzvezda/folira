@@ -80,6 +80,31 @@ internal static class WordMarkup
     internal static bool InDrawing(XElement e, XElement root)
         => Inside(e, root, W + "drawing", W + "pict", Mc + "AlternateContent");
 
+    // Extracted text of breaks, as in Word's own Range.Text: a line break (w:cr, or w:br
+    // without a type or of type textWrapping) is "\n", a page break "\f" and a column
+    // break U+000E. edit_word writes the same characters back as the same breaks.
+    internal const char PageBreak = '\f', ColumnBreak = '\u000E';
+
+    internal static string BreakText(XElement e)
+        => e.Name == W + "br" ? (string?)e.Attribute(W + "type") switch { "page" => "\f", "column" => "\u000E", _ => "\n" } : "\n";
+
+    /// <summary>Line pieces of authored text with the break element that precedes each piece (null for the first).</summary>
+    internal static IEnumerable<(XElement? Break, string Text)> Lines(string text)
+    {
+        XElement? pending = null;
+        int start = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            string? type = text[i] switch { '\n' => "", PageBreak => "page", ColumnBreak => "column", _ => null };
+            if (type is null)
+                continue;
+            yield return (pending, text[start..i]);
+            pending = new XElement(W + "br", type.Length > 0 ? new XAttribute(W + "type", type) : null);
+            start = i + 1;
+        }
+        yield return (pending, text[start..]);
+    }
+
     /// <summary>A paragraph whose own mark is a tracked deletion merges with the next paragraph.</summary>
     internal static bool MarkRevision(XElement? paragraph)
         => paragraph?.Name == W + "p" && paragraph.Element(W + "pPr")?.Element(W + "rPr")?.Elements()

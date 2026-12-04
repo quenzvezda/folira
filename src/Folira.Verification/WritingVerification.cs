@@ -145,6 +145,8 @@ public static class WritingVerification
         Data(await tools.CreateWord(w, word)); string wordRevision = Revision(w);
         var wordPart = Part(w, "word/document.xml"); var wn = ReadingPackage.W;
         Check(wordPart.Descendants(wn + "numPr").Count() == 2 && wordPart.Descendants(wn + "tbl").Count() == 1 && wordPart.Descendants(wn + "drawing").Count() == 1, "Word title, headings, lists, table and image authored");
+        var bulletLevels = Part(w, "word/numbering.xml").Descendants(wn + "lvl").Where(l => (string?)l.Element(wn + "numFmt")?.Attribute(wn + "val") == "bullet").ToArray();
+        Check(bulletLevels.Length == 6 && bulletLevels.All(l => (string?)l.Element(wn + "lvlText")?.Attribute(wn + "val") == "•"), "Word bullet levels use the bullet character U+2022");
         Check(Part(w, "word/footer1.xml").Descendants(wn + "fldSimple").Single().Attribute(wn + "instr")!.Value.Trim() == "PAGE" && wordPart.Descendants(wn + "pgMar").Single().Attribute(wn + "left")!.Value == "1440", "Word margins/header/footer and PAGE field authored");
         string wordCopy = Path.Combine(directory, "working.docx"); Data(await tools.CreateWorkingCopy(w, wordCopy, wordRevision));
         var revisedWord = Data(await tools.EditWord(wordCopy, wordCopy, wordRevision, [new("word/document.xml#body/block/3", new("paragraph", "Revised after review"))], true));

@@ -66,7 +66,7 @@ public sealed partial class WordReader
             else if (child.Name == W + "tab")
                 text.Append('\t');
             else if (child.Name == W + "br" || child.Name == W + "cr")
-                text.Append('\n');
+                text.Append(WordMarkup.BreakText(child));
         }
         return text.ToString();
     }

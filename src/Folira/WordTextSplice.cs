@@ -12,8 +12,8 @@ internal static class WordTextSplice
 {
     static readonly XNamespace W = ReadingPackage.W;
 
-    /// <summary>One paragraph eligible for matching, with its read_word-style locator.</summary>
-    internal sealed record Paragraph(string Locator, string Area, XElement Element, XElement Story);
+    /// <summary>One paragraph eligible for matching; Problem, when set, makes every match in it unsafe.</summary>
+    internal sealed record Paragraph(string Locator, string Area, XElement Element, XElement Story, string? Problem = null);
 
     /// <summary>A match in a paragraph's extracted text; Problem is null when it can be spliced.</summary>
     internal sealed record Match(Paragraph Paragraph, int Offset, int Length, string Text, string? Problem);
@@ -35,8 +35,12 @@ internal static class WordTextSplice
     static readonly HashSet<string> RunContent = new(StringComparer.Ordinal) { "t", "tab", "br", "cr" };
     static readonly HashSet<string> InertRunChildren = new(StringComparer.Ordinal) { "rPr", "lastRenderedPageBreak" };
 
-    /// <summary>Paragraphs of a story in read_word order, descending into table cells.</summary>
-    internal static IEnumerable<Paragraph> Paragraphs(IEnumerable<XElement> blocks, string prefix, string area, XElement story, int depth = 0)
+    /// <summary>
+    /// Paragraphs of a story in read_word order, descending into table cells. With
+    /// <paramref name="controls"/>, paragraphs inside block-level content controls and custom
+    /// XML are included under the control's locator so their matches are reported as unsafe.
+    /// </summary>
+    internal static IEnumerable<Paragraph> Paragraphs(IEnumerable<XElement> blocks, string prefix, string area, XElement story, int depth = 0, bool controls = false)
     {
         int index = 0;
         foreach (var block in blocks)
@@ -44,6 +48,12 @@ internal static class WordTextSplice
             string locator = prefix + ++index;
             if (block.Name == W + "p")
                 yield return new(locator, area, block, story);
+            if (controls && (block.Name == W + "sdt" || block.Name == W + "customXml"))
+            {
+                string problem = block.Name == W + "sdt" ? "inside a content control" : "inside custom XML markup";
+                foreach (var p in block.Descendants(W + "p").Where(p => !p.Ancestors().TakeWhile(a => a != block).Any(a => a.Name == W + "p")))
+                    yield return new(locator, area, p, story, problem);
+            }
             if (block.Name != W + "tbl" || depth >= 8)
                 continue;
             int row = 0;
@@ -54,7 +64,7 @@ internal static class WordTextSplice
                 foreach (var tc in tr.Elements(W + "tc"))
                 {
                     cell++;
-                    foreach (var nested in Paragraphs(tc.Elements().Where(e => e.Name != W + "tcPr"), $"{locator}/row/{row}/cell/{cell}/block/", area, story, depth + 1))
+                    foreach (var nested in Paragraphs(tc.Elements().Where(e => e.Name != W + "tcPr"), $"{locator}/row/{row}/cell/{cell}/block/", area, story, depth + 1, controls))
                         yield return nested;
                 }
             }
@@ -89,8 +99,17 @@ internal static class WordTextSplice
             model.ParagraphProblem = "the paragraph contains tracked revisions";
         foreach (var e in paragraph.Descendants())
         {
-            if (e.Name.Namespace != W || Skipped(e, paragraph))
+            if (Skipped(e, paragraph))
                 continue;
+            if (e.Name.Namespace != W)
+            {
+                // Shapes (mc:AlternateContent), equations and other foreign content are objects
+                // in the text flow even when they contribute no extracted text.
+                if (e.Parent?.Name.Namespace == W && e.Parent.Name.LocalName is not ("rPr" or "sdtPr" or "sdtEndPr"))
+                    model.Tokens.Add(new(e, e.Name == WordMarkup.Mc + "AlternateContent" ? "a drawing or object"
+                        : e.Name.NamespaceName == "http://schemas.openxmlformats.org/officeDocument/2006/math" ? "an equation" : "inline " + e.Name.LocalName + " markup"));
+                continue;
+            }
             string name = e.Name.LocalName;
             bool inRun = e.Parent?.Name == W + "r";
             if (name == "t" || inRun && name is "tab" or "br" or "cr")
@@ -100,8 +119,10 @@ internal static class WordTextSplice
                     problem = "inside a field; updating the field would discard the change";
                 if (problem is null && e.Parent?.Element(W + "rPr")?.Element(W + "rPrChange") is not null)
                     problem = "the run carries a tracked formatting change";
+                string chars = name == "t" ? e.Value : name == "tab" ? "\t" : WordMarkup.BreakText(e);
+                if (problem is null && chars is [WordMarkup.PageBreak or WordMarkup.ColumnBreak])
+                    problem = "a page or column break lies in the match";
                 model.Tokens.Add(new(e, null));
-                string chars = name == "t" ? e.Value : name == "tab" ? "\t" : "\n";
                 for (int i = 0; i < chars.Length; i++)
                     model.Atoms.Add(new(e, i, model.Tokens.Count - 1, context, problem));
                 text.Append(chars);
@@ -129,6 +150,15 @@ internal static class WordTextSplice
             }
             else if (name is "del" or "moveFrom")
                 model.Tokens.Add(new(e, "a tracked deletion"));
+            else if (name switch
+            {
+                "fldSimple" => "a field boundary",
+                "sdt" => "a content control boundary",
+                "smartTag" or "customXml" => "a smart-tag or custom XML boundary",
+                "subDoc" => "a subdocument",
+                _ => null,
+            } is { } boundary)
+                model.Tokens.Add(new(e, boundary));
         }
         model.Text = text.ToString();
         return model;
@@ -179,6 +209,7 @@ internal static class WordTextSplice
             if (!fields.TryGetValue(paragraph.Story, out var fieldText))
                 fields[paragraph.Story] = fieldText = FieldText(paragraph.Story);
             var model = Build(paragraph.Element, fieldText);
+            model.ParagraphProblem = paragraph.Problem ?? model.ParagraphProblem;
             foreach (var (offset, length) in finder(model.Text))
             {
                 if (result.Count >= limit)
@@ -221,10 +252,11 @@ internal static class WordTextSplice
                     throw new InvalidOperationException("Unsafe match passed to Apply");
                 Splice(model.Atoms.GetRange(match.Offset, match.Length), replacement, touched);
             }
-            foreach (var run in touched.Where(r => r.Parent is not null && !r.Elements().Any(e => e.Name != W + "rPr")).ToList())
-                run.Remove();
+            // Emptied text first, so a run left with nothing but properties is removed too.
             foreach (var t in paragraph.Descendants(W + "t").Where(t => t.Value.Length == 0 && touched.Contains(t.Parent!)).ToList())
                 t.Remove();
+            foreach (var run in touched.Where(r => r.Parent is not null && !r.Elements().Any(e => e.Name != W + "rPr")).ToList())
+                run.Remove();
         }
     }
 

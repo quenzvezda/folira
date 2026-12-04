@@ -46,7 +46,7 @@ public sealed partial class WordReader : IDisposable
                 else if (n.Name == W + "tab" && inRun)
                     result.Append('\t');
                 else if ((n.Name == W + "br" || n.Name == W + "cr") && inRun)
-                    result.Append('\n');
+                    result.Append(WordMarkup.BreakText(n));
                 if (result.Length > 64000)
                     throw Unsupported("Selected paragraph text exceeds 64000 characters.");
             }

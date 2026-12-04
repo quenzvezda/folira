@@ -19,6 +19,10 @@ public static partial class PackageWriter
     internal const string HyperlinkColor = "0563C1";
     static readonly string[] WordEditActions = ["replace", "delete", "insertBefore", "insertAfter"];
 
+    // Word text may also hold page (\f) and column (U+000E) breaks, which read_word reports
+    // for w:br of those types; other control characters are refused like everywhere else.
+    static void WordText(string? text) => Text(text?.Replace(WordMarkup.PageBreak, ' ').Replace(WordMarkup.ColumnBreak, ' '));
+
     static FoliraException InvalidWordInput(string message)
         => new("invalid_input", message, "Correct the structured request; no output was published.");
 
@@ -113,15 +117,7 @@ public static partial class PackageWriter
 
         var authored = edits.SelectMany(e => e.replacement is null ? e.blocks ?? [] : [e.replacement]).ToArray();
         if (authored.Any(b => b?.type is "title" or "heading"))
-        {
-            var styles = parts.ContainsKey("word/styles.xml") ? Get(parts, "word/styles.xml") : Doc(E(W, "styles"));
-            foreach (var style in WordStyles("report").Root!.Elements())
-                if (!styles.Root!.Elements(W + "style").Any(e => (string?)e.Attribute(W + "styleId") == (string?)style.Attribute(W + "styleId")))
-                    styles.Root.Add(new XElement(style));
-            Put(parts, "word/styles.xml", styles);
-            AddRel(rels, "styles", "styles.xml");
-            Content(parts, "word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
-        }
+            author.StyleIds = MergeWordStyles(parts, rels, "report");
 
         // Insertions are placed relative to the original anchor elements, so positions
         // never shift between edits. Several insertions on the same side of one anchor
@@ -175,6 +171,65 @@ public static partial class PackageWriter
                 throw InvalidWordInput("A table cell must keep at least one paragraph and end with a paragraph; the requested edits would leave a cell without one.");
     }
 
+    /// <summary>
+    /// Adds the preset paragraph styles a document lacks and maps each preset id to the
+    /// document's style for it. A style is matched by its name (case-insensitive, so the
+    /// built-in "heading 1" of a German document saved as "berschrift1" is found), then by
+    /// id; the preset Normal also matches the document's default paragraph style. Added
+    /// styles never become a second default and are based on the document's own Normal.
+    /// </summary>
+    static Dictionary<string, string> MergeWordStyles(Dictionary<string, byte[]> parts, XDocument rels, string preset)
+    {
+        var styles = parts.ContainsKey("word/styles.xml") ? Get(parts, "word/styles.xml") : Doc(E(W, "styles"));
+        static bool Default(XElement style) => (string?)style.Attribute(W + "default") is "1" or "true" or "on";
+        var paragraphStyles = styles.Root!.Elements(W + "style").Where(s => ((string?)s.Attribute(W + "type") ?? "paragraph") == "paragraph").ToList();
+        bool hasDefault = paragraphStyles.Any(Default);
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var style in WordStyles(preset).Root!.Elements())
+        {
+            string id = (string)style.Attribute(W + "styleId")!;
+            string name = (string)style.Element(W + "name")!.Attribute(W + "val")!;
+            var existing = paragraphStyles.FirstOrDefault(s => string.Equals((string?)s.Element(W + "name")?.Attribute(W + "val"), name, StringComparison.OrdinalIgnoreCase))
+                ?? paragraphStyles.FirstOrDefault(s => (string?)s.Attribute(W + "styleId") == id)
+                ?? (Default(style) ? paragraphStyles.FirstOrDefault(Default) : null);
+            if (existing is not null)
+            {
+                map[id] = (string?)existing.Attribute(W + "styleId") ?? id;
+                continue;
+            }
+            // A character or table style may already use the id.
+            string newId = id;
+            for (int i = 1; styles.Root.Elements(W + "style").Any(s => (string?)s.Attribute(W + "styleId") == newId); i++)
+                newId = id + "Folira" + i;
+            var copy = new XElement(style);
+            copy.SetAttributeValue(W + "styleId", newId);
+            if (hasDefault)
+                copy.Attribute(W + "default")?.Remove();
+            foreach (var reference in copy.Elements(W + "basedOn").Concat(copy.Elements(W + "next")))
+                if (map.TryGetValue((string)reference.Attribute(W + "val")!, out var mapped))
+                    reference.SetAttributeValue(W + "val", mapped);
+            styles.Root.Add(copy);
+            paragraphStyles.Add(copy);
+            hasDefault |= Default(copy);
+            map[id] = newId;
+        }
+        Put(parts, "word/styles.xml", styles);
+        AddRel(rels, "styles", "styles.xml");
+        Content(parts, "word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
+        return map;
+    }
+
+    // Pairs of tables with no block between them, at any depth. Word joins such tables into one.
+    static IEnumerable<(XElement, XElement)> AdjacentTables(XElement body)
+        => body.Descendants(W + "tbl").Select(t => (t, t.ElementsAfterSelf().FirstOrDefault())).Where(p => p.Item2?.Name == W + "tbl").Select(p => (p.t, p.Item2!));
+
+    static void RefuseNewAdjacentTables(XElement body, HashSet<(XElement, XElement)> before)
+    {
+        if (AdjacentTables(body).Any(p => !before.Contains(p)))
+            throw new FoliraException("unsupported_edit", "The request would place two tables directly next to each other (by inserting a table beside a table or deleting the paragraph between two tables); Word merges adjacent tables into one.",
+                "Keep a paragraph between the tables, for example by inserting a paragraph block between them; no output was published.");
+    }
+
     static WordTarget ResolveTarget(XElement[] topLevel, string? locator, int index)
     {
         var match = WordLocator.Match(locator ?? "");
@@ -220,7 +275,7 @@ public static partial class PackageWriter
         {
             if (run is null || string.IsNullOrEmpty(run.text))
                 throw InvalidWordInput("Each run requires non-empty text.");
-            Text(run.text);
+            WordText(run.text);
             characters += run.text.Length;
             if (run.hyperlink is not null && !IsAllowedHyperlink(run.hyperlink))
                 throw InvalidWordInput("Hyperlinks must be absolute http, https or mailto URLs of at most 2048 characters without whitespace or control characters. Targets are written as relationships and never fetched.");
@@ -275,12 +330,10 @@ public static partial class PackageWriter
             link ? E(W, "color", Attr(W, "val", HyperlinkColor)) : null,
             run.underline || link ? E(W, "u", Attr(W, "val", "single")) : null);
         var element = E(W, "r", properties.HasElements ? properties : null);
-        var lines = run.text.Split('\n');
-        for (int line = 0; line < lines.Length; line++)
+        foreach (var (lineBreak, line) in WordMarkup.Lines(run.text))
         {
-            if (line > 0)
-                element.Add(E(W, "br"));
-            var segments = lines[line].Split('\t');
+            element.Add(lineBreak);
+            var segments = line.Split('\t');
             for (int segment = 0; segment < segments.Length; segment++)
             {
                 if (segment > 0)

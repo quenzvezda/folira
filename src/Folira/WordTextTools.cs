@@ -30,7 +30,7 @@ public static partial class PackageWriter
     /// Loads a Word package, collects paragraphs of the body (optionally headers and footers),
     /// lets <paramref name="plan"/> choose replacements, splices them and saves the output.
     /// </summary>
-    static object WordTextEdit(string source, string output, bool headersAndFooters, string? fromLocator, string? toLocator,
+    static object WordTextEdit(string source, string output, bool headersAndFooters, bool controls, string? fromLocator, string? toLocator,
         Func<List<WordTextSplice.Paragraph>, (List<(WordTextSplice.Match Match, string Text)> Replacements, object Report)> plan)
     {
         var parts = WordPackage(source);
@@ -38,7 +38,7 @@ public static partial class PackageWriter
         var rels = parts.ContainsKey("word/_rels/document.xml.rels") ? Get(parts, "word/_rels/document.xml.rels") : Doc(E(P, "Relationships"));
         ValidateWordDocument(parts, doc, rels);
         var body = doc.Root!.Element(W + "body")!;
-        var paragraphs = WordTextSplice.Paragraphs(body.Elements().Where(e => e.Name != W + "sectPr"), WordReader.BodyPrefix, "body", body).ToList();
+        var paragraphs = WordTextSplice.Paragraphs(body.Elements().Where(e => e.Name != W + "sectPr"), WordReader.BodyPrefix, "body", body, controls: controls).ToList();
         if (fromLocator is not null || toLocator is not null)
         {
             int Position(string locator, bool last)
@@ -61,7 +61,7 @@ public static partial class PackageWriter
                     continue;
                 var story = stories[part] = Get(parts, part);
                 string area = ((string)rel.Attribute("Type")!).EndsWith("/header", StringComparison.Ordinal) ? "header" : "footer";
-                paragraphs.AddRange(WordTextSplice.Paragraphs(story.Root!.Elements(), part + "#block/", area, story.Root));
+                paragraphs.AddRange(WordTextSplice.Paragraphs(story.Root!.Elements(), part + "#block/", area, story.Root, controls: controls));
             }
         var (replacements, report) = plan(paragraphs);
         WordTextSplice.Apply(replacements);
@@ -109,7 +109,7 @@ public static partial class PackageWriter
         if (scope == "all" && (fromLocator is not null || toLocator is not null))
             throw TextInput("fromLocator/toLocator select main-body paragraphs; use scope body with them.");
         var comparison = match == "ignoreCase" ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return WordTextEdit(source, output, scope == "all", fromLocator, toLocator, paragraphs =>
+        return WordTextEdit(source, output, scope == "all", false, fromLocator, toLocator, paragraphs =>
         {
             var matches = WordTextSplice.Find(paragraphs, text => Occurrences(text, find, comparison), MaxTextMatches);
             var unsafeMatches = matches.Where(m => m.Problem is not null).ToList();
@@ -154,7 +154,8 @@ public static partial class PackageWriter
         }
         if (characters > 1_000_000)
             throw TextInput("Values may total at most 1,000,000 characters.");
-        return WordTextEdit(source, output, true, null, null, paragraphs =>
+        // Placeholders inside block-level content controls are found so they are reported, never filled.
+        return WordTextEdit(source, output, true, true, null, null, paragraphs =>
         {
             var keys = new List<string>();
             var matches = WordTextSplice.Find(paragraphs, text => Placeholder.Matches(text).Select(m =>

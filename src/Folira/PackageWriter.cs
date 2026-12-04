@@ -416,6 +416,7 @@ public static partial class PackageWriter
         var rels = parts.ContainsKey("word/_rels/document.xml.rels") ? Get(parts, "word/_rels/document.xml.rels") : Doc(E(P, "Relationships"));
         ValidateWordDocument(parts, doc, rels);
         string relsBefore = rels.ToString(SaveOptions.DisableFormatting);
+        var adjacentTables = AdjacentTables(body).ToHashSet();
         // Template layout changes rewrite the final section and its header/footer parts,
         // so they keep the narrower subset: one section and simple PAGE fields only.
         if (source is not null && input is not null && (input.marginInches is not null || input.header is not null || input.footer is not null || input.pageNumbers is not null))
@@ -441,10 +442,7 @@ public static partial class PackageWriter
         }
         if (input is not null)
         {
-            var styleDocument = parts.ContainsKey("word/styles.xml") ? Get(parts, "word/styles.xml") : Doc(E(W, "styles"));
-            foreach (var style in WordStyles(input.preset).Root!.Elements())
-                if (!styleDocument.Root!.Elements(W + "style").Any(e => (string?)e.Attribute(W + "styleId") == (string?)style.Attribute(W + "styleId"))) styleDocument.Root.Add(new XElement(style));
-            Put(parts, "word/styles.xml", styleDocument); AddRel(rels, "styles", "styles.xml"); Content(parts, "word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
+            author.StyleIds = MergeWordStyles(parts, rels, input.preset);
             if (input.marginInches is not null || source is null)
             {
                 int margin = (int)Math.Round((input.marginInches ?? 1) * 1440);
@@ -455,14 +453,15 @@ public static partial class PackageWriter
             foreach (var block in input.blocks) section.AddBeforeSelf(author.Block(block));
         }
         if (edits is not null) ApplyWordEdits(parts, rels, body, edits, author);
+        RefuseNewAdjacentTables(body, adjacentTables);
         Require(body.Elements().Count() <= 1001, "Total body blocks max1000");
         PruneWordHyperlinks(doc, rels);
         PutExact(parts, "word/document.xml", doc); if (!parts.ContainsKey("word/_rels/document.xml.rels") || relsBefore != rels.ToString(SaveOptions.DisableFormatting)) PutExact(parts, "word/_rels/document.xml.rels", rels); author.Save(); Save(output, parts);
     }
     static XElement Run(string text)
     {
-        Text(text);
-        return E(W, "r", text.Split('\n').Select((line, index) => new object[] { index > 0 ? E(W, "br") : null!, E(W, "t", new XAttribute(XNamespace.Xml + "space", "preserve"), line) }));
+        WordText(text);
+        return E(W, "r", WordMarkup.Lines(text).Select(line => new object?[] { line.Break, E(W, "t", new XAttribute(XNamespace.Xml + "space", "preserve"), line.Text) }));
     }
     static XElement Paragraph(string text, string? style = null) => E(W, "p", style is null ? null : E(W, "pPr", E(W, "pStyle", Attr(W, "val", style))), Run(text));
     static XDocument WordStyles(string preset)
@@ -503,9 +502,11 @@ public static partial class PackageWriter
         XDocument? numbering;
         int? bullets, numbers;
         int imageCount, tableCells, textCharacters;
+        // Folira style ids (Title, HeadingN) mapped to the document's own ids for those styles.
+        public Dictionary<string, string> StyleIds { get; set; } = [];
         public XElement Block(WordBlock block)
         {
-            ArgumentNullException.ThrowIfNull(block); Text(block.text); textCharacters += block.text?.Length ?? 0; textCharacters += ValidateRuns(block); Require(textCharacters <= 1_000_000, "Word request text max1million characters");
+            ArgumentNullException.ThrowIfNull(block); WordText(block.text); textCharacters += block.text?.Length ?? 0; textCharacters += ValidateRuns(block); Require(textCharacters <= 1_000_000, "Word request text max1million characters");
             Require(block.type is "title" or "heading" or "paragraph" or "bullet" or "numbered" or "table" or "image", "Unknown Word block type");
             if (block.type == "image") return Image(block);
             if (block.type == "table")
@@ -520,7 +521,7 @@ public static partial class PackageWriter
                     var row = E(W, "tr", r == 0 ? E(W, "trPr", E(W, "tblHeader")) : null);
                     foreach (string text in block.rows[r])
                     {
-                        Text(text); textCharacters += text.Length; Require(textCharacters <= 1_000_000, "Word request text bound");
+                        WordText(text); textCharacters += text.Length; Require(textCharacters <= 1_000_000, "Word request text bound");
                         var p = Paragraph(text);
                         if (r == 0) p.Descendants(W + "r").First().AddFirst(E(W, "rPr", E(W, "b")));
                         row.Add(E(W, "tc", E(W, "tcPr", E(W, "tcW", Attr(W, "w", width), Attr(W, "type", "dxa")), r == 0 ? E(W, "shd", Attr(W, "fill", "E8EFF7")) : null), p));
@@ -532,6 +533,7 @@ public static partial class PackageWriter
             Require(block.text is not null || block.runs is not null, "Text or runs required for text blocks");
             Require(block.level is >= 1 and <= 6, "Heading/list level1..6");
             string? paragraphStyle = block.type == "title" ? "Title" : block.type == "heading" ? "Heading" + block.level : null;
+            if (paragraphStyle is not null) paragraphStyle = StyleIds.GetValueOrDefault(paragraphStyle, paragraphStyle);
             var paragraph = block.runs is null ? Paragraph(block.text!, paragraphStyle) : RunParagraph(block.runs, paragraphStyle, rels);
             if (block.type == "heading") paragraph.Element(W + "pPr")!.Add(E(W, "outlineLvl", Attr(W, "val", block.level - 1)));
             if (block.type is "bullet" or "numbered")
@@ -549,7 +551,7 @@ public static partial class PackageWriter
             int numId = numbering.Root.Elements(W + "num").Select(e => (int)e.Attribute(W + "numId")!).DefaultIfEmpty(0).Max() + 1;
             var definition = E(W, "abstractNum", Attr(W, "abstractNumId", abstractId), E(W, "multiLevelType", Attr(W, "val", "multilevel")));
             for (int level = 0; level < 6; level++)
-                definition.Add(E(W, "lvl", Attr(W, "ilvl", level), E(W, "start", Attr(W, "val", 1)), E(W, "numFmt", Attr(W, "val", bullet ? "bullet" : "decimal")), E(W, "lvlText", Attr(W, "val", bullet ? "â€¢" : "%" + (level + 1) + ".")), E(W, "lvlJc", Attr(W, "val", "left")), E(W, "pPr", E(W, "ind", Attr(W, "left", (level + 1) * 720), Attr(W, "hanging", 360)))));
+                definition.Add(E(W, "lvl", Attr(W, "ilvl", level), E(W, "start", Attr(W, "val", 1)), E(W, "numFmt", Attr(W, "val", bullet ? "bullet" : "decimal")), E(W, "lvlText", Attr(W, "val", bullet ? "\u2022" : "%" + (level + 1) + ".")), E(W, "lvlJc", Attr(W, "val", "left")), E(W, "pPr", E(W, "ind", Attr(W, "left", (level + 1) * 720), Attr(W, "hanging", 360)))));
             // CT_Numbering order: numPicBullet*, abstractNum*, num*, numIdMacAtCleanup? (Word writes the last one).
             InsertInOrder(numbering.Root, definition, "num", "numIdMacAtCleanup");
             InsertInOrder(numbering.Root, E(W, "num", Attr(W, "numId", numId), E(W, "abstractNumId", Attr(W, "val", abstractId))), "numIdMacAtCleanup");
