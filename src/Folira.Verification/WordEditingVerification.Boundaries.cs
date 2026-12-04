@@ -9,6 +9,10 @@ namespace Folira;
 // characters, emptied runs, adjacent tables and placeholders in content controls.
 public static partial class WordEditingVerification
 {
+    static string OneCellTable(string id, string text)
+        => "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"4680\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"4680\" w:type=\"dxa\"/></w:tcPr>"
+            + P(id, R(text)) + "</w:tc></w:tr></w:tbl>";
+
     static void Rewrite(string path, string part, Func<string, string> change)
     {
         using var zip = ZipFile.Open(path, ZipArchiveMode.Update);
@@ -50,5 +54,30 @@ public static partial class WordEditingVerification
         var items = Items(tools.ReadWord(output, count: 1000));
         Check(items[Beta + 1].GetProperty("headingLevel").GetInt32() == 1 && items[Beta + 2].GetProperty("headingLevel").GetInt32() == 3, "inserted headings read back at their levels");
         Preserved(path, output, [], "localized styles: insertions keep every original block", "word/styles.xml", "[Content_Types].xml");
+    }
+
+    // Word joins tables that touch, so edits that would leave two tables adjacent are refused.
+    static async Task AdjacentTables(Tools tools, string directory)
+    {
+        string tables = Path.Combine(directory, "adjacent-tables.docx");
+        Create(tables, blocks: [OneCellTable("81000001", "First"), P("81000002", R("Gap")), OneCellTable("81000003", "Second"), P("81000004", R("Tail"))]);
+        string tablesRevision = Revision(tables);
+        var table = new WordBlock("table", rows: [["New"]]);
+        foreach (var (label, edit) in new (string, WordEdit)[]
+        {
+            ("deleting the paragraph between two tables", new(L(2), action: "delete")),
+            ("replacing the paragraph between two tables with a table", new(L(2), table)),
+            ("inserting a table directly after a table", new(L(1), action: "insertAfter", blocks: [table])),
+            ("inserting a table directly before a table", new(L(3), action: "insertBefore", blocks: [table])),
+        })
+        {
+            string output = Fresh(directory, "adjacent");
+            Error(await tools.EditWord(tables, output, tablesRevision, [edit]), "unsupported_edit", label, "adjacent tables");
+            Check(!File.Exists(output), label + " publishes no output");
+        }
+        string separated = Fresh(directory, "adjacent-separated");
+        Data(await tools.EditWord(tables, separated, tablesRevision, [new(L(1), action: "insertAfter", blocks: [new("paragraph", "Separator"), table])]));
+        Check(Texts(tools, separated).SequenceEqual(["<table>", "Separator", "<table>", "Gap", "<table>", "Tail"]), "a table inserted after a separating paragraph stays a separate table");
+        Error(await tools.CreateWord(Fresh(directory, "adjacent-create"), new([table, table])), "unsupported_edit", "create_word with two consecutive tables", "adjacent tables");
     }
 }

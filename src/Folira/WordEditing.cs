@@ -215,6 +215,17 @@ public static partial class PackageWriter
         return map;
     }
 
+    // Pairs of tables with no block between them, at any depth. Word joins such tables into one.
+    static IEnumerable<(XElement, XElement)> AdjacentTables(XElement body)
+        => body.Descendants(W + "tbl").Select(t => (t, t.ElementsAfterSelf().FirstOrDefault())).Where(p => p.Item2?.Name == W + "tbl").Select(p => (p.t, p.Item2!));
+
+    static void RefuseNewAdjacentTables(XElement body, HashSet<(XElement, XElement)> before)
+    {
+        if (AdjacentTables(body).Any(p => !before.Contains(p)))
+            throw new FoliraException("unsupported_edit", "The request would place two tables directly next to each other (by inserting a table beside a table or deleting the paragraph between two tables); Word merges adjacent tables into one.",
+                "Keep a paragraph between the tables, for example by inserting a paragraph block between them; no output was published.");
+    }
+
     static WordTarget ResolveTarget(XElement[] topLevel, string? locator, int index)
     {
         var match = WordLocator.Match(locator ?? "");

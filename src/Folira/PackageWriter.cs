@@ -409,6 +409,7 @@ public static partial class PackageWriter
         var rels = parts.ContainsKey("word/_rels/document.xml.rels") ? Get(parts, "word/_rels/document.xml.rels") : Doc(E(P, "Relationships"));
         ValidateWordDocument(parts, doc, rels);
         string relsBefore = rels.ToString(SaveOptions.DisableFormatting);
+        var adjacentTables = AdjacentTables(body).ToHashSet();
         // Template layout changes rewrite the final section and its header/footer parts,
         // so they keep the narrower subset: one section and simple PAGE fields only.
         if (source is not null && input is not null && (input.marginInches is not null || input.header is not null || input.footer is not null || input.pageNumbers is not null))
@@ -445,6 +446,7 @@ public static partial class PackageWriter
             foreach (var block in input.blocks) section.AddBeforeSelf(author.Block(block));
         }
         if (edits is not null) ApplyWordEdits(parts, rels, body, edits, author);
+        RefuseNewAdjacentTables(body, adjacentTables);
         Require(body.Elements().Count() <= 1001, "Total body blocks max1000");
         PruneWordHyperlinks(doc, rels);
         PutExact(parts, "word/document.xml", doc); if (!parts.ContainsKey("word/_rels/document.xml.rels") || relsBefore != rels.ToString(SaveOptions.DisableFormatting)) PutExact(parts, "word/_rels/document.xml.rels", rels); author.Save(); Save(output, parts);
