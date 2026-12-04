@@ -542,7 +542,7 @@ public static partial class PackageWriter
             int numId = numbering.Root.Elements(W + "num").Select(e => (int)e.Attribute(W + "numId")!).DefaultIfEmpty(0).Max() + 1;
             var definition = E(W, "abstractNum", Attr(W, "abstractNumId", abstractId), E(W, "multiLevelType", Attr(W, "val", "multilevel")));
             for (int level = 0; level < 6; level++)
-                definition.Add(E(W, "lvl", Attr(W, "ilvl", level), E(W, "start", Attr(W, "val", 1)), E(W, "numFmt", Attr(W, "val", bullet ? "bullet" : "decimal")), E(W, "lvlText", Attr(W, "val", bullet ? "â€¢" : "%" + (level + 1) + ".")), E(W, "lvlJc", Attr(W, "val", "left")), E(W, "pPr", E(W, "ind", Attr(W, "left", (level + 1) * 720), Attr(W, "hanging", 360)))));
+                definition.Add(E(W, "lvl", Attr(W, "ilvl", level), E(W, "start", Attr(W, "val", 1)), E(W, "numFmt", Attr(W, "val", bullet ? "bullet" : "decimal")), E(W, "lvlText", Attr(W, "val", bullet ? "\u2022" : "%" + (level + 1) + ".")), E(W, "lvlJc", Attr(W, "val", "left")), E(W, "pPr", E(W, "ind", Attr(W, "left", (level + 1) * 720), Attr(W, "hanging", 360)))));
             // CT_Numbering order: numPicBullet*, abstractNum*, num*, numIdMacAtCleanup? (Word writes the last one).
             InsertInOrder(numbering.Root, definition, "num", "numIdMacAtCleanup");
             InsertInOrder(numbering.Root, E(W, "num", Attr(W, "numId", numId), E(W, "abstractNumId", Attr(W, "val", abstractId))), "numIdMacAtCleanup");
