@@ -144,4 +144,28 @@ public static partial class WordEditingVerification
         Check(Texts(tools, separated).SequenceEqual(["<table>", "Separator", "<table>", "Gap", "<table>", "Tail"]), "a table inserted after a separating paragraph stays a separate table");
         Error(await tools.CreateWord(Fresh(directory, "adjacent-create"), new([table, table])), "unsupported_edit", "create_word with two consecutive tables", "adjacent tables");
     }
+
+    static async Task ControlPlaceholders(Tools tools, string directory)
+    {
+        static string Control(string id, string text) => "<w:sdt><w:sdtPr><w:id w:val=\"" + id + "\"/></w:sdtPr><w:sdtContent>" + P("8200000" + id, R(text)) + "</w:sdtContent></w:sdt>";
+        string path = Path.Combine(directory, "fill-controls.docx");
+        Create(path, blocks:
+        [
+            P("82000001", R("Dear {{name}},")),
+            Control("2", "Signed {{name}}"),
+            "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"4680\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"4680\" w:type=\"dxa\"/></w:tcPr>"
+                + Control("3", "City: {{city}}") + P("82000004", R("")) + "</w:tc></w:tr></w:tbl>",
+        ]);
+        string revision = Revision(path);
+        var values = new Dictionary<string, string> { ["name"] = "Ada", ["city"] = "Example Town" };
+        var refusal = Error(await tools.FillWordTemplate(path, Fresh(directory, "fill-controls-refused"), revision, values), "unresolved_placeholders", "placeholders inside block-level content controls", "content control");
+        Check(refusal.GetProperty("message").GetString()!.Contains("{{city}}"), "the placeholder in a content control inside a table cell is named");
+        string output = Fresh(directory, "fill-controls");
+        var report = Data(await tools.FillWordTemplate(path, output, revision, values, allowUnresolved: true)).GetProperty("fill");
+        var skipped = report.GetProperty("skipped").EnumerateArray().ToArray();
+        Check(report.GetProperty("found").GetInt32() == 3 && report.GetProperty("replacedCount").GetInt32() == 1 && skipped.Length == 2
+            && skipped.All(s => s.GetProperty("reason").GetString() == "inside a content control") && skipped[0].GetProperty("locator").GetString() == L(2)
+            && skipped[1].GetProperty("locator").GetString() == L(3) + "/row/1/cell/1/block/1", "fill reports placeholders in block-level content controls as skipped with their locators");
+        Check(Texts(tools, output)[0] == "Dear Ada," && Part(output, "word/document.xml").Root!.Value.Contains("{{city}}"), "content-control placeholders stay unchanged");
+    }
 }

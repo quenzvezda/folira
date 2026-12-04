@@ -12,8 +12,8 @@ internal static class WordTextSplice
 {
     static readonly XNamespace W = ReadingPackage.W;
 
-    /// <summary>One paragraph eligible for matching, with its read_word-style locator.</summary>
-    internal sealed record Paragraph(string Locator, string Area, XElement Element, XElement Story);
+    /// <summary>One paragraph eligible for matching; Problem, when set, makes every match in it unsafe.</summary>
+    internal sealed record Paragraph(string Locator, string Area, XElement Element, XElement Story, string? Problem = null);
 
     /// <summary>A match in a paragraph's extracted text; Problem is null when it can be spliced.</summary>
     internal sealed record Match(Paragraph Paragraph, int Offset, int Length, string Text, string? Problem);
@@ -35,8 +35,12 @@ internal static class WordTextSplice
     static readonly HashSet<string> RunContent = new(StringComparer.Ordinal) { "t", "tab", "br", "cr" };
     static readonly HashSet<string> InertRunChildren = new(StringComparer.Ordinal) { "rPr", "lastRenderedPageBreak" };
 
-    /// <summary>Paragraphs of a story in read_word order, descending into table cells.</summary>
-    internal static IEnumerable<Paragraph> Paragraphs(IEnumerable<XElement> blocks, string prefix, string area, XElement story, int depth = 0)
+    /// <summary>
+    /// Paragraphs of a story in read_word order, descending into table cells. With
+    /// <paramref name="controls"/>, paragraphs inside block-level content controls and custom
+    /// XML are included under the control's locator so their matches are reported as unsafe.
+    /// </summary>
+    internal static IEnumerable<Paragraph> Paragraphs(IEnumerable<XElement> blocks, string prefix, string area, XElement story, int depth = 0, bool controls = false)
     {
         int index = 0;
         foreach (var block in blocks)
@@ -44,6 +48,12 @@ internal static class WordTextSplice
             string locator = prefix + ++index;
             if (block.Name == W + "p")
                 yield return new(locator, area, block, story);
+            if (controls && (block.Name == W + "sdt" || block.Name == W + "customXml"))
+            {
+                string problem = block.Name == W + "sdt" ? "inside a content control" : "inside custom XML markup";
+                foreach (var p in block.Descendants(W + "p").Where(p => !p.Ancestors().TakeWhile(a => a != block).Any(a => a.Name == W + "p")))
+                    yield return new(locator, area, p, story, problem);
+            }
             if (block.Name != W + "tbl" || depth >= 8)
                 continue;
             int row = 0;
@@ -54,7 +64,7 @@ internal static class WordTextSplice
                 foreach (var tc in tr.Elements(W + "tc"))
                 {
                     cell++;
-                    foreach (var nested in Paragraphs(tc.Elements().Where(e => e.Name != W + "tcPr"), $"{locator}/row/{row}/cell/{cell}/block/", area, story, depth + 1))
+                    foreach (var nested in Paragraphs(tc.Elements().Where(e => e.Name != W + "tcPr"), $"{locator}/row/{row}/cell/{cell}/block/", area, story, depth + 1, controls))
                         yield return nested;
                 }
             }
@@ -199,6 +209,7 @@ internal static class WordTextSplice
             if (!fields.TryGetValue(paragraph.Story, out var fieldText))
                 fields[paragraph.Story] = fieldText = FieldText(paragraph.Story);
             var model = Build(paragraph.Element, fieldText);
+            model.ParagraphProblem = paragraph.Problem ?? model.ParagraphProblem;
             foreach (var (offset, length) in finder(model.Text))
             {
                 if (result.Count >= limit)

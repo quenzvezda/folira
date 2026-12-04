@@ -103,6 +103,7 @@ public static partial class WordEditingVerification
         await Breaks(tools, directory);
         await InlineBoundaries(tools, directory);
         await AdjacentTables(tools, directory);
+        await ControlPlaceholders(tools, directory);
         await TableCells(tools, directory);
         await TrackedChanges(tools, directory);
         await PreviewPrecheck(tools, directory);
