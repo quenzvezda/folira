@@ -58,7 +58,16 @@ public static class VerificationHost
         catch (Exception e)
         {
             if (args.FirstOrDefault() is "readiness-test" or "hardening-test" or "compact-reading-test" or "date-lookup-test" or "excel-direct-test" or "native-output-test" or "word-test" or "restructure-test" or "deep-render-test" or "native-read-limit-test" or "reports-test") Console.Error.WriteLine(e.ToString());
-            Console.Error.WriteLine(JsonSerializer.Serialize(new { success = false, code = e is FoliraException f ? f.Code : "command_failed", message = e is FoliraException fe ? fe.Message : "Command failed; check arguments and environment." }));
+            // A test tool, not the product: failed checks and unexpected exceptions are shown in
+            // full, and a failed check keeps its greppable "FAIL: <label>" line.
+            bool failedCheck = e.Message.StartsWith("FAIL:", StringComparison.Ordinal);
+            if (failedCheck) Console.Error.WriteLine(e.Message);
+            Console.Error.WriteLine(JsonSerializer.Serialize(new
+            {
+                success = false,
+                code = e is FoliraException f ? f.Code : failedCheck ? "check_failed" : "command_failed",
+                message = e is FoliraException || failedCheck ? e.Message : e.GetType().FullName + ": " + e.Message,
+            }, Program.ErrorJson));
             return 1;
         }
     }
