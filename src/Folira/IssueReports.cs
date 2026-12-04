@@ -16,7 +16,8 @@ public sealed class IssueReportOptions
     public const string DirectoryVariable = "FOLIRA_REPORTS_DIR";
     public bool Enabled { get; private init; } = true;
     public string? DisabledBy { get; private init; }
-    public string Directory { get; private init; } = DefaultDirectory;
+    public string? Warning { get; private init; }
+    public string? Directory { get; private init; } = DefaultDirectory;
     public ReportPrivacy Privacy { get; private init; }
     public string[] Arguments { get; private init; } = [];
 
@@ -55,16 +56,34 @@ public sealed class IssueReportOptions
             }
         }
         rest = remaining.ToArray();
-        string? variableDirectory = Environment.GetEnvironmentVariable(DirectoryVariable);
         var arguments = new List<string>();
         if (noReports) arguments.Add("--no-reports");
         if (directory is not null) arguments.AddRange(["--reports-dir", directory]);
         if (privacy is not null) arguments.AddRange(["--report-privacy", privacy]);
+        string? disabledBy = noReports ? "--no-reports" : DisabledByEnvironment ? DisableVariable : null, warning = null;
+        // An unusable environment variable never stops the server: it is ignored while reporting
+        // is off and otherwise disables reporting with a warning.
+        bool invalidVariable = false;
+        string? variableDirectory = directory is null ? Environment.GetEnvironmentVariable(DirectoryVariable) : null;
+        if (!string.IsNullOrWhiteSpace(variableDirectory))
+        {
+            try { directory = FilePolicy.Canonical(variableDirectory); }
+            catch (Exception e)
+            {
+                invalidVariable = true;
+                if (disabledBy is null)
+                {
+                    disabledBy = "invalid " + DirectoryVariable;
+                    warning = $"Issue reporting is disabled: {DirectoryVariable} is not a usable absolute local directory ({(e is FoliraException f ? f.Code : e.GetType().Name)}).";
+                }
+            }
+        }
         return new()
         {
-            Enabled = !noReports && !DisabledByEnvironment,
-            DisabledBy = noReports ? "--no-reports" : DisabledByEnvironment ? DisableVariable : null,
-            Directory = directory ?? (string.IsNullOrWhiteSpace(variableDirectory) ? DefaultDirectory : FilePolicy.Canonical(variableDirectory)),
+            Enabled = disabledBy is null,
+            DisabledBy = disabledBy,
+            Warning = warning,
+            Directory = directory ?? (invalidVariable ? null : DefaultDirectory),
             Privacy = privacy == "strict" ? ReportPrivacy.Strict : ReportPrivacy.Dogfood,
             Arguments = arguments.ToArray(),
         };
@@ -357,8 +376,13 @@ public sealed class IssueReportStore : IDisposable
             using var document = JsonDocument.Parse(item.Text ?? "");
             var root = document.RootElement;
             var error = root.GetProperty("error");
-            return (root.TryGetProperty("requestId", out var id) ? Cut(id.GetString() ?? "", 64) : null,
-                Cut(error.GetProperty("code").GetString() ?? "unknown", 64),
+            string? requestId = root.TryGetProperty("requestId", out var id) ? Cut(id.GetString() ?? "", 64) : null;
+            string code = Cut(error.GetProperty("code").GetString() ?? "unknown", 64);
+            // Error messages and actions can quote document text (header cells, stored values,
+            // placeholder names), so strict privacy keeps only the code.
+            if (Privacy == ReportPrivacy.Strict)
+                return (requestId, code, OmittedText, null);
+            return (requestId, code,
                 Cut(error.TryGetProperty("message", out var message) ? message.GetString() ?? "" : "", 1000),
                 error.TryGetProperty("action", out var action) ? Cut(WithoutHint(action.GetString() ?? ""), 1000) : null);
         }
@@ -369,6 +393,8 @@ public sealed class IssueReportStore : IDisposable
             return (null, "tool_invocation_failed", text, null);
         }
     }
+
+    const string OmittedText = "[omitted: error text in strict privacy]";
 
     static string WithoutHint(string action) =>
         action.EndsWith(ReportKinds.HintText, StringComparison.Ordinal) ? action[..^ReportKinds.HintText.Length] : action;
@@ -385,7 +411,7 @@ public sealed class IssueReportStore : IDisposable
         if (arguments is null) return node;
         var budget = new Budget();
         foreach (var pair in arguments.Take(64))
-            node[Cut(pair.Key, 128)] = Privacy == ReportPrivacy.Strict ? Shape(pair.Value, 0) : Bound(pair.Value, 0, budget);
+            node[Cut(pair.Key, 128)] = Privacy == ReportPrivacy.Strict ? Shape(pair.Value) : Bound(pair.Value, 0, budget);
         if (arguments.Count > 64) node["..."] = $"[truncated {arguments.Count - 64} more arguments]";
         return node;
     }
@@ -431,16 +457,16 @@ public sealed class IssueReportStore : IDisposable
         }
     }
 
-    // Strict privacy keeps the argument structure but no values.
-    static JsonNode? Shape(JsonElement value, int depth) => value.ValueKind switch
+    // Strict privacy keeps the top-level argument kinds but no values. Property names inside
+    // objects can be document text (template placeholders, header names), so objects keep
+    // only their property count.
+    static JsonNode? Shape(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.String => $"[string:{value.GetString()?.Length ?? 0}]",
         JsonValueKind.Number => "[number]",
         JsonValueKind.True or JsonValueKind.False => "[boolean]",
         JsonValueKind.Array => $"[array:{value.GetArrayLength()}]",
-        JsonValueKind.Object when depth < 2 => new JsonObject(value.EnumerateObject().Take(32)
-            .Select(p => KeyValuePair.Create(Cut(p.Name, 128), Shape(p.Value, depth + 1)))),
-        JsonValueKind.Object => "[object]",
+        JsonValueKind.Object => $"[object:{value.EnumerateObject().Count()}]",
         _ => null,
     };
 

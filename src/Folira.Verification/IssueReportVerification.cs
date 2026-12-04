@@ -76,7 +76,9 @@ public static class IssueReportVerification
         await Failures(directory, policy, tools, compound);
         await AgentReports(directory, policy, tools, book);
         await Strict(directory, policy, tools, book, compound);
+        await StrictContent(directory, policy, tools, root);
         Export(directory);
+        Cli(directory);
         await Measure(directory, policy, tools, compound);
         await Protocol(directory, root, book, compound);
         Console.WriteLine("Issue report verification complete; synthetic fixtures only.");
@@ -274,6 +276,69 @@ public static class IssueReportVerification
         Check(Text(auto["call"]!["arguments"]!["path"]) == $"[string:{compound.Length}]" && Text(auto["documents"]![0]!["extension"]) == ".xlsx" && Text(auto["privacy"]) == "strict", "strict mode keeps argument shape and document traits");
     }
 
+    // Error messages can quote document text (here the header cells listed by unknown_header)
+    // and object arguments can carry document text as keys (template placeholders): strict
+    // mode keeps neither, while dogfood mode keeps the message as documented.
+    static async Task StrictContent(string directory, FilePolicy policy, Tools tools, string root)
+    {
+        string sheet = Path.Combine(root, "headers.xlsx");
+        Data(await tools.CreateWorkbook(sheet, new WorkbookInput([new SheetInput("Data", [new CellInput("A1", text: "Key"), new CellInput("B1", text: "CONFIDENTIAL-HEADER")])])));
+        string revision = "sha256:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(sheet))).ToLowerInvariant();
+        var record = JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["Key"] = "a", ["UNKNOWN-COLUMN"] = "b" }).EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone());
+        var appendArguments = new Dictionary<string, object?> { ["path"] = sheet, ["outputPath"] = Path.Combine(root, "headers-out.xlsx"), ["expectedRevision"] = revision, ["sheet"] = "Data", ["records"] = new[] { record } };
+        CallToolResult Append() => tools.AppendRows(sheet, Path.Combine(root, "headers-out.xlsx"), revision, "Data", [record]).GetAwaiter().GetResult();
+        string template = Path.Combine(root, "missing-template.docx");
+        var fillArguments = new Dictionary<string, object?> { ["path"] = template, ["outputPath"] = Path.Combine(root, "filled.docx"), ["expectedRevision"] = revision, ["values"] = new Dictionary<string, string> { ["PRIVATE-PLACEHOLDER"] = "v" } };
+        CallToolResult Fill() => tools.FillWordTemplate(template, Path.Combine(root, "filled.docx"), revision, new() { ["PRIVATE-PLACEHOLDER"] = "v" }).GetAwaiter().GetResult();
+
+        string dogfood = Path.Combine(directory, "reports-content-dogfood");
+        using (var store = new IssueReportStore(dogfood, ReportPrivacy.Dogfood, policy))
+        {
+            var failed = await Observed(store, "append_rows", appendArguments, Append);
+            Check(Code(failed) == "unknown_header" && Envelope(failed).GetProperty("error").GetProperty("message").GetString()!.Contains("CONFIDENTIAL-HEADER"), "unknown_header message quotes the sheet's header text");
+            await Flush(store);
+        }
+        Check(Reports(dogfood).Single()["error"]!["message"]!.ToString().Contains("CONFIDENTIAL-HEADER"), "dogfood mode keeps the error message, as documented");
+
+        string strict = Path.Combine(directory, "reports-content-strict");
+        using (var store = new IssueReportStore(strict, ReportPrivacy.Strict, policy))
+        {
+            await Observed(store, "append_rows", appendArguments, Append);
+            Check(Code(await Observed(store, "fill_word_template", fillArguments, Fill)) is not null, "fill_word_template on a missing template fails");
+            await Flush(store);
+        }
+        var reports = Reports(strict);
+        string all = string.Concat(reports.Select(r => r.ToJsonString()));
+        var append = reports.Single(r => Text(r["call"]!["tool"]) == "append_rows");
+        var fill = reports.Single(r => Text(r["call"]!["tool"]) == "fill_word_template");
+        Check(reports.Count == 2 && !all.Contains("CONFIDENTIAL-HEADER") && !all.Contains("UNKNOWN-COLUMN") && !all.Contains("PRIVATE-PLACEHOLDER"), "strict mode stores no document text from error messages or object keys");
+        Check(Text(append["error"]!["code"]) == "unknown_header" && append["error"]!["action"] is null && Text(append["error"]!["message"]).StartsWith("[omitted:"), "strict mode keeps the error code and omits message and action");
+        Check(Text(append["call"]!["arguments"]!["records"]) == "[array:1]" && Text(fill["call"]!["arguments"]!["values"]) == "[object:1]", "strict mode keeps argument kinds and counts only");
+    }
+
+    // The reports CLI shows its usage for a missing subcommand and fails clear when files remain.
+    static void Cli(string directory)
+    {
+        var start = Office.StartInfo("reports");
+        using (var process = Process.Start(start)!)
+        {
+            string error = process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            Check(process.ExitCode == 1 && error.Contains("invalid_arguments") && error.Contains("Expected reports list"), "reports without a subcommand prints its usage");
+        }
+        string reports = Path.Combine(directory, "reports-clear-locked");
+        using (var store = new IssueReportStore(reports, ReportPrivacy.Dogfood, null))
+        {
+            store.RecordAgent(new AgentIssue("other", "first", null, null, null, null, null, null, null, null), "req1");
+            store.RecordAgent(new AgentIssue("other", "second", null, null, null, null, null, null, null, null), "req2");
+        }
+        var files = IssueReportStore.ReportFiles(reports);
+        int exit;
+        using (new FileStream(files[0].FullName, FileMode.Open, FileAccess.Read, FileShare.Read))
+            exit = IssueReportCli.Run(["clear", "--yes", "--dir", reports]);
+        Check(exit == 1 && IssueReportStore.ReportFiles(reports).Count == 1, "clear exits non-zero when a report file could not be deleted");
+    }
+
     static void Export(string directory)
     {
         string reports = Path.Combine(directory, "reports-export");
@@ -427,6 +492,28 @@ public static class IssueReportVerification
             Check((await Capabilities(client)).GetProperty("disabledBy").GetString() == "--no-reports", "--no-reports disables reporting");
         }
         Check(!Directory.Exists(flagged), "--no-reports server writes nothing");
+
+        // An unusable FOLIRA_REPORTS_DIR never stops the server: ignored while reporting is off,
+        // otherwise reporting is disabled with a visible warning.
+        await using (var client = await Server(root, new() { ["FOLIRA_REPORTS"] = "off", ["FOLIRA_REPORTS_DIR"] = @"relative\reports" }, "--no-reports"))
+            Check((await Capabilities(client)).GetProperty("disabledBy").GetString() == "--no-reports", "invalid FOLIRA_REPORTS_DIR is ignored while reporting is off");
+        await using (var client = await Server(root, new() { ["FOLIRA_REPORTS"] = "on", ["FOLIRA_REPORTS_DIR"] = @"relative\reports" }))
+        {
+            var state = await Capabilities(client);
+            Check(state.GetProperty("state").GetString() == "disabled" && state.GetProperty("disabledBy").GetString() == "invalid FOLIRA_REPORTS_DIR" && state.GetProperty("warning").GetString()!.Contains("FOLIRA_REPORTS_DIR"), "invalid FOLIRA_REPORTS_DIR disables reporting with a warning instead of failing startup");
+            Check((await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = book })).IsError != true, "server with an invalid reports directory still serves tools");
+        }
+        var config = Office.StartInfo("config");
+        config.Environment["FOLIRA_REPORTS"] = "on";
+        config.Environment["FOLIRA_REPORTS_DIR"] = @"relative\reports";
+        using (var process = Process.Start(config)!)
+        {
+            string output = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            using var descriptor = JsonDocument.Parse(output);
+            var state = descriptor.RootElement.GetProperty("issueReports");
+            Check(process.ExitCode == 0 && state.GetProperty("disabledBy").GetString() == "invalid FOLIRA_REPORTS_DIR" && state.GetProperty("warning").ValueKind == JsonValueKind.String, "config shows reporting disabled by an invalid FOLIRA_REPORTS_DIR");
+        }
 
         string blocked = Path.Combine(directory, "reports-sdk-blocked");
         File.WriteAllText(blocked, "not a directory");

@@ -10,6 +10,8 @@ namespace Folira;
 public static class Program
 {
     internal static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    // Command errors go to a terminal: keep usage text such as <directory> readable.
+    internal static readonly JsonSerializerOptions ErrorJson = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     public static async Task<int> Main(string[] args)
     {
         try
@@ -19,6 +21,8 @@ public static class Program
                 case "serve":
                     {
                         var reportOptions = IssueReportOptions.Parse(args.Skip(1).ToArray(), out string[] accessArgs);
+                        // stdout carries the MCP protocol; the warning goes to stderr (client log).
+                        if (reportOptions.Warning is not null) Console.Error.WriteLine(JsonSerializer.Serialize(new { warning = "reports_disabled", message = reportOptions.Warning }));
                         var policy = AccessOptions.Parse(accessArgs).CreatePolicy();
                         var builder = Host.CreateApplicationBuilder();
                         // SDK diagnostic payloads may contain document content: keep its logging disabled.
@@ -73,7 +77,7 @@ public static class Program
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine(JsonSerializer.Serialize(new { success = false, code = e is FoliraException f ? f.Code : "command_failed", message = e is FoliraException fe ? fe.Message : "Command failed; check arguments and environment." }));
+            Console.Error.WriteLine(JsonSerializer.Serialize(new { success = false, code = e is FoliraException f ? f.Code : "command_failed", message = e is FoliraException fe ? fe.Message : "Command failed; check arguments and environment." }, ErrorJson));
             return 1;
         }
     }
