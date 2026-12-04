@@ -13,9 +13,9 @@ public sealed partial class WorkbookReader
     internal static void ValidateInspectDetail(string detail, int maxStructureItems)
     {
         if (detail is not ("summary" or "structures"))
-            throw new ArgumentException("detail must be summary or structures");
+            throw new InputException("detail must be summary or structures.");
         if (maxStructureItems is < 1 or > 1000)
-            throw new ArgumentException("maxStructureItems 1..1000");
+            throw new InputException("maxStructureItems must be 1..1000.");
     }
 
     // detail=summary keeps the original inspect items unchanged. detail=structures adds

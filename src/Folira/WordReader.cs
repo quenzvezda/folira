@@ -179,7 +179,7 @@ public sealed partial class WordReader : IDisposable
     public IEnumerable<object> Blocks(int start, int count, CancellationToken ct)
     {
         if (start < 1 || count is < 1 or > 1000 || start > 1000000)
-            throw new ArgumentException("Word selection 1..1000 blocks");
+            throw new InputException("A Word selection covers 1..1000 blocks.");
         var body = document.Root?.Element(W + "body") ?? throw new InvalidDataException("Word body missing");
         int i = 0;
         foreach (var node in body.Elements().Where(n => n.Name != W + "sectPr"))
@@ -196,7 +196,7 @@ public sealed partial class WordReader : IDisposable
     public (byte[] Bytes, string Mime, string Part) ExtractImage(string relationshipId)
     {
         if (relationshipId.Length > 128)
-            throw new ArgumentException("Image relationship id bound");
+            throw new InputException("The image locator is not a valid image reference from read_word.");
         if (!document.Descendants(A + "blip").Any(e => (string?)e.Attribute(R + "embed") == relationshipId))
             throw Unsupported("Image relationship is not used by a supported main-document drawing.");
         var rel = rels.SingleOrDefault(r => (string?)r.Attribute("Id") == relationshipId) ?? throw new InvalidDataException("Image relationship missing");

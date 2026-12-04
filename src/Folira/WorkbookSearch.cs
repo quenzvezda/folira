@@ -57,18 +57,18 @@ public sealed partial class WorkbookReader
     public IEnumerable<object> Find(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct, string keyType = "stored", string format = "compact")
     {
         if (sheets is null || columns is null || key is null || sheets.Length is < 1 or > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) || columns.Length > 32 || string.IsNullOrWhiteSpace(keyHeader) || keyHeader.Length > 128 || key.Length > 64000 || columns.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 128))
-            throw new ArgumentException("Invalid lookup bounds");
-        if (keyType is not ("stored" or "date")) throw new ArgumentException("keyType stored/date");
-        if (format is not ("compact" or "detailed")) throw new ArgumentException("format compact/detailed");
+            throw new InputException("Lookup bounds: sheets 1..16 names, keyHeader 1..128 characters, key up to 64000 characters, columns up to 32 names of 1..128 characters.");
+        if (keyType is not ("stored" or "date")) throw new InputException("keyType must be stored or date.");
+        if (format is not ("compact" or "detailed")) throw new InputException("format must be compact or detailed.");
         DateOnly dateKey = default;
         if (keyType == "date" && (key.Length != 10 || !DateOnly.TryParseExact(key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dateKey)))
-            throw new ArgumentException("Date key must be a real Gregorian yyyy-MM-dd date");
+            throw new InputException("With keyType date, key must be a real calendar date written yyyy-MM-dd.");
         bool Matches(StoredCell cell) => keyType == "stored" ? cell.Value == key : LookupCalendarDate(cell) == dateKey;
         foreach (string sheet in sheets)
         {
             var needed = new[] { keyHeader }.Concat(columns).Distinct(StringComparer.Ordinal).ToArray();
             if (headerRow is < 1 or > 1048576)
-                throw new ArgumentException("Invalid header row");
+                throw new InputException("headerRow must be 1..1048576; omit it to detect the header in rows 1..50.");
             var candidates = new List<(int Row, Dictionary<string, List<int>> Map)>();
             foreach (var row in Rows(sheet, ct, headerRow ?? 1, headerRow ?? 50))
             {
@@ -215,11 +215,11 @@ public sealed partial class WorkbookReader
     public static IEnumerable<object> Compare(WorkbookReader left, RangeSelection a, WorkbookReader right, RangeSelection b, string mode, CancellationToken ct)
     {
         if (mode is not ("value" or "raw" or "formula"))
-            throw new ArgumentException("Comparison mode value/raw/formula");
+            throw new InputException("mode must be value, raw or formula.");
         var x = Rectangle(a.Range);
         var y = Rectangle(b.Range);
         if (x.C2 - x.C1 != y.C2 - y.C1 || x.R2 - x.R1 != y.R2 - y.R1)
-            throw new ArgumentException("Comparison rectangle dimensions must match");
+            throw new InputException("Both compared ranges must have the same number of rows and columns.");
         var lc = left.Selected(a.Sheet, a.Range, ct);
         var rc = right.Selected(b.Sheet, b.Range, ct);
         for (int r = 0; r <= x.R2 - x.R1; r++)

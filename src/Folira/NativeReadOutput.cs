@@ -9,7 +9,7 @@ internal static class NativeReadOutput
     public static void Validate(string format, int pageSize, int maxPageBytes)
     {
         if (format is not ("compact" or "detailed") || pageSize is < 1 or > 200 || maxPageBytes is < 1024 or > 220000)
-            throw new ArgumentException("format compact/detailed; pageSize1..200; maxPageBytes1024..220000");
+            throw new InputException("format must be compact or detailed, pageSize 1..200 and maxPageBytes 1024..220000.");
     }
     public static object Query(string path, string sheet, string range, bool appearance, string format, bool skipBlanks, string? observationId = null, bool numberFormatHints = false)
         => new { path = Path.GetFullPath(path).ToUpperInvariant(), operation = "native-range", sheet, range, appearance, format, skipBlanks, observationId, numberFormatHints };

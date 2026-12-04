@@ -147,9 +147,9 @@ public sealed class ReadPagination
     public int Validate(object query, string revision, int pageSize, string? continuation, int maxPageBytes = 220000)
     {
         if (pageSize is < 1 or > 200)
-            throw new ArgumentException("pageSize 1..200");
+            throw new InputException("pageSize must be 1..200.");
         if (maxPageBytes is < 1024 or > 220000)
-            throw new ArgumentException("maxPageBytes 1024..220000");
+            throw new InputException("maxPageBytes must be 1024..220000.");
         string digest = Digest(new { query, pageSize, maxPageBytes });
         int offset = 0;
         if (continuation is not null)

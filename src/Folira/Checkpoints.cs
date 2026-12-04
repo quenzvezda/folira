@@ -145,7 +145,7 @@ public partial class Tools
         string id = Guid.NewGuid().ToString("N");
         try
         {
-            if (offset < 0 || maxItems is < 1 or > MaxListedCheckpoints) throw new ArgumentException("Invalid checkpoint page");
+            if (offset < 0 || maxItems is < 1 or > MaxListedCheckpoints) throw new InputException("offset must be 0 or more and maxItems 1.." + MaxListedCheckpoints + ".");
             string directory = CheckpointDirectory(path);
             using var guard = PathGuard.Open(directory, true);
             var options = new EnumerationOptions { RecurseSubdirectories = false, AttributesToSkip = 0, IgnoreInaccessible = true, MatchType = MatchType.Simple };
@@ -219,7 +219,7 @@ public partial class Tools
         string id = Guid.NewGuid().ToString("N");
         try
         {
-            if (string.IsNullOrEmpty(expectedRevision)) throw new ArgumentException("An expectedRevision is required");
+            if (string.IsNullOrEmpty(expectedRevision)) throw new InputException("expectedRevision is required; pass the revision returned by list_checkpoints or a read.");
             string checkpoint = CheckpointName.Require(policy, path);
             using var guard = PathGuard.Open(checkpoint, false);
             // Attribute precheck gives a clear refusal; the exclusive handle rechecks.

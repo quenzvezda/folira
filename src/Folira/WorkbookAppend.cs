@@ -51,7 +51,7 @@ public static partial class PackageWriter
                 Require(expression.Length is > 0 and <= 8192 && !expression.StartsWith('='), "Formula requires an expression with at most one optional leading equals (" + header + ")");
                 return ("formula", null, null, null, expression);
             default:
-                throw new ArgumentException("Record values must be a string, number, boolean, null or {\"formula\": \"...\"} (" + header + ")");
+                throw new InputException("Record values must be a string, number, boolean, null or {\"formula\": \"...\"} (" + header + ")");
         }
     }
 

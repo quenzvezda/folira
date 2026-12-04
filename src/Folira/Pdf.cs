@@ -25,7 +25,7 @@ public static class Pdf
     }
     public static void Dimensions(int width, int height)
     {
-        if (width is < 64 or > 2400 || height is < 64 or > 2400) throw new ArgumentException("Image bounds are 64..2400 pixels.");
+        if (width is < 64 or > 2400 || height is < 64 or > 2400) throw new InputException("Image width and height must be 64..2400 pixels.");
     }
     public static async Task<uint> PageCountAsync(string input) => (await Load(input)).PageCount;
     public static Task<ImageArtifact> RenderAsync(string input, string output) => RenderAsync(input, output, 1, 1200, 2400);

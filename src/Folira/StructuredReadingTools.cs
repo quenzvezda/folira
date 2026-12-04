@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ModelContextProtocol.Protocol;
@@ -27,7 +28,12 @@ public partial class Tools
         + "rows may differ per sheet. Use it when you know the key column, search_values when you do not. "
         + "Matching is exact on stored values; keyType=date, headerMatch, keyMatch and filters loosen it. "
         + "Missing or ambiguous headers and duplicate keys are reported, never guessed.")]
-    public CallToolResult FindRows(string path, string[] sheets, string keyHeader, string key, string[] columns, int? headerRow = null, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, string keyType = "stored", string format = "compact", string headerMatch = "exact", string keyMatch = "exact", ColumnFilter[]? filters = null)
+    public CallToolResult FindRows(string path, string[] sheets, string keyHeader, string key, string[] columns, int? headerRow = null, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default,
+        [AllowedValues("stored", "date")] string keyType = "stored",
+        [AllowedValues("compact", "detailed")] string format = "compact",
+        [AllowedValues("exact", "trimmed", "caseInsensitive", "trimmedCaseInsensitive")] string headerMatch = "exact",
+        [AllowedValues("exact", "trimmed", "caseInsensitive", "trimmedCaseInsensitive", "contains", "containsCaseInsensitive")] string keyMatch = "exact",
+        ColumnFilter[]? filters = null)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "find",
@@ -96,7 +102,7 @@ public partial class Tools
         try
         {
             if (string.IsNullOrWhiteSpace(expectedRevision))
-                throw new ArgumentException("Expected revision required for image locator");
+                throw new InputException("expectedRevision is required with an image locator; pass the revision returned by read_word.");
             return sessions.Use(path, expectedRevision, sessionId, cancellationToken, (source, expires) =>
             {
                 using var word = new WordReader(source.Path);

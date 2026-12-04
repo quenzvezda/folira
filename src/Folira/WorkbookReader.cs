@@ -274,13 +274,13 @@ public sealed partial class WorkbookReader : IDisposable
     {
         ValidateRangeOptions(selections, format);
         if (selections is null || selections.Any(s => s is null) || selections.Length is < 1 or > 8 || selections.Sum(s => { var x = Rectangle(s.Range); return (x.C2 - x.C1 + 1) * (x.R2 - x.R1 + 1); }) > 20000)
-            throw new ArgumentException("1..8 ranges / 20000 total coordinates");
+            throw new InputException("ranges: 1..8 selections covering at most 20000 cells in total.");
         var selected = new Dictionary<(string Sheet, string Address), StoredCell>();
         int characters = 0;
         foreach (var group in selections.GroupBy(s => s.Sheet, StringComparer.Ordinal))
         {
             if (string.IsNullOrWhiteSpace(group.Key) || group.Key.Length > 128)
-                throw new ArgumentException("Invalid sheet name");
+                throw new InputException("Each selection needs a sheet name of 1..128 characters.");
             var rectangles = group.Select(g => Rectangle(g.Range)).ToArray();
             var columns = rectangles.SelectMany(r => Enumerable.Range(r.C1, r.C2 - r.C1 + 1)).ToHashSet();
             foreach (var row in Rows(group.Key, ct, rectangles.Min(r => r.R1), rectangles.Max(r => r.R2), columns))
@@ -318,9 +318,9 @@ public sealed partial class WorkbookReader : IDisposable
     }
     static void ValidateRangeOptions(RangeSelection[] selections, string format)
     {
-        if (format is not ("compact" or "detailed")) throw new ArgumentException("format compact/detailed");
+        if (format is not ("compact" or "detailed")) throw new InputException("format must be compact or detailed.");
         if (selections is null || selections.Any(s => s is null) || selections.Length is < 1 or > 8 || selections.Sum(s => { var x = Rectangle(s.Range); return (x.C2 - x.C1 + 1) * (x.R2 - x.R1 + 1); }) > 20000)
-            throw new ArgumentException("1..8 ranges / 20000 total coordinates");
+            throw new InputException("ranges: 1..8 selections covering at most 20000 cells in total.");
     }
     public object RangeMetadata(RangeSelection[] selections, string format, bool skipBlanks)
     {

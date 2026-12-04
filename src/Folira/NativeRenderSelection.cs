@@ -25,7 +25,7 @@ internal static class NativeRenderSelection
     public static (int C1, int R1, int C2, int R2) Validate(string? range)
     {
         var match = Regex.Match(range ?? "", @"^([A-Z]{1,3})([1-9][0-9]{0,6}):([A-Z]{1,3})([1-9][0-9]{0,6})$");
-        if (!match.Success) throw new ArgumentException("Use A1:D10");
+        if (!match.Success) throw new InputException("range must be an uppercase rectangle such as A1:D10.");
         static int Column(string letters) => letters.Aggregate(0, (n, c) => n * 26 + c - 'A' + 1);
         int c1 = Column(match.Groups[1].Value), r1 = int.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
         int c2 = Column(match.Groups[3].Value), r2 = int.Parse(match.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture);

@@ -66,8 +66,13 @@ public static class ReadingPackage
     internal static List<XElement> Relationships(ZipArchive z, string part) => z.GetEntry(Rels(part)) is null ? [] : Load(z, Rels(part)).Root!.Elements(P + "Relationship").ToList();
     internal static void Kind(string path, string extension)
     {
-        if (!Path.GetExtension(path).Equals(extension, StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("Wrong document kind");
+        string actual = Path.GetExtension(path).ToLowerInvariant();
+        if (actual == extension)
+            return;
+        if (actual is not (".xlsx" or ".docx" or ".pdf"))
+            throw Contract.UnsupportedFormat(path, extension);
+        throw new InputException($"This operation needs a {extension} path, not {actual}.",
+            "Workbooks (.xlsx) and Word documents (.docx) have separate tools; use the one for this file type, or a path ending in " + extension + ".");
     }
     internal static FoliraException Unsupported(string message) => new("unsupported_structure", message, "Use a supported explicit selection and inspect the documented extraction scope.");
     internal static string Text(IEnumerable<XElement> nodes) => string.Concat(nodes.Select(n => n.Value));
@@ -80,10 +85,10 @@ public static class ReadingPackage
     {
         var m = Regex.Match(address, "^([A-Z]{1,3})([1-9][0-9]{0,6})$");
         if (!m.Success)
-            throw new ArgumentException("Invalid cell address");
+            throw new InputException("A cell address must be an uppercase A1-style reference such as B7.");
         int c = m.Groups[1].Value.Aggregate(0, (n, x) => n * 26 + x - 'A' + 1), r = int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
         if (c > 16384 || r > 1048576)
-            throw new ArgumentException("Cell outside worksheet bounds");
+            throw new InputException("A cell address is outside the worksheet (columns A..XFD, rows 1..1048576).");
         return (c, r);
     }
     internal static string Column(int c)
@@ -97,14 +102,14 @@ public static class ReadingPackage
     {
         ArgumentNullException.ThrowIfNull(range);
         if (range.Length > 32)
-            throw new ArgumentException("Range string length limit");
+            throw new InputException("A range must be at most 32 characters, such as A1:D20.");
         var pair = range.Split(':');
         if (pair.Length is < 1 or > 2)
-            throw new ArgumentException("Invalid range");
+            throw new InputException("A range must be one cell or a rectangle such as A1:D20.");
         var a = Address(pair[0]);
         var b = Address(pair[^1]);
         if (a.Col > b.Col || a.Row > b.Row || (long)(b.Col - a.Col + 1) * (b.Row - a.Row + 1) > 20000)
-            throw new ArgumentException("Ranges require at most 20000 cells");
+            throw new InputException("A range must run top-left to bottom-right and cover at most 20000 cells.");
         return (a.Col, a.Row, b.Col, b.Row);
     }
     internal static StoredCell Blank(string address) => new(address, null, null, "blank", null, null, null, null, "absent stored cell", null, null, null);

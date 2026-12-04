@@ -76,7 +76,7 @@ public static class ReadinessVerification
             await Save(a, preview, Path.Combine(directory, "direct-page2.png"));
             using (var held = File.Open(work, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) Error(await Call(a, "read_ranges", ("path", work), ("ranges", new[] { new RangeSelection("Data", "A1") })), "file_busy");
             string corrupt = Path.Combine(first, "corrupt.xlsx"); await File.WriteAllTextAsync(corrupt, "synthetic invalid package"); Error(await Call(a, "inspect_workbook", ("path", corrupt)), "invalid_document");
-            string unsupported = Path.Combine(first, "legacy.xls"); await File.WriteAllTextAsync(unsupported, "synthetic unsupported format"); Error(await Call(a, "inspect_workbook", ("path", unsupported)), "invalid_input");
+            string unsupported = Path.Combine(first, "legacy.xls"); await File.WriteAllTextAsync(unsupported, "synthetic unsupported format"); Error(await Call(a, "inspect_workbook", ("path", unsupported)), "unsupported_format");
             // Bounds and memory samples span several completed batches, without forced GC.
             for (int batch = 0; batch < 5; batch++)
             {

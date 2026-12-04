@@ -188,10 +188,10 @@ public sealed partial class NativeExcel : IDisposable
     {
         ReadingPackage.Kind(path, ".xlsx");
         var rect = ReadingPackage.Rectangle(range);
-        if (sheet.Length is < 1 or > 128) throw new ArgumentException("Native sheet name length");
+        if (sheet.Length is < 1 or > 128) throw new InputException("sheet must be 1..128 characters.");
         NativeReadLimits.Check((long)(rect.C2 - rect.C1 + 1) * (rect.R2 - rect.R1 + 1), appearance, outputPath is not null);
         string? destination = outputPath is null ? null : policy.Authorize(outputPath);
-        if (destination is not null && (!Path.GetExtension(destination).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) || destination.Equals(policy.Authorize(path), StringComparison.OrdinalIgnoreCase))) throw new ArgumentException("Output must be a different .xlsx path");
+        if (destination is not null && (!Path.GetExtension(destination).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) || destination.Equals(policy.Authorize(path), StringComparison.OrdinalIgnoreCase))) throw new InputException("The output must be a different path ending in .xlsx.");
         if (fake is null) LongPath.RequireExcelStaging(destination is null ? policy.InternalParent : Path.GetDirectoryName(destination)!, destination is not null);
         if (!await Office.Lane.WaitAsync(0, ct)) throw Error("native_busy", "Another native operation is running.");
         try

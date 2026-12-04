@@ -35,6 +35,11 @@ public static partial class ExcelDirectVerification
 
     static string? Next(JsonElement page) => page.GetProperty("pagination").GetProperty("next").GetString();
 
+    static string? ErrorField(CallToolResult result, string field)
+    {
+        using var json = JsonDocument.Parse(result.Content.OfType<TextContentBlock>().First().Text);
+        return result.IsError == true ? json.RootElement.GetProperty("error").GetProperty(field).GetString() : null;
+    }
     static void Error(CallToolResult result, string code, string label)
     {
         using var json = JsonDocument.Parse(result.Content.OfType<TextContentBlock>().First().Text);
@@ -153,6 +158,18 @@ public static partial class ExcelDirectVerification
         Error(tools.FindRows(path, ["Loose"], "Key", "", ["Owner"], keyMatch: "contains"), "invalid_input", "empty contains key refused");
         Error(tools.FindRows(path, ["Loose"], "Key", "  ", ["Owner"], keyMatch: "trimmed"), "invalid_input", "whitespace-only trimmed key refused");
         Error(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], filters: Enumerable.Range(0, 9).Select(i => new ColumnFilter("Region", "North")).ToArray()), "invalid_input", "more than eight filters refused");
+        Check(ErrorField(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], format: "full"), "message") == "format must be compact or detailed.",
+            "an unknown find_rows format names the argument and its allowed values");
+        Check(ErrorField(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], keyMatch: "fuzzy"), "message")!.StartsWith("keyMatch must be one of exact, trimmed,", StringComparison.Ordinal),
+            "an unknown keyMatch lists the accepted modes");
+        string legacyExport = Path.Combine(directory, "web-export.xls");
+        File.WriteAllText(legacyExport, "<html><body><table><tr><td>synthetic</td></tr></table></body></html>");
+        var unsupported = tools.InspectWorkbook(legacyExport);
+        Error(unsupported, "unsupported_format", "an .xls path is an unsupported format, not a generic input error");
+        Check(ErrorField(unsupported, "message")!.StartsWith(".xls is not supported", StringComparison.Ordinal) && ErrorField(unsupported, "action")!.Contains(".xlsx", StringComparison.Ordinal),
+            "unsupported_format names the extension and suggests saving as .xlsx");
+        Check(Contract.Result("r", error: new ArgumentException("framework detail: secret")).Content.OfType<TextContentBlock>().Single().Text.Contains("Input is outside the supported bounds.", StringComparison.Ordinal),
+            "an ArgumentException Folira did not write keeps the generic message");
 
         var first = Page(tools.FindRows(path, ["Loose"], "Key", "case-00", ["Owner"], pageSize: 2, headerMatch: "trimmed", keyMatch: "containsCaseInsensitive"));
         string cursor = Next(first)!;
@@ -212,6 +229,16 @@ public static partial class ExcelDirectVerification
         var list = await client.ListToolsAsync();
         string findSchema = list.Single(t => t.Name == "find_rows").JsonSchema.GetRawText();
         Check(new[] { "headerMatch", "keyMatch", "filters", "\"header\"", "\"value\"", "\"match\"" }.All(findSchema.Contains), "SDK discovers find_rows match modes and lowercase filter fields");
+        using (var schema = JsonDocument.Parse(findSchema))
+        {
+            string[] Allowed(JsonElement property) => property.TryGetProperty("enum", out var values) ? values.EnumerateArray().Select(v => v.GetString()!).ToArray() : [];
+            var properties = schema.RootElement.GetProperty("properties");
+            var filterMatch = properties.GetProperty("filters").GetProperty("items").GetProperty("properties").GetProperty("match");
+            Check(Allowed(properties.GetProperty("format")).SequenceEqual(["compact", "detailed"]) && Allowed(properties.GetProperty("keyType")).SequenceEqual(["stored", "date"]) &&
+                Allowed(properties.GetProperty("headerMatch")).SequenceEqual(TextMatch.HeaderModes) && Allowed(properties.GetProperty("keyMatch")).SequenceEqual(TextMatch.ValueModes) &&
+                Allowed(filterMatch).SequenceEqual(TextMatch.ValueModes),
+                "find_rows schema lists format, keyType, headerMatch, keyMatch and filter match as enums");
+        }
         var lookup = Items(await client.CallToolAsync("find_rows", new Dictionary<string, object?>
         {
             ["path"] = path,

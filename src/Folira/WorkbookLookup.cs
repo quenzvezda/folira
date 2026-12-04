@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using System.Text.Json.Serialization;
 using static Folira.ReadingPackage;
@@ -8,7 +9,7 @@ namespace Folira;
 public record ColumnFilter(
     [property: JsonPropertyName("header")] string Header,
     [property: JsonPropertyName("value")] string Value,
-    [property: JsonPropertyName("match")] string Match = "exact");
+    [property: JsonPropertyName("match"), AllowedValues("exact", "trimmed", "caseInsensitive", "trimmedCaseInsensitive", "contains", "containsCaseInsensitive")] string Match = "exact");
 
 // Opt-in text matching for lookups and value search. "exact" is ordinal equality of the
 // decoded stored/cached string, exactly as the original find_rows contract.
@@ -26,7 +27,7 @@ internal static class TextMatch
     internal static void Validate(string mode, string[] allowed, string what)
     {
         if (!allowed.Contains(mode, StringComparer.Ordinal))
-            throw new ArgumentException(what + " must be one of " + string.Join("/", allowed));
+            throw new InputException(what + " must be one of " + string.Join(", ", allowed) + ".");
     }
 
     // Key used to group header cells; the comparer supplies case folding.
@@ -47,7 +48,7 @@ internal static class TextMatch
     internal static void RequireUsableExpected(string expected, string mode, string what)
     {
         if (IsContains(mode) && expected.Length == 0 || Trims(mode) && expected.Trim().Length == 0)
-            throw new ArgumentException(what + " must not be empty under " + mode + " matching");
+            throw new InputException(what + " must not be empty or whitespace-only under " + mode + " matching.");
     }
 
     internal static string Describe(string mode) => mode switch
@@ -58,7 +59,7 @@ internal static class TextMatch
         "trimmedCaseInsensitive" => "ordinal ignore-case after removing leading/trailing Unicode whitespace from both sides",
         "contains" => "ordinal substring, case-sensitive, no trimming",
         "containsCaseInsensitive" => "ordinal substring, ignore-case (invariant simple case mapping), no trimming",
-        _ => throw new ArgumentException("Unknown match mode")
+        _ => throw new InputException("Unknown match mode " + mode + ".")
     };
 }
 
@@ -72,30 +73,30 @@ public sealed partial class WorkbookReader
     {
         if (sheets is null || columns is null || key is null || sheets.Length is < 1 or > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) ||
             columns.Length > 32 || string.IsNullOrWhiteSpace(keyHeader) || keyHeader.Length > 128 || key.Length > 64000 || columns.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 128))
-            throw new ArgumentException("Invalid lookup bounds");
+            throw new InputException("Lookup bounds: sheets 1..16 names, keyHeader 1..128 characters, key up to 64000 characters, columns up to 32 names of 1..128 characters.");
         if (keyType is not ("stored" or "date"))
-            throw new ArgumentException("keyType stored/date");
+            throw new InputException("keyType must be stored or date.");
         if (format is not ("compact" or "detailed"))
-            throw new ArgumentException("format compact/detailed");
+            throw new InputException("format must be compact or detailed.");
         TextMatch.Validate(headerMatch, TextMatch.HeaderModes, "headerMatch");
         TextMatch.Validate(keyMatch, TextMatch.ValueModes, "keyMatch");
         if (keyType == "date" && keyMatch != "exact")
-            throw new ArgumentException("keyMatch must be exact for keyType date; date keys already match a whole calendar day");
+            throw new InputException("keyMatch must be exact for keyType date; date keys already match a whole calendar day.");
         if (keyType == "stored")
             TextMatch.RequireUsableExpected(key, keyMatch, "key");
         filters ??= [];
         if (filters.Length > 8 || filters.Any(f => f is null || string.IsNullOrWhiteSpace(f.Header) || f.Header.Length > 128 || f.Value is null || f.Value.Length > 64000))
-            throw new ArgumentException("At most 8 filters with a header (max 128 characters) and a value (max 64000 characters)");
+            throw new InputException("filters: at most 8, each with a header of 1..128 characters and a value of at most 64000 characters.");
         foreach (var filter in filters)
         {
             TextMatch.Validate(filter.Match, TextMatch.ValueModes, "filter match");
             TextMatch.RequireUsableExpected(filter.Value, filter.Match, "filter value");
         }
         if (headerRow is < 1 or > 1048576)
-            throw new ArgumentException("Invalid header row");
+            throw new InputException("headerRow must be 1..1048576; omit it to detect the header in rows 1..50.");
         DateOnly dateKey = default;
         if (keyType == "date" && (key.Length != 10 || !DateOnly.TryParseExact(key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dateKey)))
-            throw new ArgumentException("Date key must be a real Gregorian yyyy-MM-dd date");
+            throw new InputException("With keyType date, key must be a real calendar date written yyyy-MM-dd.");
         bool legacyText = headerMatch == "exact" && keyMatch == "exact" && filters.Length == 0;
         string matching = LookupMatching(keyType, headerMatch, keyMatch, filters.Length);
         var comparer = TextMatch.Comparer(headerMatch);

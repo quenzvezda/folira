@@ -9,13 +9,13 @@ public sealed partial class WorkbookReader
     internal static void ValidateValueSearch(string[]? sheets, string query, string match, int? headerRow, int contextCells, int contextChars, int maxMatches)
     {
         if (query is null || query.Length is < 1 or > 1000)
-            throw new ArgumentException("query must contain 1..1000 characters");
+            throw new InputException("query must contain 1..1000 characters.");
         TextMatch.Validate(match, TextMatch.ValueModes, "match");
         TextMatch.RequireUsableExpected(query, match, "query");
         if (sheets is not null && (sheets.Length > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) || sheets.Distinct(StringComparer.Ordinal).Count() != sheets.Length))
-            throw new ArgumentException("sheets: omit for all worksheets or name 1..16 distinct worksheets");
+            throw new InputException("sheets: omit it for all worksheets or name 1..16 distinct worksheets.");
         if (headerRow is < 1 or > 1048576 || contextCells is < 0 or > 32 || contextChars is < 16 or > 2000 || maxMatches is < 1 or > 5000)
-            throw new ArgumentException("headerRow 1..1048576, contextCells 0..32, contextChars 16..2000, maxMatches 1..5000");
+            throw new InputException("Bounds: headerRow 1..1048576, contextCells 0..32, contextChars 16..2000, maxMatches 1..5000.");
     }
 
     // Characters of buffered match output per sheet before falling back to a second scan.

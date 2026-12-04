@@ -80,7 +80,7 @@ public sealed class DocumentWrites(FilePolicy policy, NativeExcel native) : IDis
     volatile bool disposed;
     internal Action<string, string>? AfterCheckpoint { get; set; }
     internal Action<string>? BeforeCommit { get; set; }
-    static void RevisionRequired(string? revision) { if (string.IsNullOrEmpty(revision)) throw new ArgumentException("An expectedRevision is required"); }
+    static void RevisionRequired(string? revision) { if (string.IsNullOrEmpty(revision)) throw new InputException("expectedRevision is required; pass the revision returned when the source was read."); }
     public async Task<object> Write(string outputPath, string extension, string? sourcePath, string? expectedRevision, bool overwrite, CancellationToken ct, Func<string?, string, Task> build)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -97,7 +97,7 @@ public sealed class DocumentWrites(FilePolicy policy, NativeExcel native) : IDis
             bool same = source is not null && source.Equals(destination, StringComparison.OrdinalIgnoreCase);
             if (source is not null) { ReadingPackage.Kind(source, extension); RevisionRequired(expectedRevision); }
             if (same && !overwrite) throw new FoliraException("overwrite_required", "Same-copy revision requires overwrite=true.", "Set overwrite=true and expectedRevision, or provide a distinct outputPath.");
-            if (overwrite && !same) throw new ArgumentException("Overwrite is supported only for revision-checked same-copy edits");
+            if (overwrite && !same) throw new InputException("overwrite is allowed only when outputPath is the source path itself (a revision-checked same-copy edit).");
             using var parent = PathGuard.Open(Path.GetDirectoryName(destination)!, true);
             if (!same && File.Exists(destination)) throw new FoliraException("output_exists", "Output exists; publication never replaces an unrelated file.", "Choose a new output path.");
             artifacts = new ArtifactLease(policy, Path.GetDirectoryName(destination));

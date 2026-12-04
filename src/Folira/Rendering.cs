@@ -46,10 +46,10 @@ public sealed class RenderService : IDisposable
     void Invalidate(SourceLease source) { foreach (var old in entries.Where(e => e.Source.Equals(source.Path, StringComparison.OrdinalIgnoreCase) && e.Revision != source.Revision).ToArray()) Remove(old); }
     static string HashFile(string path) { using var guard = PathGuard.Open(path, false); using var stream = PathGuard.OpenRead(path); return "sha256:" + Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(); }
     static void CheckArtifact(string path, string revision) { if (HashFile(path) != revision) throw Error("artifact_changed", "A cached artifact changed on disk; its contents cannot be returned."); }
-    static void Pages(int[] pages) { if (pages is null || pages.Length is < 1 or > 8 || pages.Any(p => p < 1) || pages.Distinct().Count() != pages.Length) throw new ArgumentException("Select 1..8 distinct explicit 1-based page numbers."); }
+    static void Pages(int[] pages) { if (pages is null || pages.Length is < 1 or > 8 || pages.Any(p => p < 1) || pages.Distinct().Count() != pages.Length) throw new InputException("pages must list 1..8 distinct 1-based page numbers."); }
     static void ExcelSelection(string? sheet, string? range)
     {
-        if (string.IsNullOrWhiteSpace(sheet) || sheet.Length > 128 || string.IsNullOrWhiteSpace(range)) throw new ArgumentException("Excel requires an explicit worksheet name and range.");
+        if (string.IsNullOrWhiteSpace(sheet) || sheet.Length > 128 || string.IsNullOrWhiteSpace(range)) throw new InputException("A workbook needs sheet (1..128 characters) and range.");
         // Any rectangle inside the sheet, at most 10000 cells. Deep selections are isolated
         // in the worker because export cost grows with populated rows above the print area.
         NativeRenderSelection.Validate(range);
@@ -174,7 +174,7 @@ public sealed class RenderService : IDisposable
     public async Task<object> RenderPages(string path, int[] pages, int width, int height, string? expected, CancellationToken ct)
     {
         Pages(pages); Pdf.Dimensions(width, height);
-        if (Path.GetExtension(path).ToLowerInvariant() is not (".docx" or ".pdf")) throw new ArgumentException("render_pages accepts .docx/.pdf; Excel uses render_range.");
+        string pagesExtension = Path.GetExtension(path).ToLowerInvariant(); if (pagesExtension == ".xlsx") throw new InputException("render_pages accepts .docx and .pdf.", "Render a workbook with render_range."); if (pagesExtension is not (".docx" or ".pdf")) throw Contract.UnsupportedFormat(path, ".docx and .pdf");
         await lane.WaitAsync(ct);
         try
         {
@@ -199,7 +199,7 @@ public sealed class RenderService : IDisposable
     }
     public async Task<(object Metadata, byte[] Bytes)> Retrieve(string id, string? expected, CancellationToken ct)
     {
-        if (!Guid.TryParseExact(id, "N", out _)) throw new ArgumentException("Use a server-local artifact ID, not a path.");
+        if (!Guid.TryParseExact(id, "N", out _)) throw new InputException("Use the artifact ID returned by a render tool, not a path.");
         await lane.WaitAsync(ct);
         try
         {
@@ -225,8 +225,8 @@ public sealed class RenderService : IDisposable
     }
     public async Task<object> Export(string path, string outputPath, string? sheet, string? range, string? expected, CancellationToken ct)
     {
-        string ext = Path.GetExtension(path).ToLowerInvariant(); if (ext is not (".xlsx" or ".docx")) throw new ArgumentException("Native export accepts .xlsx/.docx.");
-        if (ext == ".xlsx") ExcelSelection(sheet, range); else if (sheet is not null || range is not null) throw new ArgumentException("Word export does not accept Excel selections.");
+        string ext = Path.GetExtension(path).ToLowerInvariant(); if (ext is not (".xlsx" or ".docx")) throw Contract.UnsupportedFormat(path, ".xlsx and .docx");
+        if (ext == ".xlsx") ExcelSelection(sheet, range); else if (sheet is not null || range is not null) throw new InputException("sheet and range apply only to .xlsx; omit them for a .docx export.");
         string destination = policy.Authorize(outputPath); ReadingPackage.Kind(destination, ".pdf");
         await lane.WaitAsync(ct);
         try

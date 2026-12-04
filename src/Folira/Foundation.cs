@@ -13,8 +13,28 @@ public sealed class FoliraException(string code, string message, string action) 
     public string Action { get; } = action;
 }
 
+// A request mistake whose message Folira wrote itself: it names the argument and what it
+// accepts, so it is returned to the caller. Any other ArgumentException (framework or library)
+// keeps the generic invalid_input text, because its message is not ours to vouch for.
+public sealed class InputException(string message, string? action = null) : ArgumentException(message)
+{
+    public const string DefaultAction = "Correct the named argument; capabilities lists allowed values and limits.";
+    public string Action { get; } = action ?? DefaultAction;
+}
+
 public static class Contract
 {
+    internal static FoliraException UnsupportedFormat(string path, string supported)
+    {
+        string extension = Path.GetExtension(path).ToLowerInvariant();
+        string named = extension.Length is > 0 and <= 16 ? extension : "This file type";
+        string hint = extension is ".xls" or ".xlsm" or ".xlsb" or ".csv" or ".htm" or ".html"
+            ? "Open it in Excel and save it as an Excel Workbook (.xlsx), then retry; files exported as .xls are often HTML tables or legacy binary workbooks."
+            : extension is ".doc" or ".docm" or ".rtf" or ".odt"
+                ? "Open it in Word and save it as a Word Document (.docx), then retry."
+                : "Save the document as .xlsx or .docx, then retry.";
+        return new FoliraException("unsupported_format", $"{named} is not supported here; this tool accepts {supported}.", hint);
+    }
     public const int MaxJsonBytes = 512_000;
     public const long DefaultMaxSourceBytes = 128_000_000;
     internal static void CheckSourceSize(long length, long limit)
@@ -32,7 +52,8 @@ public static class Contract
             {
                 FileNotFoundException or DirectoryNotFoundException => ("file_not_found", "The requested saved file does not exist.", "Choose an existing file inside a configured root."),
                 UnauthorizedAccessException => ("access_denied", "File access was refused.", "Check root policy and filesystem permissions."),
-                ArgumentException => ("invalid_input", "Input is outside the supported bounds.", "Use .xlsx/.docx, a valid selection, and documented limits."),
+                InputException input => ("invalid_input", input.Message, input.Action),
+                ArgumentException => ("invalid_input", "Input is outside the supported bounds.", "Check argument names, allowed values and limits in capabilities."),
                 InvalidDataException or System.Xml.XmlException => ("invalid_document", "The document package is invalid or exceeds supported limits.", "Use a valid supported document or a smaller selection."),
                 IOException => ("file_busy", "The file could not be read consistently.", "Close conflicting writers and retry."),
                 OperationCanceledException => ("cancelled", "Request cancelled before completion.", "Retry when ready."),
@@ -49,7 +70,7 @@ public static class Contract
     public static void Range(string range)
     {
         var m = Regex.Match(range ?? "", @"^([A-Z]{1,3})([1-9][0-9]{0,6}):([A-Z]{1,3})([1-9][0-9]{0,6})$");
-        if (!m.Success) throw new ArgumentException("Use A1:D10");
+        if (!m.Success) throw new InputException("range must be an uppercase rectangle such as A1:D10.");
         int Col(string s) => s.Aggregate(0, (n, c) => n * 26 + c - 'A' + 1);
         int a = Col(m.Groups[1].Value), b = int.Parse(m.Groups[2].Value), c = Col(m.Groups[3].Value), d = int.Parse(m.Groups[4].Value);
         // Pagination of deep Excel rows is unbounded even for tiny selections (M0 evidence).
@@ -112,13 +133,13 @@ public sealed class FilePolicy
     public SourceLease OpenRenderSource(string path, string? expectedRevision = null)
     {
         path = Authorize(path);
-        if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx" or ".pdf")) throw new ArgumentException("Only .xlsx/.docx/.pdf supported for rendering");
+        if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx" or ".pdf")) throw Contract.UnsupportedFormat(path, ".xlsx, .docx and .pdf");
         return new SourceLease(path, expectedRevision, MaxSourceBytes);
     }
     public SourceLease OpenSource(string path, string? expectedRevision = null)
     {
         path = Authorize(path);
-        if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx")) throw new ArgumentException("Only .xlsx/.docx supported");
+        if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx")) throw Contract.UnsupportedFormat(path, ".xlsx and .docx");
         return new SourceLease(path, expectedRevision, MaxSourceBytes);
     }
 }

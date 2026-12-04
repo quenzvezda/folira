@@ -118,7 +118,7 @@ public static class ReportKinds
     // Unsupported content, limits, unavailable or failed backends and recovery states.
     static readonly HashSet<string> product = new(StringComparer.Ordinal)
     {
-        "unsupported_container", "unsupported_edit", "unsupported_native_content", "unsupported_path_formula",
+        "unsupported_container", "unsupported_format", "unsupported_edit", "unsupported_native_content", "unsupported_path_formula",
         "unsupported_relative_link", "unsupported_structure", "unsupported_volume", "external_relationship",
         "reparse_point", "offline_file", "file_busy", "sheet_not_visible",
         "selection_limit", "item_limit", "output_limit", "scan_limit", "part_limit", "image_limit",
@@ -554,9 +554,9 @@ public sealed class IssueReportStore : IDisposable
     public object RecordAgent(AgentIssue issue, string requestId, string? clientName = null, string? clientVersion = null)
     {
         if (!Categories.Contains(issue.Category))
-            throw new ArgumentException("category must be one of " + string.Join(", ", Categories));
+            throw new InputException("category must be one of " + string.Join(", ", Categories) + ".");
         if (string.IsNullOrWhiteSpace(issue.Attempted))
-            throw new ArgumentException("attempted is required");
+            throw new InputException("attempted is required: say what you tried to do.");
         if (Interlocked.Increment(ref agentReports) > MaxAgentReportsPerProcess)
         {
             Interlocked.Decrement(ref agentReports);

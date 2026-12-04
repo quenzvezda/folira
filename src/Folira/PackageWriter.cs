@@ -17,9 +17,9 @@ public static partial class PackageWriter
     static string N(double value) => value.ToString(CultureInfo.InvariantCulture);
     static XElement E(XNamespace ns, string name, params object?[] content) => new(ns + name, content);
     static XAttribute Attr(XNamespace ns, string name, object value) => new(ns + name, value);
-    static void Require(bool condition, string message) { if (!condition) throw new ArgumentException(message); }
+    static void Require(bool condition, string message) { if (!condition) throw new InputException(message); }
     static void Refuse(string message) => throw new FoliraException("unsupported_edit", message, "Create a supported simple document or copy the original unchanged; no transformed output was published.");
-    static void Text(string? text) { ReadingPackage.TextBound(text); if (text is not null && text.Any(c => c < 32 && c is not ('\t' or '\n' or '\r'))) throw new ArgumentException("Invalid text character"); }
+    static void Text(string? text) { ReadingPackage.TextBound(text); if (text is not null && text.Any(c => c < 32 && c is not ('\t' or '\n' or '\r'))) throw new InputException("Text contains a control character; only tab, line feed and carriage return are allowed."); }
     static void Preset(string preset) => Require(preset is "plain" or "report" or "compact", "Preset must be plain/report/compact");
     static Dictionary<string, byte[]> Package(string? source, bool workbook)
     {
