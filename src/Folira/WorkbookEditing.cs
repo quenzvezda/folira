@@ -206,6 +206,16 @@ public static partial class PackageWriter
                 Refuse("Cell " + (string?)existing.Attribute("r") + " carries cell/value metadata (dynamic array, rich value or data type) that a targeted edit cannot rewrite safely.");
     }
 
+    // A missing cell displays its row's format (customFormat) or else its column's; a new <c>
+    // without s would be General, so it takes that style explicitly.
+    static string? InheritedStyle(XElement worksheet, XElement? row, int column)
+    {
+        if (row?.Attribute("s") is { } rowStyle && (string?)row.Attribute("customFormat") is "1" or "true")
+            return rowStyle.Value;
+        string? style = (string?)worksheet.Element(S + "cols")?.Elements(S + "col").FirstOrDefault(c => (int?)c.Attribute("min") <= column && (int?)c.Attribute("max") >= column)?.Attribute("style");
+        return style is null or "0" ? null : style;
+    }
+
     // A row's spans attribute is an optimization hint; widen it rather than leave it wrong.
     static void WidenSpans(XElement row, int column)
     {

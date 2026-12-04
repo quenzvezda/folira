@@ -51,7 +51,8 @@ public partial class Tools
             match,
             cellFields = "cell uses the compact read_ranges fields; rowContext.cells carry Address/ValueType/Value/Interpretation/FormulaType and header when headerRow is given",
             contextTruncation = "ValueTruncated=true with ValueLength marks a context value shortened to contextChars; rowContext.truncated marks omitted populated cells",
-            matchTruncation = "summary.listed < summary.matchCount with reason max_matches marks matches not listed"
+            matchTruncation = "summary.listed < summary.matchCount with reason max_matches marks matches not listed",
+            replaceableCount = "summary.replaceableCount counts the matches replace_values would change with the same match mode: stored text constants matched on their value (not numbers, dates, interpretations or formula caches)"
         });
     }
 }

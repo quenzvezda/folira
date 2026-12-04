@@ -152,6 +152,7 @@ public static partial class ExcelEditingVerification
                 evidence["replaceValues"] = await ReplaceValuesChecks(directory, tools);
                 evidence["rules"] = await RulesChecks(directory, tools);
                 evidence["followups"] = FollowupChecks(directory, tools);
+                evidence["review"] = ReviewChecks(directory);
             }
             await ProtocolChecks(directory);
         }

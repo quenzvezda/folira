@@ -71,7 +71,7 @@ public static partial class PackageWriter
             throw new FoliraException("count_mismatch",
                 $"{found.Count} cells match, but expectedCount is {expectedCount}; nothing was replaced. First matches: " +
                 string.Join("; ", found.Take(20).Select(f => f.Sheet + "!" + f.Address)) + (found.Count > 20 ? "; ..." : "") + ".",
-                "Check the matches with search_values (same match mode), then retry with the actual count or narrower sheets/ranges.");
+                "Count with search_values (same match mode and sheets): the sum of its summary replaceableCount values is the count to expect; then retry with that count or narrower sheets/ranges.");
         RefuseRichText(source, found);
         var input = new WorkbookInput([.. found.GroupBy(f => f.Sheet, StringComparer.Ordinal).Select(g => new SheetInput(g.Key, [.. g.Select(f => new CellInput(f.Address, text: f.After))]))]);
         Require(input.sheets.Length <= 20, "Replacements span more than 20 sheets; narrow the sheets");

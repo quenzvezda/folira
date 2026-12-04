@@ -38,7 +38,7 @@ public sealed partial class WorkbookReader
             ct.ThrowIfCancellationRequested();
             string part = Sheet(sheet).Part;
             var headers = headerRow is int h ? SearchHeaders(sheet, h, ct) : null;
-            int count = 0;
+            int count = 0, replaceable = 0;
             long buffered = 0;
             List<object>? buffer = [];
             foreach (var row in Rows(sheet, ct))
@@ -48,6 +48,8 @@ public sealed partial class WorkbookReader
                     if (on is null)
                         continue;
                     count++;
+                    if (Replaceable(cell, on))
+                        replaceable++;
                     if (buffer is null || count > remaining)
                         continue;
                     buffered += (cell.Value?.Length ?? 0) + (cell.RawValue?.Length ?? 0) + (cell.Formula?.Length ?? 0) + (long)(contextCells + 1) * contextChars;
@@ -64,6 +66,7 @@ public sealed partial class WorkbookReader
                 sheet,
                 summary = true,
                 matchCount = count,
+                replaceableCount = replaceable,
                 listed,
                 truncated = listed < count,
                 reason = listed < count ? "max_matches" : null,
@@ -124,15 +127,19 @@ public sealed partial class WorkbookReader
             ct.ThrowIfCancellationRequested();
             string part = Sheet(sheet).Part;
             var headers = headerRow is int h ? SearchHeaders(sheet, h, ct) : null;
-            int count = 0;
+            int count = 0, replaceable = 0;
             foreach (var row in Rows(sheet, ct))
+            {
                 count += row.Cells.Count(c => MatchedOn(c, query, match) is not null);
+                replaceable += row.Cells.Count(c => Replaceable(c, MatchedOn(c, query, match)));
+            }
             int listed = Math.Min(count, remaining);
             yield return new
             {
                 sheet,
                 summary = true,
                 matchCount = count,
+                replaceableCount = replaceable,
                 listed,
                 truncated = listed < count,
                 reason = listed < count ? "max_matches" : null,
@@ -171,6 +178,9 @@ public sealed partial class WorkbookReader
             }
         }
     }
+
+    // The cells replace_values would change: stored text constants matched on their value.
+    static bool Replaceable(StoredCell cell, string? on) => on == "value" && cell.ValueType == "string" && cell.FormulaType is null;
 
     static string? MatchedOn(StoredCell cell, string query, string match)
     {
