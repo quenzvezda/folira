@@ -202,6 +202,23 @@ The Inno Setup installer is in development. The installer targets per-user insta
 
 Required pilot sequence: inspect current state/back up affected settings; install; check Windows app entry and GUI/doctor; register and use MCP from a new ordinary project/Code desktop session; upgrade/repair; uninstall through Windows Apps; verify owned app/registration removal plus unchanged documents/checkpoints/unrelated MCP settings; reinstall and repeat a small read/edit/render smoke. Repeat registration/use/removal checks separately for Claude Code, Codex and Antigravity, including a multi-client installation and a missing/unselected-client case. Keep version/hash and before/after evidence. A failed/cancelled install/update must leave a recoverable state.
 
+## M9 - HTML-based Word exports and targeted text search (planned)
+
+In a reported field test, `read_word` and `read_document` returned `invalid_input` for an HTML export saved with a `.doc` extension. Static HTML inspection and a Word-converted `.docx` copy agreed on the sampled table contents. The copy provided row and cell locators, but scanning its 49 blocks returned about 160 KB of block data. Layout parity was outside the comparison, and the source hash was unchanged.
+
+Work:
+
+- Detect the document format from file contents. Read paragraphs and tables in HTML-based `.doc` exports directly with a bounded static parser. Keep this scope read-only and keep legacy binary `.doc` in deferred scope.
+- Distinguish unsupported or unrecognized formats from invalid tool parameters. Include the detected format when known and identify the expected range for invalid parameters, including the one-based `startBlock`.
+- Add bounded text search for `.docx` and supported HTML-based `.doc` exports. Return matching blocks with locators and include the containing row and matched cell locator for table hits. Provide continuation when results exceed the response limit.
+
+Acceptance:
+
+- A synthetic HTML export saved as `.doc` yields the expected table labels, detail rows, numeric values, and rating without Word or conversion. Reading and searching leave the source hash unchanged.
+- Fixtures with scripts and external resources verify that the parser executes no code and fetches no external content.
+- An unsupported binary `.doc` reports its detected container when recognizable. A valid `.docx` read with `startBlock: 0` identifies `startBlock` and says indexing starts at 1.
+- Searching a heading and two table labels in representative HTML and `.docx` fixtures returns the expected heading and table rows with resolvable locators. Results stay within response limits and can be continued without scanning full block output in the client.
+
 ## Release progression
 
 - **Technical preview:** M0-M1. Integration and diagnostics only.
