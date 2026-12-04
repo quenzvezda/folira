@@ -31,9 +31,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # global.json pins the SDK with rollForward disabled. The .NET runtime and
-      # apphost packs (FoliraRuntimeVersion) are restored from NuGet, so the
-      # runtimes preinstalled on the image do not matter.
+      # global.json pins the SDK with rollForward disabled. The pinned runtime and
+      # apphost packs (FoliraRuntimeVersion) come from the packs directory of the
+      # .NET installation when it already holds that version, as on hosted images,
+      # and are downloaded from NuGet otherwise; build.ps1 records which source was
+      # used (see scripts/dependency-inventory.ps1 and CONTRIBUTING.md).
       - name: Install .NET SDK from global.json
         uses: actions/setup-dotnet@v5
         with:
