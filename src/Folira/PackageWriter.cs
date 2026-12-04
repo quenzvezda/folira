@@ -434,10 +434,7 @@ public static partial class PackageWriter
         }
         if (input is not null)
         {
-            var styleDocument = parts.ContainsKey("word/styles.xml") ? Get(parts, "word/styles.xml") : Doc(E(W, "styles"));
-            foreach (var style in WordStyles(input.preset).Root!.Elements())
-                if (!styleDocument.Root!.Elements(W + "style").Any(e => (string?)e.Attribute(W + "styleId") == (string?)style.Attribute(W + "styleId"))) styleDocument.Root.Add(new XElement(style));
-            Put(parts, "word/styles.xml", styleDocument); AddRel(rels, "styles", "styles.xml"); Content(parts, "word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
+            author.StyleIds = MergeWordStyles(parts, rels, input.preset);
             if (input.marginInches is not null || source is null)
             {
                 int margin = (int)Math.Round((input.marginInches ?? 1) * 1440);
@@ -496,6 +493,8 @@ public static partial class PackageWriter
         XDocument? numbering;
         int? bullets, numbers;
         int imageCount, tableCells, textCharacters;
+        // Folira style ids (Title, HeadingN) mapped to the document's own ids for those styles.
+        public Dictionary<string, string> StyleIds { get; set; } = [];
         public XElement Block(WordBlock block)
         {
             ArgumentNullException.ThrowIfNull(block); Text(block.text); textCharacters += block.text?.Length ?? 0; textCharacters += ValidateRuns(block); Require(textCharacters <= 1_000_000, "Word request text max1million characters");
@@ -525,6 +524,7 @@ public static partial class PackageWriter
             Require(block.text is not null || block.runs is not null, "Text or runs required for text blocks");
             Require(block.level is >= 1 and <= 6, "Heading/list level1..6");
             string? paragraphStyle = block.type == "title" ? "Title" : block.type == "heading" ? "Heading" + block.level : null;
+            if (paragraphStyle is not null) paragraphStyle = StyleIds.GetValueOrDefault(paragraphStyle, paragraphStyle);
             var paragraph = block.runs is null ? Paragraph(block.text!, paragraphStyle) : RunParagraph(block.runs, paragraphStyle, rels);
             if (block.type == "heading") paragraph.Element(W + "pPr")!.Add(E(W, "outlineLvl", Attr(W, "val", block.level - 1)));
             if (block.type is "bullet" or "numbered")

@@ -113,15 +113,7 @@ public static partial class PackageWriter
 
         var authored = edits.SelectMany(e => e.replacement is null ? e.blocks ?? [] : [e.replacement]).ToArray();
         if (authored.Any(b => b?.type is "title" or "heading"))
-        {
-            var styles = parts.ContainsKey("word/styles.xml") ? Get(parts, "word/styles.xml") : Doc(E(W, "styles"));
-            foreach (var style in WordStyles("report").Root!.Elements())
-                if (!styles.Root!.Elements(W + "style").Any(e => (string?)e.Attribute(W + "styleId") == (string?)style.Attribute(W + "styleId")))
-                    styles.Root.Add(new XElement(style));
-            Put(parts, "word/styles.xml", styles);
-            AddRel(rels, "styles", "styles.xml");
-            Content(parts, "word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
-        }
+            author.StyleIds = MergeWordStyles(parts, rels, "report");
 
         // Insertions are placed relative to the original anchor elements, so positions
         // never shift between edits. Several insertions on the same side of one anchor
@@ -173,6 +165,54 @@ public static partial class PackageWriter
         foreach (var cell in touchedCells)
             if (CellBlocks(cell).LastOrDefault()?.Name != W + "p")
                 throw InvalidWordInput("A table cell must keep at least one paragraph and end with a paragraph; the requested edits would leave a cell without one.");
+    }
+
+    /// <summary>
+    /// Adds the preset paragraph styles a document lacks and maps each preset id to the
+    /// document's style for it. A style is matched by its name (case-insensitive, so the
+    /// built-in "heading 1" of a German document saved as "berschrift1" is found), then by
+    /// id; the preset Normal also matches the document's default paragraph style. Added
+    /// styles never become a second default and are based on the document's own Normal.
+    /// </summary>
+    static Dictionary<string, string> MergeWordStyles(Dictionary<string, byte[]> parts, XDocument rels, string preset)
+    {
+        var styles = parts.ContainsKey("word/styles.xml") ? Get(parts, "word/styles.xml") : Doc(E(W, "styles"));
+        static bool Default(XElement style) => (string?)style.Attribute(W + "default") is "1" or "true" or "on";
+        var paragraphStyles = styles.Root!.Elements(W + "style").Where(s => ((string?)s.Attribute(W + "type") ?? "paragraph") == "paragraph").ToList();
+        bool hasDefault = paragraphStyles.Any(Default);
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var style in WordStyles(preset).Root!.Elements())
+        {
+            string id = (string)style.Attribute(W + "styleId")!;
+            string name = (string)style.Element(W + "name")!.Attribute(W + "val")!;
+            var existing = paragraphStyles.FirstOrDefault(s => string.Equals((string?)s.Element(W + "name")?.Attribute(W + "val"), name, StringComparison.OrdinalIgnoreCase))
+                ?? paragraphStyles.FirstOrDefault(s => (string?)s.Attribute(W + "styleId") == id)
+                ?? (Default(style) ? paragraphStyles.FirstOrDefault(Default) : null);
+            if (existing is not null)
+            {
+                map[id] = (string?)existing.Attribute(W + "styleId") ?? id;
+                continue;
+            }
+            // A character or table style may already use the id.
+            string newId = id;
+            for (int i = 1; styles.Root.Elements(W + "style").Any(s => (string?)s.Attribute(W + "styleId") == newId); i++)
+                newId = id + "Folira" + i;
+            var copy = new XElement(style);
+            copy.SetAttributeValue(W + "styleId", newId);
+            if (hasDefault)
+                copy.Attribute(W + "default")?.Remove();
+            foreach (var reference in copy.Elements(W + "basedOn").Concat(copy.Elements(W + "next")))
+                if (map.TryGetValue((string)reference.Attribute(W + "val")!, out var mapped))
+                    reference.SetAttributeValue(W + "val", mapped);
+            styles.Root.Add(copy);
+            paragraphStyles.Add(copy);
+            hasDefault |= Default(copy);
+            map[id] = newId;
+        }
+        Put(parts, "word/styles.xml", styles);
+        AddRel(rels, "styles", "styles.xml");
+        Content(parts, "word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
+        return map;
     }
 
     static WordTarget ResolveTarget(XElement[] topLevel, string? locator, int index)
