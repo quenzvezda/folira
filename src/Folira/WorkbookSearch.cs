@@ -148,19 +148,16 @@ public sealed partial class WorkbookReader
     public IEnumerable<object> Comments(string sheet, CancellationToken ct)
     {
         var info = Sheet(sheet);
-        foreach (var rel in Relationships(zip, info.Part))
+        var relationships = Relationships(zip, info.Part);
+        var threads = ReadThreadedComments(sheet, info.Part, relationships, ct);
+        foreach (var rel in relationships)
         {
             ct.ThrowIfCancellationRequested();
             string type = (string?)rel.Attribute("Type") ?? "";
-            if (type.EndsWith("/threadedComment", StringComparison.Ordinal) || type.EndsWith("/threadedComments", StringComparison.Ordinal))
+            if (IsThreadedRelationship(type))
             {
-                yield return new
-                {
-                    sheet,
-                    type = "threaded_comment",
-                    supported = false,
-                    reason = "Threaded conversation/person resolution is outside this reader; not treated as legacy notes."
-                };
+                foreach (var item in threads.Items(rel))
+                    yield return item;
                 continue;
             }
             if (!type.EndsWith("/comments", StringComparison.Ordinal))
@@ -173,6 +170,9 @@ public sealed partial class WorkbookReader
                 string address = (string?)comment.Attribute("ref") ?? throw new InvalidDataException("Note cell missing");
                 Address(address);
                 int author = (int?)comment.Attribute("authorId") ?? -1;
+                string? authorName = author >= 0 && author < authors.Length ? authors[author] : null;
+                if (threads.IsPlaceholder(comment, authorName, address))
+                    continue;
                 string text = Text(comment.Descendants(S + "t"));
                 TextBound(text);
                 yield return new
@@ -182,7 +182,7 @@ public sealed partial class WorkbookReader
                     locator = part + "#" + address,
                     type = "legacy_note",
                     supported = true,
-                    author = author >= 0 && author < authors.Length ? authors[author] : null,
+                    author = authorName,
                     text,
                     semantics = "legacy Excel comment (note); rich text flattened; not a threaded conversation"
                 };
@@ -230,11 +230,14 @@ public sealed partial class WorkbookReader
                 var rr = rc.GetValueOrDefault(ra) ?? Blank(ra);
                 object Signature(StoredCell cell) => mode switch
                 {
-                    "formula" => new { cell.Formula, cell.FormulaType, cell.FormulaReference, cell.SharedFormulaIndex },
+                    "formula" => FormulaSignature(cell),
                     "raw" => new { cell.RawValue, cell.ValueType, cell.NumberFormat },
                     _ => ValueSignature(cell)
                 };
-                if (JsonSerializer.Serialize(Signature(l)) != JsonSerializer.Serialize(Signature(rr)))
+                bool different = JsonSerializer.Serialize(Signature(l)) != JsonSerializer.Serialize(Signature(rr));
+                if (different && mode == "formula")
+                    yield return FormulaDifference(left, a, la, l, right, b, ra, rr);
+                else if (different)
                     yield return new
                     {
                         left = new

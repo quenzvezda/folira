@@ -6,12 +6,12 @@ using System.Text.Json;
 
 namespace Folira;
 
-public static class NativeExcelWorker
+public static partial class NativeExcelWorker
 {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     static readonly JsonSerializerOptions compact = new();
     static string? activeCommandId;
-    static void Reply(object value) { var node = JsonSerializer.SerializeToNode(value, compact)!.AsObject(); if (activeCommandId is not null) node["commandId"] = activeCommandId; string json = node.ToJsonString(); if (System.Text.Encoding.UTF8.GetByteCount(json) > Contract.MaxJsonBytes) json = JsonSerializer.Serialize(new { success = false, code = "output_limit", commandId = activeCommandId }); Console.WriteLine(json); Console.Out.Flush(); }
+    static void Reply(object value) { var node = JsonSerializer.SerializeToNode(value, compact)!.AsObject(); if (activeCommandId is not null) node["commandId"] = activeCommandId; string json = node.ToJsonString(); if (System.Text.Encoding.UTF8.GetByteCount(json) > NativeReadLimits.MaxWorkerLineBytes) json = JsonSerializer.Serialize(new { success = false, code = "output_limit", commandId = activeCommandId }); Console.WriteLine(json); Console.Out.Flush(); }
     public static int Run(string[] args)
     {
         int result = 1;
@@ -95,6 +95,11 @@ public static class NativeExcelWorker
                     {
                         if (books.Remove(path, out var existing)) { ((dynamic)existing).Close(false); Release(existing); }
                         Reply(new { success = true }); continue;
+                    }
+                    if (operation == "restructure")
+                    {
+                        Reply(Restructure((object)app, path, request, books, identity!, ref stage));
+                        continue;
                     }
                     bool recalc = operation == "recalculate";
                     var clock = Stopwatch.StartNew(); bool reused = books.TryGetValue(path, out object? book);

@@ -9,9 +9,15 @@ public static class Office
 {
     [DllImport("user32.dll")]
     static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
-    public static ProcessStartInfo StartInfo(params string[] args)
+    // The executable that hosts serve and the Office workers: this process by default. The
+    // separate verification host points it at the real folira.exe, so in-process checks still
+    // start the product binary for servers and workers.
+    internal static string ProductExecutable { get; set; } = Environment.ProcessPath!;
+
+    public static ProcessStartInfo StartInfo(params string[] args) => StartInfo(ProductExecutable, args);
+
+    static ProcessStartInfo StartInfo(string exe, string[] args)
     {
-        var exe = Environment.ProcessPath!;
         var p = new ProcessStartInfo(exe)
         {
             UseShellExecute = false,
@@ -20,7 +26,7 @@ public static class Office
             RedirectStandardError = true
         };
         if (Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-            p.ArgumentList.Add(typeof(Program).Assembly.Location);
+            p.ArgumentList.Add(System.Reflection.Assembly.GetEntryAssembly()!.Location);
         foreach (var arg in args)
             p.ArgumentList.Add(arg);
         return p;
@@ -37,6 +43,7 @@ public static class Office
     {
         requestId ??= Guid.NewGuid().ToString("N");
         string Failure(string code, bool running = false, int? pid = null) => JsonSerializer.Serialize(new { success = false, requestId, code, workMayStillBeRunning = running, resourcesRetained = running && pid.HasValue && onLateCompletion is not null, workerPid = pid, state = code == "cleanup_unknown" ? "quarantined-cleanup-unknown" : running ? "quarantined-until-worker-exit" : "stopped-or-not-started" });
+        if (!testWorker) { LongPath.RequireOfficeStage(input); LongPath.RequireOfficeStage(output); }
         if (!testWorker && (Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1" || Type.GetTypeFromProgID(kind == "excel" ? "Excel.Application" : "Word.Application") is null))
         {
             return Failure("backend_unavailable");
@@ -47,9 +54,12 @@ public static class Office
         // Quarantine can change between the first check and acquiring the shared lane.
         if (NativeQuarantined) { Lane.Release(); return Failure("cleanup_unknown", true); }
         Process? process = null;
+        if (!testWorker) NativeProgress.Report("Starting Office for the PDF export");
         try
         {
-            process = Process.Start(testWorker ? StartInfo("test-worker", input) : StartInfo("office-worker", kind, input, output, range, renderPlan is null ? (encryptedFixture ? "encrypted-fixture" : benchmark ? "benchmark" : "render") : "general", requestId, JsonSerializer.Serialize(renderPlan)))!;
+            // Lifecycle fault tests (testWorker) use the fake worker of the verification host
+            // that runs them; folira.exe itself has no fake legacy worker command.
+            process = Process.Start(testWorker ? StartInfo(Environment.ProcessPath!, ["test-worker", input]) : StartInfo("office-worker", kind, input, output, range, renderPlan is null ? (encryptedFixture ? "encrypted-fixture" : benchmark ? "benchmark" : "render") : "general", requestId, JsonSerializer.Serialize(renderPlan)))!;
         }
         catch { Lane.Release(); throw; }
         int workerPid = process.Id;
@@ -154,6 +164,7 @@ public static class Office
         int? sourcePageCount = null;
         dynamic? wordOptions = null;
         bool? previousUpdateLinks = null, previousPrintLinks = null, previousPrintFields = null;
+        object? previousStaleFormat = null;
         var before = Process.GetProcesses().Select(p =>
         {
             using (p)
@@ -228,12 +239,19 @@ public static class Office
                     dynamic sheets = Keep((object)document.Worksheets);
                     dynamic sheet = Keep((object)(plan is null ? sheets[1] : sheets[plan.sheet!]));
                     if (plan is not null && (int)sheet.Visible != -1) throw new FoliraException("sheet_not_visible", "Hidden sheets cannot be printed without changing visibility.", "Choose a visible worksheet.");
-                    if (args[4] != "benchmark") Contract.Range(args[3]);
-                    if (!Regex.IsMatch(args[3], @"^[A-Z]{1,3}[1-9][0-9]{0,5}:[A-Z]{1,3}[1-9][0-9]{0,5}$"))
+                    if (plan is not null) NativeRenderSelection.Validate(args[3]);
+                    else if (args[4] != "benchmark") Contract.Range(args[3]);
+                    if (!Regex.IsMatch(args[3], @"^[A-Z]{1,3}[1-9][0-9]{0,6}:[A-Z]{1,3}[1-9][0-9]{0,6}$"))
                         throw new ArgumentException("Range must be a bounded A1:B10 rectangle");
                     dynamic range = Keep((object)sheet.Range[args[3]]);
                     if ((double)range.CountLarge > 10000)
                         throw new ArgumentException("Render limit 10000 cells");
+                    object? isolatedValues = null;
+                    if (plan is not null && NativeRenderSelection.Isolated(args[3]))
+                    {
+                        isolatedValues = range.Value2;
+                        NativeRenderSelection.Isolate((object)app, (object)sheet, args[3], refs, ref previousStaleFormat);
+                    }
                     for (int i = 0; i < (plan is null ? 5 : 0); i++)
                     {
                         var reading = Stopwatch.StartNew();
@@ -259,10 +277,24 @@ public static class Office
                     setup.Zoom = false;
                     setup.FitToPagesWide = 1;
                     setup.FitToPagesTall = 1;
+                    if (plan is not null)
+                    {
+                        // Too tall for one page at Excel's 10% minimum zoom: keep one page
+                        // wide and paginate down instead of overflowing at minimum scale.
+                        // If Excel cannot report pages, keep the previous fit-to-one-page setup.
+                        try
+                        {
+                            dynamic pages = Keep((object)setup.Pages);
+                            if ((int)pages.Count > 1) setup.FitToPagesTall = false;
+                        }
+                        catch (COMException) { }
+                    }
                     var exporting = Stopwatch.StartNew();
                     if (plan is null) sheet.ExportAsFixedFormat(0, output, 0, true, false, 1, 1, false);
                     else sheet.ExportAsFixedFormat(0, output, 0, true, false);
                     exportMs = exporting.Elapsed.TotalMilliseconds;
+                    if (isolatedValues is not null && !NativeRenderSelection.SameValues(isolatedValues, (object)range.Value2))
+                        throw new FoliraException("isolation_changed_values", "Selection values changed while isolating a deep selection; no preview is returned.", "Render a selection that starts within the first 200 rows.");
                 }
             }
             else
@@ -350,6 +382,7 @@ public static class Office
                     if (previousAlerts is not null) app.DisplayAlerts = previousAlerts;
                     if (previousAsk is not null) app.AskToUpdateLinks = previousAsk;
                     if (previousEvents is not null) app.EnableEvents = previousEvents;
+                    if (previousStaleFormat is not null) NativeRenderSelection.RestoreStaleFormatting((object)app, previousStaleFormat);
                 }
                 catch { success = false; error = "Restore Office settings failed"; }
 

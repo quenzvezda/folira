@@ -1,3 +1,4 @@
+using ModelContextProtocol;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
@@ -49,9 +50,9 @@ public sealed class RenderService : IDisposable
     static void ExcelSelection(string? sheet, string? range)
     {
         if (string.IsNullOrWhiteSpace(sheet) || sheet.Length > 128 || string.IsNullOrWhiteSpace(range)) throw new ArgumentException("Excel requires an explicit worksheet name and range.");
-        // Absolute bounds are intentional. FitToPagesWide/Tall does not prevent Excel
-        // from paginating through preceding deep rows (the M0 hang fixture).
-        Contract.Range(range);
+        // Any rectangle inside the sheet, at most 10000 cells. Deep selections are isolated
+        // in the worker because export cost grows with populated rows above the print area.
+        NativeRenderSelection.Validate(range);
     }
     public static void Preflight(string path, bool excel)
     {
@@ -64,7 +65,8 @@ public sealed class RenderService : IDisposable
         foreach (var part in zip.Entries.Where(e => e.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)))
         {
             var xml = ReadingPackage.Load(zip, part.FullName);
-            if (xml.Descendants(ReadingPackage.P + "Relationship").Any(r => string.Equals((string?)r.Attribute("TargetMode"), "External", StringComparison.OrdinalIgnoreCase))) throw Error("unsupported_native_content", "Native rendering refuses all external relationships, including linked images, templates and workbooks.");
+            // Word web hyperlinks (the class edit_word writes) are navigational: Word does not fetch them on open, print or PDF export.
+            if (xml.Descendants(ReadingPackage.P + "Relationship").Any(r => string.Equals((string?)r.Attribute("TargetMode"), "External", StringComparison.OrdinalIgnoreCase) && (excel || !PackageWriter.IsWordWebHyperlink(zip, part.FullName, r)))) throw Error("unsupported_native_content", "Native rendering refuses external relationships other than Word http/https/mailto hyperlinks, including linked images, templates and workbooks.");
         }
         if (excel) return;
         foreach (var part in zip.Entries.Where(e => e.FullName.StartsWith("word/", StringComparison.Ordinal) && e.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)))
@@ -98,7 +100,8 @@ public sealed class RenderService : IDisposable
         {
             string pdf = Path.Combine(artifacts.DirectoryPath, extension == ".pdf" ? "source.pdf" : "preview.pdf");
             object? native = null;
-            string method = extension == ".pdf" ? "local PDF → Windows.Data.Pdf; explicit selected pages" : excel ? "native selected worksheet print area, fit to one PDF page → Windows.Data.Pdf; print layout including page margins; not an exact pixel crop" : "native complete Word print-layout PDF → Windows.Data.Pdf; explicit selected pages";
+            string method = extension == ".pdf" ? "local PDF → Windows.Data.Pdf; explicit selected pages" : excel ? "native selected worksheet print area, fit to one PDF page (one page wide and paginated down when Excel cannot fit it at 10% minimum zoom) → Windows.Data.Pdf; print layout including page margins; not an exact pixel crop" : "native complete Word print-layout PDF → Windows.Data.Pdf; explicit selected pages";
+            if (excel && NativeRenderSelection.Isolated(range)) method += "; " + NativeRenderSelection.IsolationMethod;
             var pdfSource = entries.LastOrDefault(e => e.Source.Equals(source.Path, StringComparison.OrdinalIgnoreCase) && e.Revision == source.Revision && e.Sheet == sheet && e.Range == range);
             bool pdfReused = false;
             if (pdfSource is not null)
@@ -122,6 +125,7 @@ public sealed class RenderService : IDisposable
             else if (pdfSource is null)
             {
                 Preflight(source.Path, excel);
+                NativeProgress.Report("Staging a read-only snapshot");
                 string snapshot = Path.Combine(artifacts.DirectoryPath, "source" + extension);
                 using (var copy = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { source.Stream.Position = 0; await source.Stream.CopyToAsync(copy, ct); }
                 SourceLease? snapshotLease = new SourceLease(snapshot, source.Revision, policy.MaxSourceBytes);
@@ -145,8 +149,8 @@ public sealed class RenderService : IDisposable
             }
             source.Verify(); ct.ThrowIfCancellationRequested();
             using var pdfLease = new SourceLease(pdf, null);
+            if (pages.Length > 0) NativeProgress.Report("Rasterizing the selected pages");
             var raster = await Pdf.RenderSelectedAsync(pdf, artifacts!.DirectoryPath, pages, width, height, ct);
-            if (excel && raster.PageCount != 1) throw Error("unexpected_page_count", "Bounded Excel print-area export produced multiple pages; no page is silently dropped.");
             var images = raster.Images.Select((image, i) => new Preview(Guid.NewGuid().ToString("N"), image.Path, HashFile(image.Path), pages[i], image.Width, image.Height, new FileInfo(image.Path).Length)).ToArray();
             pdfLease.Verify(); source.Verify(); ct.ThrowIfCancellationRequested(); ObjectDisposedException.ThrowIf(disposed, this);
             long bytes = pdfLease.Stream.Length + images.Sum(i => i.Bytes);
@@ -180,15 +184,16 @@ public sealed class RenderService : IDisposable
         }
         finally { if (disposed) ClearCore(); lane.Release(); }
     }
-    public async Task<object> RenderRange(string path, string sheet, string range, int width, int height, string? expected, CancellationToken ct)
+    public async Task<object> RenderRange(string path, string sheet, string range, int width, int height, string? expected, CancellationToken ct, int[]? pages = null)
     {
-        ReadingPackage.Kind(path, ".xlsx"); ExcelSelection(sheet, range); Pdf.Dimensions(width, height);
+        pages ??= [1];
+        ReadingPackage.Kind(path, ".xlsx"); ExcelSelection(sheet, range); Pages(pages); Pdf.Dimensions(width, height);
         await lane.WaitAsync(ct);
         try
         {
             Ready(); using var source = policy.OpenRenderSource(path, expected);
-            string key = JsonSerializer.Serialize(new { source.Path, source.Revision, sheet, range, pages = new[] { 1 }, width, height }); var previous = entries.FirstOrDefault(e => e.Key == key);
-            var entry = await Prepare(source, sheet, range, [1], width, height, ct); return Metadata(entry, ReferenceEquals(previous, entry));
+            string key = JsonSerializer.Serialize(new { source.Path, source.Revision, sheet, range, pages, width, height }); var previous = entries.FirstOrDefault(e => e.Key == key);
+            var entry = await Prepare(source, sheet, range, pages, width, height, ct); return Metadata(entry, ReferenceEquals(previous, entry));
         }
         finally { if (disposed) ClearCore(); lane.Release(); }
     }
@@ -235,6 +240,7 @@ public sealed class RenderService : IDisposable
             long outputBytes;
             using (var verify = new SourceLease(staged, entry.PdfRevision)) { verify.Verify(); outputBytes = verify.Stream.Length; }
             source.Verify(); ct.ThrowIfCancellationRequested(); ObjectDisposedException.ThrowIf(disposed, this);
+            NativeProgress.Report("Publishing the PDF");
             File.Move(staged, destination, false);
             // No cancellation point after publication: the returned hash describes the
             // verified bytes moved without overwrite, rather than a false cancelled save.
@@ -259,27 +265,50 @@ public partial class Tools
 {
     readonly RenderService renders = new(policy);
     internal RenderService Renders => renders;
-    [McpServerTool(Name = "render_pages"), Description("Render 1..8 explicit 1-based DOCX/PDF pages to bounded PNG artifacts, preserving requested order. Returns metadata/IDs; retrieve a single image with get_render_artifact. DOCX uses native complete PDF export; direct PDF needs no Office. PNG bounds 64..2400; PDF max32MB; revision-aware cache expires after120s.")]
-    public async Task<CallToolResult> RenderPages(string path, int[] pages, int maxWidth = 1200, int maxHeight = 1600, string? expectedRevision = null, CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "render_pages", Title = "Render document pages",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Render 1..8 explicit 1-based DOCX/PDF pages to bounded PNG artifacts, preserving requested order. Returns metadata/IDs; retrieve a single image with get_render_artifact. DOCX uses native complete PDF export; direct PDF needs no Office. PNG bounds 64..2400; PDF max32MB; revision-aware cache expires after120s.")]
+    public async Task<CallToolResult> RenderPages(string path, int[] pages, int maxWidth = 1200, int maxHeight = 1600, string? expectedRevision = null, CancellationToken cancellationToken = default,
+        IProgress<ProgressNotificationValue>? progress = null)
     {
+        using var progressScope = NativeProgress.Begin(progress);
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.RenderPages(path, pages, maxWidth, maxHeight, expectedRevision, cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "render_range"), Description("Render an explicit visible XLSX worksheet/range as one native PDF print-layout page (including margins), not a pixel crop. Bounded to absolute row200/column256/10000cells before native activation; deep-row pagination is refused. Returns PNG artifact metadata/ID; use get_render_artifact. Source unchanged, charts/merges use native layout.")]
-    public async Task<CallToolResult> RenderRange(string path, string sheet, string range, int maxWidth = 1200, int maxHeight = 1600, string? expectedRevision = null, CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "render_range", Title = "Render workbook range",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Render a visible XLSX sheet range as native Excel print layout to PNG artifacts; returns "
+        + "metadata and IDs, fetch images with get_render_artifact. Fits one page, or one page wide and "
+        + "paginated down; pages selects pages (default [1]). Not a pixel crop. Selections starting below "
+        + "row 200 render from a copy with the rows above cleared.")]
+    public async Task<CallToolResult> RenderRange(string path, string sheet, string range, int maxWidth = 1200, int maxHeight = 1600, string? expectedRevision = null, CancellationToken cancellationToken = default, int[]? pages = null,
+        IProgress<ProgressNotificationValue>? progress = null)
     {
-        string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.RenderRange(path, sheet, range, maxWidth, maxHeight, expectedRevision, cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }
+        using var progressScope = NativeProgress.Begin(progress);
+        string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.RenderRange(path, sheet, range, maxWidth, maxHeight, expectedRevision, cancellationToken, pages)); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "get_render_artifact"), Description("Retrieve one inline PNG (max8MB) by this server's render artifact ID. Reopens the authorized saved source and verifies current SHA256 even when expectedRevision is omitted. Refuses expired/cleared/stale IDs and modified artifact bytes. Original Word embedded-image extraction is read_word_image.")]
+    [McpServerTool(Name = "get_render_artifact", Title = "Get render artifact",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Retrieve one inline PNG (max8MB) by this server's render artifact ID. Reopens the authorized saved source and verifies current SHA256 even when expectedRevision is omitted. Refuses expired/cleared/stale IDs and modified artifact bytes. Original Word embedded-image extraction is read_word_image.")]
     public async Task<CallToolResult> GetRenderArtifact(string artifactId, string? expectedRevision = null, CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N"); try { var item = await renders.Retrieve(artifactId, expectedRevision, cancellationToken); return Contract.Result(id, item.Metadata, image: ImageContentBlock.FromBytes(item.Bytes, "image/png")); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "export_pdf"), Description("Export saved DOCX all pages or an explicit XLSX visible worksheet/bounded range to a distinct absent .pdf under configured roots. Excel absolute row200/column256/10000cells; fit one print-layout page, margins retained. Native isolated read-only snapshots, macro/external-content preflight, max32MB PDF. Returns persisted path/revision, never full PDF base64. No overwrite.")]
-    public async Task<CallToolResult> ExportPdf(string path, string outputPath, string? sheet = null, string? range = null, string? expectedRevision = null, CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "export_pdf", Title = "Export PDF",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Export a DOCX (all pages) or a visible XLSX sheet range to a new .pdf at an absent outputPath, "
+        + "using native Office on a read-only snapshot. Excel selections follow the render_range rules. "
+        + "Returns the persisted path, revision and page count, never PDF bytes. Never overwrites.")]
+    public async Task<CallToolResult> ExportPdf(string path, string outputPath, string? sheet = null, string? range = null, string? expectedRevision = null, CancellationToken cancellationToken = default,
+        IProgress<ProgressNotificationValue>? progress = null)
     {
+        using var progressScope = NativeProgress.Begin(progress);
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.Export(path, outputPath, sheet, range, expectedRevision, cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "clear_render_cache"), Description("Clear this server's render cache, deleting only its known artifacts and invalidating IDs. Does not delete persisted export_pdf outputs or M4 checkpoints, close the native Excel cache, or activate Office.")]
+    [McpServerTool(Name = "clear_render_cache", Title = "Clear render cache",
+        ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false)]
+    [Description("Clear this server's render cache, deleting only its known artifacts and invalidating IDs. Does "
+        + "not delete persisted export_pdf outputs or checkpoints, close the native Excel cache, or "
+        + "activate Office.")]
     public async Task<CallToolResult> ClearRenderCache(CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.Clear(cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }

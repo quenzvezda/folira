@@ -1,8 +1,10 @@
 param([Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$Destination, [string]$Checksum = '')
 $ErrorActionPreference = 'Stop'
-$archive = [IO.Path]::GetFullPath($Zip)
-$target = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Destination))
-if (-not $Checksum) { $Checksum = $archive + '.sha256' }
+# Relative paths resolve against the caller's PowerShell location, not the process start directory.
+$callerLocation = (Get-Location -PSProvider FileSystem).ProviderPath
+$archive = [IO.Path]::GetFullPath($Zip, $callerLocation)
+$target = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Destination, $callerLocation))
+if ($Checksum) { $Checksum = [IO.Path]::GetFullPath($Checksum, $callerLocation) } else { $Checksum = $archive + '.sha256' }
 if (Test-Path -LiteralPath $target) { throw 'Extraction destination must be absent.' }
 $line = (Get-Content -LiteralPath $Checksum -Raw).Trim()
 if ($line -notmatch '^([a-fA-F0-9]{64})  (.+)$') { throw 'Expected SHA256 checksum with filename.' }
@@ -16,6 +18,7 @@ foreach ($entry in Get-Content -LiteralPath (Join-Path $target 'SHA256SUMS')) {
     if (-not $file.StartsWith($target + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid manifest path.' }
     if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $fileHash) { throw 'Extracted file mismatch.' }
 }
+if (Get-ChildItem -LiteralPath $target -Recurse -Filter 'folira-verify*') { throw 'The package must not contain the verification tool.' }
 $exe = Join-Path $target 'folira.exe'
 $config = Get-Content -LiteralPath (Join-Path $target 'folira.runtimeconfig.json') -Raw | ConvertFrom-Json
 if (-not $config.runtimeOptions.includedFrameworks) { throw 'Expected a self-contained runtime configuration.' }

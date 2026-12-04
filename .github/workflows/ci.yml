@@ -1,0 +1,106 @@
+# Direct-only build and verification on a hosted Windows runner.
+# Native Office checks (-Office, --office) are not run here; they need a
+# desktop Office installation and stay a local release-validation step.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  direct-only:
+    name: Build and direct-only verification
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - name: Check out
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # global.json pins the SDK with rollForward disabled. The pinned runtime and
+      # apphost packs (FoliraRuntimeVersion) come from the packs directory of the
+      # .NET installation when it already holds that version, as on hosted images,
+      # and are downloaded from NuGet otherwise; build.ps1 records which source was
+      # used (see scripts/dependency-inventory.ps1 and CONTRIBUTING.md).
+      - name: Install .NET SDK from global.json
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: |
+            src/Folira/packages.lock.json
+            src/Folira.Verification/packages.lock.json
+
+      # Folira keeps preview caches under the user temporary directory and guards
+      # every ancestor against reparse points. The runner temp directory is a
+      # plain long path on the work volume, independent of the profile layout.
+      - name: Use runner temp for Folira caches
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+
+      - name: Show toolchain
+        run: |
+          dotnet --version
+          $PSVersionTable.PSVersion.ToString()
+
+      # The product and the separate verification tool (folira-verify.exe) are restored,
+      # built and format-checked independently; only the product is distributed.
+      - name: Restore (locked, win-x64)
+        run: dotnet restore src/Folira/Folira.csproj -r win-x64 --locked-mode
+
+      - name: Restore verification tool (locked, win-x64)
+        run: dotnet restore src/Folira.Verification/Folira.Verification.csproj -r win-x64 --locked-mode
+
+      - name: Build Release
+        run: dotnet build src/Folira/Folira.csproj -c Release --no-restore
+
+      - name: Build verification tool
+        run: dotnet build src/Folira.Verification/Folira.Verification.csproj -c Release --no-restore
+
+      - name: Check formatting
+        run: dotnet format src/Folira/Folira.csproj --no-restore --verify-no-changes
+
+      - name: Check verification tool formatting
+        run: dotnet format src/Folira.Verification/Folira.Verification.csproj --no-restore --verify-no-changes
+
+      # build.ps1 labels a dirty tree instead of refusing it. CI candidates must
+      # describe the checked-out commit exactly, so refuse untracked or changed files.
+      - name: Require a clean tree
+        run: |
+          $status = @(git status --porcelain --untracked-files=all)
+          if ($LASTEXITCODE) { throw 'git status failed' }
+          if ($status.Count) { $status; throw 'Working tree is dirty before publishing' }
+
+      # Publishes the product to artifacts/publish/ci and the self-contained verification
+      # tool to artifacts/publish/ci-verification.
+      - name: Publish self-contained candidate
+        run: ./scripts/build.ps1 -Output artifacts/publish/ci
+
+      - name: Verify (direct-only)
+        run: ./scripts/verify.ps1 -Binary artifacts/publish/ci/folira.exe -Verifier artifacts/publish/ci-verification/folira-verify.exe
+
+      - name: Upload verification evidence
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: verification-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/check-*
+            artifacts/publish/ci/build-manifest.json
+          if-no-files-found: ignore
+          retention-days: 14

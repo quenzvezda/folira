@@ -38,18 +38,13 @@ public static class Contract
                 OperationCanceledException => ("cancelled", "Request cancelled before completion.", "Retry when ready."),
                 _ => ("operation_failed", "Operation failed; no successful result is claimed.", "Run doctor and retry with a supported synthetic document.")
             };
-            problem = new { code = f?.Code ?? code, message = f?.Message ?? message, action = f?.Action ?? action };
+            problem = new { code = f?.Code ?? code, message = f?.Message ?? message, action = (f?.Action ?? action) + ReportKinds.Hint(f?.Code ?? code) };
             Console.Error.WriteLine(JsonSerializer.Serialize(new { level = "warning", requestId, code = f?.Code ?? code }));
         }
         string json = JsonSerializer.Serialize(new { success = error is null, requestId, data, error = problem });
         if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxJsonBytes)
             return Result(requestId, error: new FoliraException("output_limit", "Selected content exceeds the 512 KB JSON response limit.", "Request fewer rows or paragraphs."));
         return new CallToolResult { IsError = error is not null, Content = image is null ? [new TextContentBlock { Text = json }] : [new TextContentBlock { Text = json }, image] };
-    }
-    public static void Selection(string sheet, int start, int count)
-    {
-        if (string.IsNullOrWhiteSpace(sheet) || sheet.Length > 128 || start is < 1 or > 1_048_576 || count is < 1 or > 100 || (long)start + count - 1 > 1_048_576)
-            throw new ArgumentException("Invalid selection");
     }
     public static void Range(string range)
     {
@@ -91,11 +86,13 @@ public sealed class FilePolicy
     internal void UnregisterInternal(string path) => internalPaths.TryRemove(path, out _);
     internal static string Canonical(string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !Regex.IsMatch(path, @"^[A-Za-z]:[\\/]") || path.Length > 240 || path[2..].Contains(':') || path.Any(c => c < 32) || path.Contains('*') || path.Contains('?'))
+        if (path is not null && path.Length > LongPath.MaxLength) throw LongPath.TooLong();
+        if (string.IsNullOrWhiteSpace(path) || !Regex.IsMatch(path, @"^[A-Za-z]:[\\/]") || path[2..].Contains(':') || path.Any(c => c < 32) || path.Contains('*') || path.Contains('?'))
             throw new FoliraException("invalid_path", "Use an absolute local drive path; UNC, device paths and alternate streams are refused.", "Choose a local path inside a configured root.");
         var parts = path[3..].Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
         if (parts.Any(p => p is "." or ".." || p.EndsWith(' ') || p.EndsWith('.') || Regex.IsMatch(p, @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", RegexOptions.IgnoreCase)))
             throw new FoliraException("invalid_path", "Traversal, ambiguous names and device names are refused.", "Use a canonical absolute path.");
+        if (parts.Any(p => p.Length > LongPath.MaxComponentLength)) throw LongPath.ComponentTooLong();
         string full = Path.GetFullPath(path);
         if (new DriveInfo(Path.GetPathRoot(full)!).DriveType == DriveType.Network)
             throw new FoliraException("unsupported_volume", "Mapped network drives are not local-file access.", "Copy the document to a regular local drive; UNC and mapped shares remain unsupported.");
@@ -153,7 +150,7 @@ public sealed class PathGuard : IDisposable
                 if (part.Length != 0) cursor = Path.Combine(cursor, part);
                 bool isLast = cursor.Equals(path, StringComparison.OrdinalIgnoreCase);
                 if (isLast && !directory) break;
-                var h = CreateFile(cursor, 1, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero); // backup semantics + open reparse point
+                var h = CreateFile(LongPath.Win32(cursor), 1, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero); // backup semantics + open reparse point
                 if (h.IsInvalid) { int error = Marshal.GetLastWin32Error(); h.Dispose(); throw new IOException("Cannot lock directory", new System.ComponentModel.Win32Exception(error)); }
                 guard.handles.Add(h);
                 if (!GetFileInformationByHandle(h, out var info)) throw new IOException("Cannot inspect directory");
@@ -165,7 +162,7 @@ public sealed class PathGuard : IDisposable
     }
     public static FileStream OpenRead(string path)
     {
-        var h = CreateFile(path, 0x80000000, 1, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+        var h = CreateFile(LongPath.Win32(path), 0x80000000, 1, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
         if (h.IsInvalid)
         {
             int error = Marshal.GetLastWin32Error(); h.Dispose();
@@ -204,6 +201,7 @@ public sealed class SourceLease : IDisposable
             Contract.CheckSourceSize(Stream.Length, maxSourceBytes);
             Interlocked.Increment(ref HashPasses);
             Revision = "sha256:" + Convert.ToHexString(SHA256.HashData(Stream)).ToLowerInvariant();
+            CallTrace.Note(path, Revision, Stream.Length);
             heldFingerprint = PathGuard.Fingerprint(Stream);
             Stream.Position = 0;
             if (expected is not null && expected != Revision) throw new FoliraException("stale_revision", "The document revision changed.", "Read the current document and use its returned revision.");
@@ -241,7 +239,7 @@ public sealed class ArtifactLease : IDisposable
         DirectoryPath = Path.Combine(parent, ".folira-" + Id);
         try
         {
-            if (!CreateDirectory(DirectoryPath, IntPtr.Zero)) throw new IOException("Cannot exclusively create artifact directory");
+            if (!CreateDirectory(LongPath.Win32(DirectoryPath), IntPtr.Zero)) throw new IOException("Cannot exclusively create artifact directory");
             directoryGuard = PathGuard.Open(DirectoryPath, true);
             if (internalCache) policy.RegisterInternal(DirectoryPath);
         }

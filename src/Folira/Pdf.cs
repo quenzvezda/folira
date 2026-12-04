@@ -11,6 +11,7 @@ public static class Pdf
     public const long MaxBytes = 32_000_000;
     static async Task<PdfDocument> Load(string input)
     {
+        LongPath.RequirePdf(System.IO.Path.GetFullPath(input));
         if (new FileInfo(input).Length > MaxBytes) throw new FoliraException("pdf_limit", "PDF exceeds the 32 MB rendering limit.", "Export a smaller document.");
         try
         {

@@ -1,3 +1,4 @@
+using ModelContextProtocol;
 using System.Xml.Linq;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -50,7 +51,7 @@ public sealed record OwnedIdentity(int Pid, long StartedUtcTicks, string Executa
     public bool Exited() { using var p = Open(); return p is null || p.HasExited; }
 }
 
-public sealed class NativeExcel : IDisposable
+public sealed partial class NativeExcel : IDisposable
 {
     sealed record Snapshot(string Source, string Revision, ArtifactLease Artifacts, string Path);
     readonly FilePolicy policy;
@@ -101,7 +102,7 @@ public sealed class NativeExcel : IDisposable
         // ReadLine has a bounded trusted producer (our child); the response cap is checked
         // before deserialization and no document payload is logged.
         string? line = await worker!.StandardOutput.ReadLineAsync();
-        if (line is null || line.Length > Contract.MaxJsonBytes) throw Error("worker_protocol_failed", "Native worker exited or exceeded its protocol limit.");
+        if (line is null || line.Length > NativeReadLimits.MaxWorkerLineBytes) throw Error("worker_protocol_failed", "Native worker exited or exceeded its protocol limit.");
         return JsonDocument.Parse(line).RootElement.Clone();
     }
     async Task StartAsync()
@@ -110,6 +111,7 @@ public sealed class NativeExcel : IDisposable
         if (worker is not null) return;
         if (fake is null && (Environment.GetEnvironmentVariable("FOLIRA_DISABLE_OFFICE") == "1" || Type.GetTypeFromProgID("Excel.Application") is null))
             throw Error("backend_unavailable", "Native Excel is disabled or unavailable.");
+        NativeProgress.Report("Starting a Folira-owned Excel");
         using var parent = Process.GetCurrentProcess();
         var pi = Office.StartInfo("native-excel-worker", parent.Id.ToString(), parent.StartTime.ToUniversalTime().Ticks.ToString(), fake ?? "real");
         pi.RedirectStandardInput = true;
@@ -186,9 +188,11 @@ public sealed class NativeExcel : IDisposable
     {
         ReadingPackage.Kind(path, ".xlsx");
         var rect = ReadingPackage.Rectangle(range);
-        if ((long)(rect.C2 - rect.C1 + 1) * (rect.R2 - rect.R1 + 1) > 200 || sheet.Length is < 1 or > 128) throw new ArgumentException("Native selection max 200 cells");
+        if (sheet.Length is < 1 or > 128) throw new ArgumentException("Native sheet name length");
+        NativeReadLimits.Check((long)(rect.C2 - rect.C1 + 1) * (rect.R2 - rect.R1 + 1), appearance, outputPath is not null);
         string? destination = outputPath is null ? null : policy.Authorize(outputPath);
         if (destination is not null && (!Path.GetExtension(destination).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) || destination.Equals(policy.Authorize(path), StringComparison.OrdinalIgnoreCase))) throw new ArgumentException("Output must be a different .xlsx path");
+        if (fake is null) LongPath.RequireExcelStaging(destination is null ? policy.InternalParent : Path.GetDirectoryName(destination)!, destination is not null);
         if (!await Office.Lane.WaitAsync(0, ct)) throw Error("native_busy", "Another native operation is running.");
         try
         {
@@ -219,12 +223,14 @@ public sealed class NativeExcel : IDisposable
                         await SendAsync(new { operation = "evict", path = old.Path });
                         snapshots.RemoveAt(0); old.Artifacts.Dispose();
                     }
+                    NativeProgress.Report("Staging a disposable workbook copy");
                     var artifacts = new ArtifactLease(policy, destination is null ? null : Path.GetDirectoryName(destination));
                     snapshot = new(source.Path, source.Revision, artifacts, Path.Combine(artifacts.DirectoryPath, "working-" + artifacts.Id + ".xlsx"));
                     snapshots.Add(snapshot);
                     using var copy = new FileStream(snapshot.Path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                     source.Stream.Position = 0; await source.Stream.CopyToAsync(copy); await copy.FlushAsync();
                 }
+                NativeProgress.Report(destination is null ? "Excel is reading the selection" : "Excel is recalculating the copy");
                 JsonElement result = await SendAsync(new { operation = destination is null ? "read" : "recalculate", path = snapshot.Path, sheet, range, appearance, saveCalculation, numberFormatHints });
                 source.Verify();
                 object? output = null;
@@ -240,6 +246,7 @@ public sealed class NativeExcel : IDisposable
                         output = new { path = destination, revision = verified.Revision, calculation = "fresh native CalculateFullRebuild; external cached values were not refreshed" };
                     }
                     budget.Token.ThrowIfCancellationRequested();
+                    NativeProgress.Report("Publishing the recalculated workbook");
                     File.Move(snapshot.Path, destination, false);
                     snapshots.Remove(snapshot); snapshot.Artifacts.Dispose();
                 }
@@ -347,9 +354,16 @@ public partial class Tools
 {
     readonly NativeExcel nativeExcel = new(policy);
     readonly NativeReadCache nativeReadCache = new();
-    [McpServerTool(Name = "read_native_range"), Description("Optional Excel native Value2/display inspection; starts owned Excel only on demand. Manual-calculation immutable snapshots, at most 2 cached source workbooks, 30-second idle shutdown; source rehashed on each call, no source locks between calls. Max 200 selected cells. Default format compact moves shared semantics/dimensions to native.schema; detailed preserves full cell fields. skipBlanks is opt-in. pageSize1..200/maxPageBytes1024..220000(default20000) bound returned items; continuations reuse the first observation for up to 120 seconds if retained, recheck source revision, and never start Excel. Repeat every query option unchanged. appearance adds displayed text/effective format/merge/view. numberFormatHints=true adds base Excel number format and supported date/time interpretations for numeric cells without requiring appearance. Formula results may be stale; use recalculate_workbook for fresh internal calculation.")]
-    public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, string format = "compact", bool skipBlanks = false, int pageSize = 200, int maxPageBytes = 20000, string? continuation = null, bool numberFormatHints = false)
+    [McpServerTool(Name = "read_native_range", Title = "Read range with Excel",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Read an XLSX range through a Folira-owned Excel: in-memory values and formulas and, with "
+        + "appearance=true, displayed text, effective formats, merges and view. Starts Excel on demand; "
+        + "prefer read_ranges for stored values. Values are not freshly recalculated; use "
+        + "recalculate_workbook for that. Paged like read_ranges; continuations never restart Excel.")]
+    public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, string format = "compact", bool skipBlanks = false, int pageSize = 200, int maxPageBytes = 20000, string? continuation = null, bool numberFormatHints = false,
+        IProgress<ProgressNotificationValue>? progress = null)
     {
+        using var progressScope = NativeProgress.Begin(progress);
         string id = Guid.NewGuid().ToString("N");
         try
         {
@@ -380,14 +394,24 @@ public partial class Tools
         }
         catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "recalculate_workbook"), Description("Recalculate a new explicit .xlsx working copy with native Excel CalculateFullRebuild, save/close/verify, then publish to outputPath inside configured roots. Source unchanged; output must differ and must not exist. UpdateLinks=0; no explicit refresh; macros/connections refused; external caches may remain stale. Returns formula-error cell locations (max 200, explicit truncation) and selected fresh values (max 200 cells).")]
-    public async Task<CallToolResult> RecalculateWorkbook(string path, string outputPath, string sheet, string range, string? expectedRevision = null, CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "recalculate_workbook", Title = "Recalculate workbook copy",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Fully recalculate an XLSX with native Excel and publish the result to a new outputPath; the "
+        + "source is unchanged. Use it when formula caches must be fresh; read_native_range only observes "
+        + "values. Returns fresh values for the selected range and formula-error locations. External links "
+        + "are not refreshed; macros and data connections are refused.")]
+    public async Task<CallToolResult> RecalculateWorkbook(string path, string outputPath, string sheet, string range, string? expectedRevision = null, CancellationToken cancellationToken = default,
+        IProgress<ProgressNotificationValue>? progress = null)
     {
+        using var progressScope = NativeProgress.Begin(progress);
         string id = Guid.NewGuid().ToString("N");
         try { return Contract.Result(id, await nativeExcel.ReadAsync(path, sheet, range, false, expectedRevision, cancellationToken, outputPath)); }
         catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "close_native_session"), Description("Close cached Excel workbooks and the Folira-owned Excel application. Releases snapshots; never attaches to user-owned Office. Separate from M2 direct read sessions.")]
+    [McpServerTool(Name = "close_native_session", Title = "Close Excel session",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Close cached Excel workbooks and the Folira-owned Excel application. Releases snapshots; never "
+        + "attaches to user-owned Office. Separate from direct read sessions.")]
     public async Task<CallToolResult> CloseNativeSession(CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N");
