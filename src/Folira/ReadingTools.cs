@@ -30,12 +30,20 @@ public partial class Tools
     CallToolResult ReadPage(string path, string? expectedRevision, string? sessionId, string? continuation, int pageSize, object query, string[] limitations, CancellationToken ct, Func<string, IEnumerable<object>> read, int maxPageBytes = 220000, Func<string, object?>? metadata = null)
         => Guard(() => sessions.Use(path, expectedRevision, sessionId, ct, (source, expires) => new
         {
-            source = new
-            {
-                path = source.Path,
-                revision = source.Revision,
-                locatorScope = "locators stable only within this SHA256 document revision"
-            },
+            source = source.OpenElsewhere
+                ? (object)new
+                {
+                    path = source.Path,
+                    revision = source.Revision,
+                    locatorScope = "locators stable only within this SHA256 document revision",
+                    openElsewhere = SourceLease.OpenElsewhereNote
+                }
+                : new
+                {
+                    path = source.Path,
+                    revision = source.Revision,
+                    locatorScope = "locators stable only within this SHA256 document revision"
+                },
             readSession = new
             {
                 sessionId,
@@ -43,11 +51,11 @@ public partial class Tools
                 expiresUtc = expires,
                 revisionValidation = sessionId is null ? "SHA256 before and after operation" : "SHA256 reused from continuously held read-only source lease; same-handle identity/version validated"
             },
-            result = pagination.Page(read(source.Path), new
+            result = pagination.Page(read(source.ContentPath), new
             {
                 path = source.Path.ToUpperInvariant(),
                 query
-            }, source.Revision, pageSize, continuation, limitations, ct, maxPageBytes, metadata?.Invoke(source.Path))
+            }, source.Revision, pageSize, continuation, limitations, ct, maxPageBytes, metadata?.Invoke(source.ContentPath))
         }));
     [McpServerTool(Name = "read_ranges", Title = "Read workbook ranges",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
@@ -55,7 +63,7 @@ public partial class Tools
         + "know the addresses; locate data first with find_rows or search_values. Values are stored or "
         + "cached results, never recalculated. Output is compact and paged by bytes; pass pagination.next "
         + "as continuation with every other argument unchanged.")]
-    public CallToolResult ReadRanges(string path, RangeSelection[] ranges, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, [OutputFormats] string format = "compact", bool skipBlanks = false, int maxPageBytes = 20000)
+    public CallToolResult ReadRanges(string path, RangeSelection[] ranges, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, [OutputFormats] string format = "compact", bool skipBlanks = false, [PageBytes] int maxPageBytes = 20000)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "ranges",

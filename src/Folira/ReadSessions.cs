@@ -53,6 +53,20 @@ public sealed class ReadSessions : IDisposable
             string id = Guid.NewGuid().ToString("N");
             var expires = DateTime.UtcNow + lifetime;
             entries.Add(id, new(lease, expires, Stopwatch.GetTimestamp() + (long)(lifetime.TotalSeconds * Stopwatch.Frequency)));
+            if (lease.OpenElsewhere)
+                return new
+                {
+                    sessionId = id,
+                    source = new
+                    {
+                        path = lease.Path,
+                        revision = lease.Revision,
+                        openElsewhere = SourceLease.OpenElsewhereNote
+                    },
+                    expiresUtc = expires,
+                    readLockHeld = true,
+                    revisionValidation = "SHA256 computed once over a private copy of the last saved version; the session reads that copy, so saves in the other program do not reach it"
+                };
             return new
             {
                 sessionId = id,
@@ -146,9 +160,9 @@ public sealed class ReadPagination
     static string Digest(object query) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(query)));
     public int Validate(object query, string revision, int pageSize, string? continuation, int maxPageBytes = 220000)
     {
-        if (pageSize is < 1 or > 200)
+        if (pageSize is < PageLimits.MinPageSize or > PageLimits.MaxPageSize)
             throw new InputException("pageSize must be 1..200.");
-        if (maxPageBytes is < 1024 or > 220000)
+        if (maxPageBytes is < PageLimits.MinPageBytes or > PageLimits.MaxPageBytes)
             throw new InputException("maxPageBytes must be 1024..220000.");
         string digest = Digest(new { query, pageSize, maxPageBytes });
         int offset = 0;

@@ -55,6 +55,7 @@ public static class Contract
                 InputException input => ("invalid_input", input.Message, input.Action),
                 ArgumentException => ("invalid_input", "Input is outside the supported bounds.", "Check argument names, allowed values and limits in capabilities."),
                 InvalidDataException or System.Xml.XmlException => ("invalid_document", "The document package is invalid or exceeds supported limits.", "Use a valid supported document or a smaller selection."),
+                SourceInUseException => ("file_busy", "The file is open in another program that blocks reading.", "Save and close it there, or copy it and read the copy."),
                 IOException => ("file_busy", "The file could not be read consistently.", "Close conflicting writers and retry."),
                 OperationCanceledException => ("cancelled", "Request cancelled before completion.", "Retry when ready."),
                 _ => ("operation_failed", "Operation failed; no successful result is claimed.", "Run doctor and retry with a supported synthetic document.")
@@ -134,13 +135,13 @@ public sealed class FilePolicy
     {
         path = Authorize(path);
         if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx" or ".pdf")) throw Contract.UnsupportedFormat(path, ".xlsx, .docx and .pdf");
-        return new SourceLease(path, expectedRevision, MaxSourceBytes);
+        return new SourceLease(path, expectedRevision, MaxSourceBytes, this);
     }
     public SourceLease OpenSource(string path, string? expectedRevision = null)
     {
         path = Authorize(path);
         if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx")) throw Contract.UnsupportedFormat(path, ".xlsx and .docx");
-        return new SourceLease(path, expectedRevision, MaxSourceBytes);
+        return new SourceLease(path, expectedRevision, MaxSourceBytes, this);
     }
 }
 
@@ -181,14 +182,20 @@ public sealed class PathGuard : IDisposable
         }
         catch { guard.Dispose(); throw; }
     }
-    public static FileStream OpenRead(string path)
+    public static FileStream OpenRead(string path) => new(OpenChecked(path, 1), FileAccess.Read);
+
+    // FILE_SHARE_READ only: the held source cannot be written while Folira reads it. A
+    // program that already holds the file for writing (Excel or Word with the document
+    // open) makes this open fail with a sharing violation.
+    static SafeFileHandle OpenChecked(string path, uint share)
     {
-        var h = CreateFile(LongPath.Win32(path), 0x80000000, 1, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+        var h = CreateFile(LongPath.Win32(path), 0x80000000, share, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
         if (h.IsInvalid)
         {
             int error = Marshal.GetLastWin32Error(); h.Dispose();
             if (error is 2 or 3) throw new FileNotFoundException("Source file missing");
             if (error == 5) throw new UnauthorizedAccessException();
+            if (error is 32 or 33) throw new SourceInUseException();
             throw new IOException("Source cannot be locked");
         }
         try
@@ -196,29 +203,75 @@ public sealed class PathGuard : IDisposable
             if (!GetFileInformationByHandle(h, out var info)) throw new IOException("Cannot inspect source");
             if ((info.Attributes & 0x400) != 0) throw new FoliraException("reparse_point", "Reparse source files are refused.", "Use a regular saved file.");
             if ((info.Attributes & (0x1000 | 0x40000 | 0x400000)) != 0) throw new FoliraException("offline_file", "Offline or recall-on-access source is unsupported.", "Use a regular locally available file outside cloud reparse directories.");
-            return new FileStream(h, FileAccess.Read);
+            return h;
         }
         catch { h.Dispose(); throw; }
+    }
+
+    // Copies a source that another program holds open into a new private file and returns
+    // that copy held like any source. The original is opened with read, write and delete
+    // sharing only for the copy itself, so the other program can keep saving; an identity
+    // or version change during the copy is refused instead of returning a mixed snapshot.
+    internal static FileStream Snapshot(string path, string target, long maxSourceBytes)
+    {
+        SafeFileHandle h;
+        try { h = OpenChecked(path, 7); }
+        catch (SourceInUseException)
+        {
+            throw new FoliraException("file_busy", "The file is locked by another program that refuses read access.", "Save and close the document in the other program, or copy it and read the copy.");
+        }
+        using (var from = new FileStream(h, FileAccess.Read))
+        {
+            string before = Fingerprint(from);
+            Contract.CheckSourceSize(from.Length, maxSourceBytes);
+            using (var copy = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                from.CopyTo(copy);
+                copy.Flush(true);
+            }
+            if (Fingerprint(from) != before)
+                throw new FoliraException("source_changed", "The file was being saved while Folira copied it.", "Retry after the other program finishes saving.");
+        }
+        return OpenRead(target);
     }
     internal static string Fingerprint(FileStream stream) { if (!GetFileInformationByHandle(stream.SafeFileHandle, out var info)) throw new IOException("Cannot validate held handle"); return $"{info.Volume}:{info.IndexHigh}:{info.IndexLow}:{info.SizeHigh}:{info.SizeLow}:{info.Write.dwHighDateTime}:{info.Write.dwLowDateTime}:{info.Attributes}"; }
     public void Dispose() { foreach (var h in handles) h.Dispose(); }
 }
 
+// Raised when another process holds the source in a way that excludes Folira's read lock.
+public sealed class SourceInUseException() : IOException("Source is open in another program");
+
 public sealed class SourceLease : IDisposable
 {
     readonly PathGuard guard;
+    readonly ArtifactLease? snapshot;
     readonly string heldFingerprint;
     internal static long HashPasses;
     public FileStream Stream { get; }
+    // The public identity of the source: paths, cache keys and responses use this.
     public string Path { get; }
+    // The file to reopen by path for reading: Path itself, or a private snapshot of the
+    // last saved version when another program holds Path open for writing.
+    public string ContentPath { get; }
     public string Revision { get; }
-    public SourceLease(string path, string? expected, long maxSourceBytes = Contract.DefaultMaxSourceBytes)
+    public bool OpenElsewhere => snapshot is not null;
+    // Source identity for responses; a source open in another program says what was read.
+    public object Identity => OpenElsewhere ? new { path = Path, revision = Revision, openElsewhere = OpenElsewhereNote } : (object)new { path = Path, revision = Revision };
+    internal const string OpenElsewhereNote = "The file is open in another program; Folira read a private copy of its last saved version. Unsaved changes in that program are not included.";
+    public SourceLease(string path, string? expected, long maxSourceBytes = Contract.DefaultMaxSourceBytes, FilePolicy? policy = null)
     {
         Path = path;
+        ContentPath = path;
         guard = PathGuard.Open(path, false);
         try
         {
-            Stream = PathGuard.OpenRead(path);
+            try { Stream = PathGuard.OpenRead(path); }
+            catch (SourceInUseException) when (policy is not null)
+            {
+                snapshot = new ArtifactLease(policy);
+                ContentPath = System.IO.Path.Combine(snapshot.DirectoryPath, "source" + System.IO.Path.GetExtension(path).ToLowerInvariant());
+                Stream = PathGuard.Snapshot(path, ContentPath, maxSourceBytes);
+            }
             Contract.CheckSourceSize(Stream.Length, maxSourceBytes);
             Interlocked.Increment(ref HashPasses);
             Revision = "sha256:" + Convert.ToHexString(SHA256.HashData(Stream)).ToLowerInvariant();
@@ -227,7 +280,7 @@ public sealed class SourceLease : IDisposable
             Stream.Position = 0;
             if (expected is not null && expected != Revision) throw new FoliraException("stale_revision", "The document revision changed.", "Read the current document and use its returned revision.");
         }
-        catch { Stream?.Dispose(); guard.Dispose(); throw; }
+        catch { Stream?.Dispose(); snapshot?.Dispose(); guard.Dispose(); throw; }
     }
     public void ValidateHeldHandle() { if (PathGuard.Fingerprint(Stream) != heldFingerprint) throw new FoliraException("source_changed", "Held source identity/version changed.", "Close the read session and inspect the saved file again."); }
     public void Verify()
@@ -237,7 +290,7 @@ public sealed class SourceLease : IDisposable
         if (Revision != "sha256:" + Convert.ToHexString(SHA256.HashData(Stream)).ToLowerInvariant()) throw new FoliraException("source_changed", "The source changed during processing.", "Retry with the current saved revision.");
         Stream.Position = 0;
     }
-    public void Dispose() { Stream.Dispose(); guard.Dispose(); }
+    public void Dispose() { Stream.Dispose(); snapshot?.Dispose(); guard.Dispose(); }
 }
 
 public sealed class ArtifactLease : IDisposable

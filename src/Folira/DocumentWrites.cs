@@ -106,6 +106,8 @@ public sealed class DocumentWrites(FilePolicy policy, NativeExcel native) : IDis
             using (var lease = source is null ? null : policy.OpenSource(source, expectedRevision))
             {
                 sourceRevision = lease?.Revision;
+                if (same && lease?.OpenElsewhere == true)
+                    throw new FoliraException("file_busy", "The file is open in another program, so it cannot be replaced in place.", "Save and close it there and retry, or write the result to a different outputPath.");
                 string? snapshot = null;
                 if (lease is not null)
                 {

@@ -124,7 +124,7 @@ public sealed class RenderService : IDisposable
             }
             else if (pdfSource is null)
             {
-                Preflight(source.Path, excel);
+                Preflight(source.ContentPath, excel);
                 NativeProgress.Report("Staging a read-only snapshot");
                 string snapshot = Path.Combine(artifacts.DirectoryPath, "source" + extension);
                 using (var copy = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { source.Stream.Position = 0; await source.Stream.CopyToAsync(copy, ct); }
@@ -161,9 +161,9 @@ public sealed class RenderService : IDisposable
         }
         finally { artifacts?.Dispose(); }
     }
-    object Metadata(Entry entry, bool hit) => new
+    object Metadata(Entry entry, bool hit, bool openElsewhere = false) => new
     {
-        source = new { path = entry.Source, revision = entry.Revision },
+        source = openElsewhere ? new { path = entry.Source, revision = entry.Revision, openElsewhere = SourceLease.OpenElsewhereNote } : (object)new { path = entry.Source, revision = entry.Revision },
         target = new { sheet = entry.Sheet, range = entry.Range, pages = entry.Images.Select(i => i.Page).ToArray(), pdfPageCount = entry.PageCount },
         method = entry.Method,
         artifacts = entry.Images.Select(i => new { id = i.Id, mimeType = "image/png", revision = i.Revision, page = i.Page, width = i.Width, height = i.Height, bytes = i.Bytes }).ToArray(),
@@ -180,7 +180,7 @@ public sealed class RenderService : IDisposable
         {
             Ready(); using var source = policy.OpenRenderSource(path, expected);
             var previous = entries.FirstOrDefault(e => e.Source.Equals(source.Path, StringComparison.OrdinalIgnoreCase) && e.Revision == source.Revision && e.Key == JsonSerializer.Serialize(new { source.Path, source.Revision, sheet = (string?)null, range = (string?)null, pages, width, height }));
-            var entry = await Prepare(source, null, null, pages, width, height, ct); return Metadata(entry, ReferenceEquals(previous, entry));
+            var entry = await Prepare(source, null, null, pages, width, height, ct); return Metadata(entry, ReferenceEquals(previous, entry), source.OpenElsewhere);
         }
         finally { if (disposed) ClearCore(); lane.Release(); }
     }
@@ -193,7 +193,7 @@ public sealed class RenderService : IDisposable
         {
             Ready(); using var source = policy.OpenRenderSource(path, expected);
             string key = JsonSerializer.Serialize(new { source.Path, source.Revision, sheet, range, pages, width, height }); var previous = entries.FirstOrDefault(e => e.Key == key);
-            var entry = await Prepare(source, sheet, range, pages, width, height, ct); return Metadata(entry, ReferenceEquals(previous, entry));
+            var entry = await Prepare(source, sheet, range, pages, width, height, ct); return Metadata(entry, ReferenceEquals(previous, entry), source.OpenElsewhere);
         }
         finally { if (disposed) ClearCore(); lane.Release(); }
     }
@@ -244,7 +244,7 @@ public sealed class RenderService : IDisposable
             File.Move(staged, destination, false);
             // No cancellation point after publication: the returned hash describes the
             // verified bytes moved without overwrite, rather than a false cancelled save.
-            return new { source = new { path = source.Path, revision = source.Revision }, output = new { path = destination, revision = entry.PdfRevision, mimeType = "application/pdf", bytes = outputBytes, pageCount = entry.PageCount }, target = new { sheet, range }, method = entry.Method, publication = "verified same-volume nonoverwrite move; persisted PDF is retained until explicitly deleted", native = entry.Native };
+            return new { source = source.Identity, output = new { path = destination, revision = entry.PdfRevision, mimeType = "application/pdf", bytes = outputBytes, pageCount = entry.PageCount }, target = new { sheet, range }, method = entry.Method, publication = "verified same-volume nonoverwrite move; persisted PDF is retained until explicitly deleted", native = entry.Native };
         }
         finally { if (disposed) ClearCore(); lane.Release(); }
     }

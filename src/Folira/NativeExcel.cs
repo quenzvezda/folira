@@ -180,7 +180,7 @@ public sealed partial class NativeExcel : IDisposable
     }
     public async Task<object> CloseAsync(CancellationToken ct = default)
     {
-        if (!await Office.Lane.WaitAsync(0, ct)) throw Error("native_busy", "Another native operation is running.");
+        if (!await Office.EnterLaneAsync(ct)) throw Error("native_busy", Office.BusyMessage);
         try { await CloseCoreAsync(); if (quarantined || Office.NativeQuarantined) throw Error("cleanup_unknown", "Owned Excel cleanup is unconfirmed; native cache is quarantined."); return State; }
         finally { Office.Lane.Release(); }
     }
@@ -193,7 +193,7 @@ public sealed partial class NativeExcel : IDisposable
         string? destination = outputPath is null ? null : policy.Authorize(outputPath);
         if (destination is not null && (!Path.GetExtension(destination).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) || destination.Equals(policy.Authorize(path), StringComparison.OrdinalIgnoreCase))) throw new InputException("The output must be a different path ending in .xlsx.");
         if (fake is null) LongPath.RequireExcelStaging(destination is null ? policy.InternalParent : Path.GetDirectoryName(destination)!, destination is not null);
-        if (!await Office.Lane.WaitAsync(0, ct)) throw Error("native_busy", "Another native operation is running.");
+        if (!await Office.EnterLaneAsync(ct)) throw Error("native_busy", Office.BusyMessage);
         try
         {
             ObjectDisposedException.ThrowIf(disposed, this);
@@ -201,7 +201,7 @@ public sealed partial class NativeExcel : IDisposable
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             using var outputGuard = destination is null ? null : PathGuard.Open(Path.GetDirectoryName(destination)!, true);
             if (destination is not null && File.Exists(destination)) throw Error("output_exists", "Output already exists; overwriting is not supported.");
-            int saveCalculation = Preflight(source.Path, destination is not null);
+            int saveCalculation = Preflight(source.ContentPath, destination is not null);
             budget.Token.ThrowIfCancellationRequested();
             // Source lock persists through validation/publication only, never across calls.
             async Task<object> Operation()
@@ -251,7 +251,7 @@ public sealed partial class NativeExcel : IDisposable
                     snapshots.Remove(snapshot); snapshot.Artifacts.Dispose();
                 }
                 Capabilities.Record("excel", true);
-                return new { source = new { path = source.Path, revision = source.Revision }, output, native = result, cache = new { reused, cachedWorkbooks = snapshots.Count, maxCachedWorkbooks = 2, idleSeconds = idle.TotalSeconds, sourceLocksBetweenCalls = false }, semantics = destination is null ? "native Value2 from manual-calculation snapshot; formulas may be stale; direct raw XML and stored caches remain available through read_ranges" : "fresh internal formula calculation; external links/data are not refreshed", externalValues = "potentially stale; UpdateLinks=0, no explicit refresh; relative references may be unresolved in native read snapshots; macros/connections/XLM refused; Office is not a network sandbox", publication = "no overwrite; output path is returned only after verified successful save and atomic move" };
+                return new { source = source.Identity, output, native = result, cache = new { reused, cachedWorkbooks = snapshots.Count, maxCachedWorkbooks = 2, idleSeconds = idle.TotalSeconds, sourceLocksBetweenCalls = false }, semantics = destination is null ? "native Value2 from manual-calculation snapshot; formulas may be stale; direct raw XML and stored caches remain available through read_ranges" : "fresh internal formula calculation; external links/data are not refreshed", externalValues = "potentially stale; UpdateLinks=0, no explicit refresh; relative references may be unresolved in native read snapshots; macros/connections/XLM refused; Office is not a network sandbox", publication = "no overwrite; output path is returned only after verified successful save and atomic move" };
             }
             // Keep leases until actual recovery: do not abandon the in-flight Task on timeout.
             Task<object> task = Operation();
@@ -360,7 +360,7 @@ public partial class Tools
         + "appearance=true, displayed text, effective formats, merges and view. Starts Excel on demand; "
         + "prefer read_ranges for stored values. Values are not freshly recalculated; use "
         + "recalculate_workbook for that. Paged like read_ranges; continuations never restart Excel.")]
-    public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, [OutputFormats] string format = "compact", bool skipBlanks = false, int pageSize = 200, int maxPageBytes = 20000, string? continuation = null, bool numberFormatHints = false,
+    public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, [OutputFormats] string format = "compact", bool skipBlanks = false, [PageSize] int pageSize = 200, [PageBytes] int maxPageBytes = 20000, string? continuation = null, bool numberFormatHints = false,
         IProgress<ProgressNotificationValue>? progress = null)
     {
         using var progressScope = NativeProgress.Begin(progress);

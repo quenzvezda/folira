@@ -88,6 +88,9 @@ public static class VerificationHost
         if (needsProduct && !File.Exists(product))
             throw new FoliraException("product_not_found", "folira.exe was not found next to folira-verify.exe.", "Pass --product <path to the published folira.exe>.");
         Office.ProductExecutable = product;
+        // In-process lifecycle checks observe native_busy itself; servers they start keep
+        // the product's own lane wait.
+        Office.LaneWait = TimeSpan.Zero;
         return rest;
     }
 

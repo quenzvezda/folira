@@ -188,6 +188,10 @@ public static class Verification
         string[] wrong = expected.Keys.Union(actual.Keys).Order(StringComparer.Ordinal)
             .Where(key => !(expected.TryGetValue(key, out var want) && actual.TryGetValue(key, out var got) && want.SequenceEqual(got))).ToArray();
         Check(wrong.Length == 0, $"{expected.Count} enumerated arguments advertise exactly their accepted values as schema enums {string.Join(", ", wrong)}");
+        var bounds = new Dictionary<string, (int Min, int Max)> { ["pageSize"] = (PageLimits.MinPageSize, PageLimits.MaxPageSize), ["maxPageBytes"] = (PageLimits.MinPageBytes, PageLimits.MaxPageBytes) };
+        var paged = tools.SelectMany(t => t.JsonSchema.TryGetProperty("properties", out var p) ? p.EnumerateObject().Where(a => bounds.ContainsKey(a.Name)).Select(a => (Tool: t.Name, a.Name, a.Value)) : []).ToArray();
+        string[] unbounded = paged.Where(a => !(a.Value.TryGetProperty("minimum", out var min) && min.GetInt32() == bounds[a.Name].Min && a.Value.TryGetProperty("maximum", out var max) && max.GetInt32() == bounds[a.Name].Max)).Select(a => a.Tool + "." + a.Name).ToArray();
+        Check(paged.Length >= 14 && unbounded.Length == 0, $"{paged.Length} paging arguments advertise their accepted bounds as schema minimum/maximum {string.Join(", ", unbounded)}");
         Check(tools.Single(t => t.Name == "read_word_parts").JsonSchema.GetProperty("properties").GetProperty("kinds").GetProperty("description").GetString()!.Contains(string.Join(", ", WordReader.PartKinds), StringComparison.Ordinal),
             "read_word_parts kinds (an array, which an enum would misdescribe) lists its values in the description");
     }

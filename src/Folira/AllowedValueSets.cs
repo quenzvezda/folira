@@ -24,6 +24,17 @@ public sealed class WordEditActionsAttribute() : AllowedValuesAttribute("replace
 
 public sealed class ReportCategoriesAttribute() : AllowedValuesAttribute("refused", "wrong_result", "slow", "missing_capability", "confusing_contract", "other");
 
+// Bounds of paged reads. The SDK writes each as JSON Schema minimum/maximum, and the
+// validators read the same constants, so an agent sees the limits before calling.
+public static class PageLimits
+{
+    public const int MinPageSize = 1, MaxPageSize = 200, MinPageBytes = 1024, MaxPageBytes = 220000;
+}
+
+public sealed class PageSizeAttribute() : RangeAttribute(PageLimits.MinPageSize, PageLimits.MaxPageSize);
+
+public sealed class PageBytesAttribute() : RangeAttribute(PageLimits.MinPageBytes, PageLimits.MaxPageBytes);
+
 internal static class AllowedValueSets
 {
     internal static string[] Values(AllowedValuesAttribute attribute) => attribute.Values.OfType<string>().ToArray();

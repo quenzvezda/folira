@@ -13,7 +13,7 @@ public sealed partial class NativeExcel
 
     internal async Task<JsonElement> RestructureAsync(string input, string output, IReadOnlyList<RestructureOperation> operations, CancellationToken ct)
     {
-        if (!await Office.Lane.WaitAsync(0, ct)) throw Error("native_busy", "Another native operation is running.");
+        if (!await Office.EnterLaneAsync(ct)) throw Error("native_busy", Office.BusyMessage);
         try
         {
             ObjectDisposedException.ThrowIf(disposed, this);

@@ -15,7 +15,7 @@ public partial class Tools
         + "Start here with an unfamiliar workbook. detail=structures adds defined names, tables, merged "
         + "areas and data validations per sheet, capped by maxStructureItems with complete counts. Direct "
         + "read; Office is not started.")]
-    public CallToolResult InspectWorkbook(string path, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, [AllowedValues("summary", "structures")] string detail = "summary", int maxStructureItems = 200)
+    public CallToolResult InspectWorkbook(string path, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, [AllowedValues("summary", "structures")] string detail = "summary", int maxStructureItems = 200)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "inspect",
@@ -28,7 +28,7 @@ public partial class Tools
         + "rows may differ per sheet. Use it when you know the key column, search_values when you do not. "
         + "Matching is exact on stored values; keyType=date, headerMatch, keyMatch and filters loosen it. "
         + "Missing or ambiguous headers and duplicate keys are reported, never guessed.")]
-    public CallToolResult FindRows(string path, string[] sheets, string keyHeader, string key, string[] columns, int? headerRow = null, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default,
+    public CallToolResult FindRows(string path, string[] sheets, string keyHeader, string key, string[] columns, int? headerRow = null, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default,
         [AllowedValues("stored", "date")] string keyType = "stored",
         [OutputFormats] string format = "compact",
         [HeaderModes] string headerMatch = "exact",
@@ -63,7 +63,7 @@ public partial class Tools
     [Description("Read one XLSX sheet's legacy notes and threaded comment conversations (root, then replies) with "
         + "cell locators, resolved author names, stored timestamps and resolved state. Excel's placeholder "
         + "note for a thread is not reported twice; unreadable threaded parts are reported as unsupported.")]
-    public CallToolResult ReadComments(string path, string sheet, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
+    public CallToolResult ReadComments(string path, string sheet, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "comments",
@@ -78,7 +78,7 @@ public partial class Tools
     [McpServerTool(Name = "read_word", Title = "Read Word document",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Read DOCX main-body blocks: headings (outline levels, style chain), paragraphs, structural tables, image metadata; unsupported blocks marked. startBlock/count (1..1000); locators are revision-scoped. includeRuns adds inline runs; includeRevisions adds tracked changes with author/date and accepted/original text. Other parts: read_word_parts.")]
-    public CallToolResult ReadWord(string path, int startBlock = 1, int count = 100, int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, bool includeRuns = false, bool includeRevisions = false)
+    public CallToolResult ReadWord(string path, int startBlock = 1, int count = 100, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, bool includeRuns = false, bool includeRevisions = false)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "word",
@@ -105,7 +105,7 @@ public partial class Tools
                 throw new InputException("expectedRevision is required with an image locator; pass the revision returned by read_word.");
             return sessions.Use(path, expectedRevision, sessionId, cancellationToken, (source, expires) =>
             {
-                using var word = new WordReader(source.Path);
+                using var word = new WordReader(source.ContentPath);
                 var image = word.ExtractImage(relationshipId);
                 return Contract.Result(id, new
                 {
@@ -138,7 +138,7 @@ public partial class Tools
         + "(default) compares decoded values and dates, raw compares stored values, types and formats, "
         + "formula compares effective formulas (derived for shared-formula followers). Returns paged "
         + "differences and both revisions; never recalculates or compares appearance.")]
-    public CallToolResult CompareRanges(string leftPath, RangeSelection left, string rightPath, RangeSelection right, [AllowedValues("value", "raw", "formula")] string mode = "value", int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null, CancellationToken cancellationToken = default)
+    public CallToolResult CompareRanges(string leftPath, RangeSelection left, string rightPath, RangeSelection right, [AllowedValues("value", "raw", "formula")] string mode = "value", [PageSize] int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null, CancellationToken cancellationToken = default)
         => ComparePage(leftPath, rightPath, expectedLeftRevision, expectedRightRevision, pageSize, continuation, new
         {
             operation = "compare-ranges",
@@ -158,7 +158,7 @@ public partial class Tools
     [Description("Compare two DOCX main-body block sequences by relative position: paragraph and heading text, "
         + "tables and embedded image hashes, ignoring locators and relationship ids. Returns paged "
         + "differences with both revisions. Appearance, fields and unsupported content are out of scope.")]
-    public CallToolResult CompareWord(string leftPath, string rightPath, int leftStartBlock = 1, int rightStartBlock = 1, int count = 100, int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null, CancellationToken cancellationToken = default)
+    public CallToolResult CompareWord(string leftPath, string rightPath, int leftStartBlock = 1, int rightStartBlock = 1, int count = 100, [PageSize] int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null, CancellationToken cancellationToken = default)
         => ComparePage(leftPath, rightPath, expectedLeftRevision, expectedRightRevision, pageSize, continuation, new
         {
             operation = "compare-word",
@@ -172,7 +172,7 @@ public partial class Tools
             ct.ThrowIfCancellationRequested();
             using var l = policy.OpenSource(a, ar);
             using var r = policy.OpenSource(b, br);
-            object page = pagination.Page(read(l.Path, r.Path), new
+            object page = pagination.Page(read(l.ContentPath, r.ContentPath), new
             {
                 leftPath = l.Path.ToUpperInvariant(),
                 rightPath = r.Path.ToUpperInvariant(),

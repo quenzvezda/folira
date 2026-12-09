@@ -33,6 +33,21 @@ public static class Office
     }
 
     internal static readonly SemaphoreSlim Lane = new(1, 1);
+    // How long a native request waits for the shared lane before it is refused with
+    // native_busy. Closing the idle native cache or finishing an earlier render can hold the
+    // lane for several seconds; a short wait turns that into a delay instead of a failure.
+    // Lifecycle checks set it to zero to observe the refusal itself.
+    internal static TimeSpan LaneWait { get; set; } = TimeSpan.FromSeconds(30);
+    internal static string BusyMessage => LaneWait > TimeSpan.Zero
+        ? FormattableString.Invariant($"Another native operation was still running after waiting {LaneWait.TotalSeconds:0} seconds.")
+        : "Another native operation is running.";
+    internal static async Task<bool> EnterLaneAsync(CancellationToken cancellationToken)
+    {
+        if (await Lane.WaitAsync(0, cancellationToken)) return true;
+        if (LaneWait <= TimeSpan.Zero) return false;
+        NativeProgress.Report("Waiting for another native operation to finish");
+        return await Lane.WaitAsync(LaneWait, cancellationToken);
+    }
     // An uncertain native termination is a lifetime latch: retain leases and refuse reuse.
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Action> uncertainLeases = new();
     internal static volatile bool NativeQuarantined;
@@ -50,7 +65,7 @@ public static class Office
         }
         if (NativeQuarantined) return Failure("cleanup_unknown", true);
         cancellationToken.ThrowIfCancellationRequested();
-        if (!await Lane.WaitAsync(0, cancellationToken)) return Failure("native_busy");
+        if (!await EnterLaneAsync(cancellationToken)) return Failure("native_busy");
         // Quarantine can change between the first check and acquiring the shared lane.
         if (NativeQuarantined) { Lane.Release(); return Failure("cleanup_unknown", true); }
         Process? process = null;

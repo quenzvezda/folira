@@ -55,6 +55,26 @@ public static class FoundationVerification
             bool blocked = false; try { using var writer = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite); } catch (IOException) { blocked = true; }
             Check(blocked, "source lease refuses concurrent writers");
         }
+        // Excel and Word hold an open document for reading and writing and share only reads.
+        using (var office = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+        {
+            var open = Read(tools, path);
+            var source = Json(open).GetProperty("data").GetProperty("source");
+            Check(open.IsError != true && source.GetProperty("revision").GetString() == revision && source.GetProperty("openElsewhere").GetString() == SourceLease.OpenElsewhereNote,
+                "a file open in another program is read from a private copy of its saved version and says so");
+            Check(!policy.InternalDirectories.Any(), "the private copy of an open file is removed after the read");
+            var session = Json(tools.OpenReadSession(path)).GetProperty("data");
+            string sessionId = session.GetProperty("sessionId").GetString()!;
+            Check(session.GetProperty("source").TryGetProperty("openElsewhere", out _) && tools.ReadRanges(path, [new RangeSelection("Data", "A1:B2")], sessionId: sessionId).IsError != true,
+                "a read session on a file open elsewhere reads its private copy");
+            tools.CloseReadSession(sessionId);
+            Check(Code(await tools.EditWorkbook(path, path, revision, new WorkbookInput([new SheetInput("Data", [new CellInput("A1", text: "changed")])]), overwrite: true)) == "file_busy",
+                "a file open in another program is never replaced in place");
+        }
+        Check(Json(Read(tools, path)).GetProperty("data").GetProperty("source").GetProperty("revision").GetString() == revision && !Json(Read(tools, path)).GetProperty("data").GetProperty("source").TryGetProperty("openElsewhere", out _),
+            "a closed file is read directly again");
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Check(Code(Read(tools, path)) == "file_busy", "a file locked against all readers is refused as file_busy");
         string link = Path.Combine(root, "junction");
         try
         {
@@ -109,6 +129,21 @@ public static class FoundationVerification
             Check(r.RootElement.GetProperty("code").GetString() == "native_cancelled" && Office.Busy, "cancellation quarantines running work");
         await WaitForIdleAsync();
         Check(!Office.Busy, "cancelled worker eventually exits");
+        // The product waits for a busy lane (the host sets the wait to zero to observe the
+        // refusals above): a second request runs after the first instead of failing at once.
+        Office.LaneWait = TimeSpan.FromSeconds(10);
+        try
+        {
+            Task<string> first = Office.RunAsync("excel", "400", latePdf, "", testWorker: true);
+            var held = Stopwatch.StartNew();
+            while (!Office.Busy && held.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(10);
+            Check(Office.Busy, "first native request holds the lane");
+            using (var r = JsonDocument.Parse(await Office.RunAsync("excel", "10", latePdf, "", testWorker: true)))
+                Check(r.RootElement.GetProperty("success").GetBoolean() && first.IsCompleted, "a busy native lane delays the next request until the earlier one ends instead of refusing it");
+            using (var r = JsonDocument.Parse(await first)) Check(r.RootElement.GetProperty("success").GetBoolean(), "the earlier native request completes normally");
+        }
+        finally { Office.LaneWait = TimeSpan.Zero; }
+        await WaitForIdleAsync();
         var protocol = Office.StartInfo("serve", "--root", root); protocol.RedirectStandardInput = true;
         protocol.Environment["FOLIRA_DISABLE_OFFICE"] = "1";
         using (var server = Process.Start(protocol)!)
