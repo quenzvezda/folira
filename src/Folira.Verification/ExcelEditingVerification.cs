@@ -233,6 +233,27 @@ public static partial class ExcelEditingVerification
 
         using (var zip = ZipFile.OpenRead(output))
             Check(zip.Entries.Count == PartsOf(source).Count, "no part was added or dropped");
+
+        // Row heights set ht/customHeight on the row element only; a missing row is created in order.
+        string heights = Accepted(source, new([new("Data", [], rows: [new(2, 31.5), new(20, 48)])]), "row heights on an Excel-like workbook are accepted");
+        var heightsBefore = PartXml(source, "xl/worksheets/sheet1.xml");
+        var heightsAfter = PartXml(heights, "xl/worksheets/sheet1.xml");
+        var row2 = heightsAfter.Descendants(S + "row").Single(r => (string?)r.Attribute("r") == "2");
+        var rowNumbers = heightsAfter.Descendants(S + "row").Select(r => (int)r.Attribute("r")!).ToArray();
+        Check((string?)row2.Attribute("ht") == "31.5" && (string?)row2.Attribute("customHeight") == "1" && (string?)row2.Attribute("spans") == Spans(heightsBefore, "2")
+            && row2.Elements().Count() == heightsBefore.Descendants(S + "row").Single(r => (string?)r.Attribute("r") == "2").Elements().Count(),
+            "a row height sets ht and customHeight and keeps the row's cells and other attributes");
+        Check((string?)heightsAfter.Descendants(S + "row").Single(r => (string?)r.Attribute("r") == "20").Attribute("ht") == "48" && rowNumbers.SequenceEqual(rowNumbers.Order()),
+            "a height for a row without cells creates that row in row order");
+        Check(ChangedParts(source, heights).SequenceEqual(["xl/worksheets/sheet1.xml"]), "row heights change only the edited worksheet");
+        foreach (var (rows, label) in new (RowInput[], string)[] { ([new(0, 20)], "row 0"), ([new(2, 0)], "zero height"), ([new(2, 410)], "height above 409 points"), ([new(2, 20), new(2, 30)], "duplicate row"), ([new(2, double.NaN)], "non-finite height") })
+        {
+            string refusedPath = Path.Combine(directory, "heights-refused.xlsx");
+            string? message = null;
+            try { PackageWriter.Workbook(source, refusedPath, new([new("Data", [], rows: rows)]), true); }
+            catch (InputException e) { message = e.Message; }
+            Check(message?.StartsWith("rows", StringComparison.Ordinal) == true && !File.Exists(refusedPath), "row height refused as invalid_input naming rows: " + label + " [" + message + "]");
+        }
         return new { carriedParts = carried, changedParts = changed, sharedStringCount = new { before = countBefore, after = countAfter } };
     }
 

@@ -11,8 +11,8 @@ namespace Folira;
 
 // Lower-case property names are intentional: the MCP input schema and JSON agree.
 // type: addSheet | renameSheet | deleteSheet | moveSheet | insertRows | deleteRows |
-//       insertColumns | deleteColumns | mergeCells | unmergeCells
-public record RestructureOperation([property: AllowedValues("addSheet", "renameSheet", "deleteSheet", "moveSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "mergeCells", "unmergeCells")] string type, string? sheet = null, string? name = null, string? before = null, string? after = null, int? row = null, int? column = null, int? count = null, string? range = null);
+//       insertColumns | deleteColumns | mergeCells | unmergeCells | autoFitRows | autoFitColumns
+public record RestructureOperation([property: AllowedValues("addSheet", "renameSheet", "deleteSheet", "moveSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "mergeCells", "unmergeCells", "autoFitRows", "autoFitColumns")] string type, string? sheet = null, string? name = null, string? before = null, string? after = null, int? row = null, int? column = null, int? count = null, string? range = null);
 
 // Input validation and the pre-activation package checks for restructure_workbook.
 // Structural edits run in native Excel so that formulas, defined names, tables and
@@ -83,6 +83,7 @@ public static class WorkbookRestructure
                     break;
                 case "insertRows":
                 case "deleteRows":
+                case "autoFitRows":
                     {
                         Sheet(op.sheet, "sheet");
                         int count = op.count ?? 1;
@@ -94,6 +95,7 @@ public static class WorkbookRestructure
                     }
                 case "insertColumns":
                 case "deleteColumns":
+                case "autoFitColumns":
                     {
                         Sheet(op.sheet, "sheet");
                         int count = op.count ?? 1;
@@ -116,7 +118,7 @@ public static class WorkbookRestructure
                         break;
                     }
                 default:
-                    throw Invalid(i, "unknown type; use addSheet, renameSheet, deleteSheet, moveSheet, insertRows, deleteRows, insertColumns, deleteColumns, mergeCells or unmergeCells");
+                    throw Invalid(i, "unknown type; use addSheet, renameSheet, deleteSheet, moveSheet, insertRows, deleteRows, insertColumns, deleteColumns, mergeCells, unmergeCells, autoFitRows or autoFitColumns");
             }
         }
     }
@@ -227,10 +229,11 @@ public partial class Tools
 
     [McpServerTool(Name = "restructure_workbook", Title = "Restructure workbook",
         ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Apply ordered sheet, row, column and merge operations to an XLSX through native Excel on a "
-        + "disposable copy, which adjusts formulas, names and tables, then publish to outputPath. "
+    [Description("Apply ordered sheet, row, column, merge and AutoFit operations to an XLSX in native Excel on a "
+        + "disposable copy, which adjusts formulas, names and tables; publish to outputPath. "
+        + "AutoFit skips merged cells. "
         + "expectedRevision is required; revising the same path needs overwrite=true and keeps a "
-        + "checkpoint. Returns formula errors and whether the operations introduced them.")]
+        + "checkpoint. Reports formula errors and which ones it introduced.")]
     public Task<CallToolResult> RestructureWorkbook(string path, string outputPath, string expectedRevision, RestructureOperation[] operations, bool overwrite = false, CancellationToken cancellationToken = default,
         IProgress<ProgressNotificationValue>? progress = null)
         => WriteGuard(async () =>

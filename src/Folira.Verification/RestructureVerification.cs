@@ -364,6 +364,29 @@ public static class RestructureVerification
             Restructured(Data(await tools.RestructureWorkbook(merged, unmerged, Revision(merged), Ops(new RestructureOperation("unmergeCells", sheet: "Summary", range: "A6:C6")))));
             Check(!Text(unmerged, SheetPart(unmerged, "Summary")).Contains("<mergeCell "), "unmerge removes the merged area");
 
+            // AutoFit: a wrapped three-line cell grows its row, long text widens its column,
+            // and rows holding merged cells are reported because Excel does not fit them.
+            string fitSource = Path.Combine(directory, "autofit-source.xlsx");
+            Data(await tools.CreateWorkbook(fitSource, new([new("Data", [
+                new("A1", text: "line one\nline two\nline three", style: new(wrap: true)),
+                new("C1", text: "a much longer text than the default column width can show", style: new(wrap: false)),
+                new("A5", text: "merged\nand\nwrapped", style: new(wrap: true))])], preset: "plain")));
+            string fitted = Path.Combine(directory, "autofit.xlsx");
+            var fit = Restructured(Data(await tools.RestructureWorkbook(fitSource, fitted, Revision(fitSource), Ops(
+                new("autoFitRows", sheet: "Data", row: 1),
+                new("autoFitColumns", sheet: "Data", column: 3),
+                new("mergeCells", sheet: "Data", range: "A5:B5"),
+                new("autoFitRows", sheet: "Data", row: 5)))));
+            var fitSheet = XDocument.Parse(Text(fitted, SheetPart(fitted, "Data")));
+            double Height(string row) => double.Parse((string?)fitSheet.Descendants(ReadingPackage.S + "row").Single(r => (string?)r.Attribute("r") == row).Attribute("ht") ?? "0", System.Globalization.CultureInfo.InvariantCulture);
+            double width = double.Parse((string?)fitSheet.Descendants(ReadingPackage.S + "col").Single(c => (string?)c.Attribute("min") == "3").Attribute("width") ?? "0", System.Globalization.CultureInfo.InvariantCulture);
+            Check(Height("1") >= 35, $"autoFitRows grows a wrapped three-line row ({Height("1")} points)");
+            Check(width >= 30, $"autoFitColumns widens a column to its long text ({width} characters)");
+            var fitNotes = fit.GetProperty("notes").EnumerateArray().ToArray();
+            Check(fitNotes.Length == 1 && fitNotes[0].GetProperty("operationIndex").GetInt32() == 3 && fitNotes[0].GetProperty("code").GetString() == "merged_cells_not_fitted",
+                "AutoFit over merged cells is reported, AutoFit without merged cells is not");
+            evidence.Add(new { test = "autoFit", row1Height = Height("1"), row5Height = Height("5"), column3Width = width, notes = fit.GetProperty("notes") });
+
             // An ordinary Excel refusal discards the copy but keeps the owned worker usable.
             string edge = Path.Combine(directory, "edge.xlsx");
             Data(await tools.CreateWorkbook(edge, new([new("Data", [new("A1", text: "Top"), new("A1048576", text: "Bottom")])])));

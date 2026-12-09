@@ -16,9 +16,10 @@ namespace Folira;
 public record CellStyle(string? numberFormat = null, string? font = null, double? fontSize = null, bool? bold = null, string? fontColor = null, string? fill = null, [property: AllowedValues("none", "thin", "medium")] string? border = null, [property: AllowedValues("left", "center", "right", "general")] string? horizontal = null, bool? wrap = null);
 public record CellInput(string address, string? text = null, double? number = null, bool? boolean = null, string? formula = null, CellStyle? style = null, bool clear = false);
 public record ColumnInput(int column, double width);
+public record RowInput(int row, double height);
 public record TableInput(string name, string range);
 public record SheetInput(string name, CellInput[] cells, ColumnInput[]? columns = null, int freezeRows = 0, int freezeColumns = 0, TableInput[]? tables = null,
-    ValidationInput[]? validations = null, ConditionalFormatInput[]? conditionalFormats = null, HyperlinkInput[]? hyperlinks = null);
+    ValidationInput[]? validations = null, ConditionalFormatInput[]? conditionalFormats = null, HyperlinkInput[]? hyperlinks = null, RowInput[]? rows = null);
 public record WorkbookInput(SheetInput[] sheets, [property: StylePresets] string preset = "report");
 public record WordBlock([property: AllowedValues("title", "heading", "paragraph", "bullet", "numbered", "table", "image")] string type, string? text = null, int level = 1, string[][]? rows = null, string? imagePath = null, string? expectedImageRevision = null, double widthInches = 4, double heightInches = 3, WordRun[]? runs = null);
 public record WordInput(WordBlock[] blocks, [property: StylePresets] string preset = "report", double? marginInches = null, string? header = null, string? footer = null, bool? pageNumbers = null);
@@ -196,15 +197,15 @@ public partial class Tools
     [McpServerTool(Name = "create_workbook", Title = "Create workbook",
         ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Create a new XLSX at an absent outputPath from structured sheets: typed cells, formulas, tables, "
-        + "styles, column widths, freeze panes, validations, conditional formats and hyperlinks, with "
-        + "plain, report or compact presets. templatePath seeds an existing workbook. Formula "
-        + "output needs native Excel recalculation and is refused without it. No raw XML.")]
+        + "styles, column widths, row heights, freeze panes, validations, conditional formats and hyperlinks, with "
+        + "plain, report or compact presets. templatePath seeds an existing workbook. Formulas "
+        + "need native Excel recalculation and are refused without it. No raw XML.")]
     public Task<CallToolResult> CreateWorkbook(string outputPath, WorkbookInput workbook, string? templatePath = null, string? expectedTemplateRevision = null, CancellationToken cancellationToken = default,
         IProgress<ProgressNotificationValue>? progress = null)
         => WriteGuard(async () => { IReadOnlyList<string> notes = []; var published = await Writes.Write(outputPath, ".xlsx", templatePath, expectedTemplateRevision, false, cancellationToken, async (source, output) => { notes = PackageWriter.Workbook(source, output, workbook, source is not null); await Writes.Recalculate(output, workbook.sheets[0].name, cancellationToken); }); return WithNotes(published, notes); }, progress);
     [McpServerTool(Name = "edit_workbook", Title = "Edit workbook",
         ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Targeted XLSX cell value/formula/style, column/freeze/table, data validation, conditional format and hyperlink changes; other content (Excel-saved charts, formats, names) is carried unchanged. expectedRevision+outputPath required; same-copy needs overwrite=true and keeps a checkpoint. Formulas require native recalculation.")]
+    [Description("Targeted XLSX cell value/formula/style, column width/row height/freeze/table, data validation, conditional format and hyperlink changes; other content (Excel-saved charts, formats, names) is carried unchanged. expectedRevision+outputPath required; same-copy needs overwrite=true and keeps a checkpoint. Formulas require native recalculation.")]
     public Task<CallToolResult> EditWorkbook(string path, string outputPath, string expectedRevision, WorkbookInput changes, bool overwrite = false, CancellationToken cancellationToken = default,
         IProgress<ProgressNotificationValue>? progress = null)
         => WriteGuard(async () => { IReadOnlyList<string> notes = []; var published = await Writes.Write(outputPath, ".xlsx", path, expectedRevision, overwrite, cancellationToken, async (source, output) => { notes = PackageWriter.Workbook(source, output, changes, true); await Writes.Recalculate(output, changes.sheets[0].name, cancellationToken); }); return WithNotes(published, notes); }, progress);

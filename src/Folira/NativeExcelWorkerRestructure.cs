@@ -75,12 +75,13 @@ public static partial class NativeExcelWorker
 
         object? refusal = null;
         var applied = new List<object>();
+        var notes = new List<object>();
         for (int i = 0; i < steps.Length && refusal is null; i++)
         {
             stage = "apply-" + i;
             try
             {
-                refusal = Apply(application, opened, steps[i], i, scope);
+                refusal = Apply(application, opened, steps[i], i, scope, notes);
                 if (refusal is null)
                     applied.Add(new { index = i, type = steps[i].Type });
             }
@@ -127,6 +128,7 @@ public static partial class NativeExcelWorker
         {
             success = true,
             operations = applied,
+            notes,
             sheets,
             formulaErrors = errors,
             formulaErrorCount = (long)after.Count,
@@ -160,7 +162,7 @@ public static partial class NativeExcelWorker
     }
 
     // Returns a refusal object, or null when the operation was applied.
-    static object? Apply(object application, object book, Step step, int index, ComScope scope)
+    static object? Apply(object application, object book, Step step, int index, ComScope scope, List<object> notes)
     {
         dynamic app = application;
         dynamic workbook = book;
@@ -242,6 +244,22 @@ public static partial class NativeExcelWorker
                 {
                     dynamic area = scope.Keep((object)sheet.Range[step.Range]);
                     area.UnMerge();
+                    return null;
+                }
+            case "autoFitRows":
+            case "autoFitColumns":
+                {
+                    bool rows = step.Type == "autoFitRows";
+                    string address = rows ? $"{step.Start}:{step.Start + step.Count - 1}"
+                        : $"{ReadingPackage.Column(step.Start)}:{ReadingPackage.Column(step.Start + step.Count - 1)}";
+                    dynamic area = scope.Keep((object)sheet.Range[address]);
+                    dynamic lines = scope.Keep((object)(rows ? area.Rows : area.Columns));
+                    lines.AutoFit();
+                    // Excel sizes rows and columns without looking at merged cells, so text in a
+                    // merged area can stay cut off; MergeCells is false only when none is merged.
+                    object merged = area.MergeCells;
+                    if (merged is not false)
+                        notes.Add(new { operationIndex = index, type = step.Type, code = "merged_cells_not_fitted", message = "Excel AutoFit ignores merged cells in these " + (rows ? "rows; set rows[].height with edit_workbook" : "columns; set columns[].width with edit_workbook") + " where merged text is cut off." });
                     return null;
                 }
             default:

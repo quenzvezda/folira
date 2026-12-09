@@ -18,6 +18,18 @@ public static partial class PackageWriter
     static XElement E(XNamespace ns, string name, params object?[] content) => new(ns + name, content);
     static XAttribute Attr(XNamespace ns, string name, object value) => new(ns + name, value);
     static void Require(bool condition, string message) { if (!condition) throw new InputException(message); }
+    const int MaxRowHeights = 1000;
+    const double MaxRowHeight = 409;
+    // The row element for a row number, created in row order when the sheet has none.
+    static XElement SheetRow(XElement data, int number)
+    {
+        var row = data.Elements(S + "row").SingleOrDefault(r => (int?)r.Attribute("r") == number);
+        if (row is not null) return row;
+        row = E(S, "row", new XAttribute("r", number));
+        var next = data.Elements(S + "row").FirstOrDefault(r => (int?)r.Attribute("r") > number);
+        if (next is null) data.Add(row); else next.AddBeforeSelf(row);
+        return row;
+    }
     static void Refuse(string message) => throw new FoliraException("unsupported_edit", message, "Create a supported simple document or copy the original unchanged; no transformed output was published.");
     static void Text(string? text) { ReadingPackage.TextBound(text); if (text is not null && text.Any(c => c < 32 && c is not ('\t' or '\n' or '\r'))) throw new InputException("Text contains a control character; only tab, line feed and carriage return are allowed."); }
     static void Preset(string preset) => Require(preset is "plain" or "report" or "compact", "preset must be plain, report or compact.");
@@ -189,8 +201,7 @@ public static partial class PackageWriter
                 Require(!cell.clear || cell.text is null && cell.number is null && cell.boolean is null && cell.formula is null, "clear cannot accompany value");
                 string? formula = cell.formula is not null && cell.formula.StartsWith('=') ? cell.formula[1..] : cell.formula;
                 if (formula is not null) Require(formula.Length > 0 && !formula.StartsWith('='), "Formula requires an expression with at most one optional leading equals");
-                var row = data.Elements(S + "row").SingleOrDefault(r => (int?)r.Attribute("r") == address.Row);
-                if (row is null) { row = E(S, "row", new XAttribute("r", address.Row)); var next = data.Elements(S + "row").FirstOrDefault(r => (int?)r.Attribute("r") > address.Row); if (next is null) data.Add(row); else next.AddBeforeSelf(row); }
+                var row = SheetRow(data, address.Row);
                 var existing = row.Elements(S + "c").SingleOrDefault(c => (string?)c.Attribute("r") == cell.address);
                 if (HasValue(cell)) { formulasChanged |= formula is not null || existing?.Element(S + "f") is not null; inlineText |= cell.text is not null; }
                 if (existing is null) WidenSpans(row, address.Col);
@@ -232,6 +243,19 @@ public static partial class PackageWriter
                     replacement.SetAttributeValue("min", column.column); replacement.SetAttributeValue("max", column.column); replacement.SetAttributeValue("width", N(column.width)); replacement.SetAttributeValue("customWidth", 1); cols.Add(replacement);
                 }
                 cols.ReplaceNodes(cols.Elements().OrderBy(c => (int)c.Attribute("min")!).ToArray());
+            }
+            if (request.rows is not null)
+            {
+                Require(request.rows.Length <= MaxRowHeights && request.rows.Select(r => r.row).Distinct().Count() == request.rows.Length, "rows: at most " + MaxRowHeights + " entries per sheet, each row number once.");
+                foreach (var height in request.rows)
+                {
+                    Require(height.row is > 0 and <= 1_048_576, "rows[].row must be 1..1048576.");
+                    Require(double.IsFinite(height.height) && height.height is > 0 and <= MaxRowHeight, "rows[].height must be greater than 0 and at most " + N(MaxRowHeight) + " points.");
+                    // A custom height on the row element only; its cells, style and other attributes are kept.
+                    var row = SheetRow(data, height.row);
+                    row.SetAttributeValue("ht", N(height.height));
+                    row.SetAttributeValue("customHeight", 1);
+                }
             }
             // Zero leaves existing view unchanged on edits; positive values replace pane only.
             if (request.freezeRows > 0 || request.freezeColumns > 0)

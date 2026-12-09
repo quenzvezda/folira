@@ -152,7 +152,7 @@ public static class Verification
             ["replace_word_text .mode"] = ["all", "first"],
             ["replace_word_text .scope"] = wordScope,
             ["report_issue .category"] = IssueReportStore.Categories,
-            ["restructure_workbook .operations[].type"] = ["addSheet", "renameSheet", "deleteSheet", "moveSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "mergeCells", "unmergeCells"],
+            ["restructure_workbook .operations[].type"] = ["addSheet", "renameSheet", "deleteSheet", "moveSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "mergeCells", "unmergeCells", "autoFitRows", "autoFitColumns"],
             ["create_word .document.preset"] = presets,
             ["create_word .document.blocks[].type"] = blockTypes,
             ["edit_word .edits[].action"] = V(new WordEditActionsAttribute()),
