@@ -8,7 +8,7 @@ using ModelContextProtocol.Protocol;
 
 namespace Folira;
 
-public static class ReadingVerification
+public static partial class ReadingVerification
 {
     static void Check(bool condition, string label)
     {
@@ -136,6 +136,7 @@ public static class ReadingVerification
         }
         Error(tools.CompareWord(w, wc, pageSize: 1, continuation: compareCursor), "stale_revision");
         await SkipEmptyAndEscapingAsync(directory, tools);
+        await MarkdownAsync(directory, tools);
         await SessionChecksAsync(policy, tools, x, w);
         await ProtocolChecksAsync(directory, x, w);
         // The only source alteration above was intentional synthetic fixture augmentation.
@@ -234,7 +235,7 @@ public static class ReadingVerification
         await using (var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira M2 test", Command = info.FileName, Arguments = info.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) })))
         {
             var list = await client.ListToolsAsync();
-            Check(new[] { "read_ranges", "find_rows", "read_word", "compare_ranges", "compare_word", "read_word_image", "open_read_session", "close_read_session", "inspect_workbook", "read_comments" }.All(name => list.Any(t => t.Name == name)), "MCP discovery includes complete M2 tool surface");
+            Check(new[] { "read_ranges", "find_rows", "read_word", "compare_ranges", "compare_word", "read_word_image", "export_word_markdown", "open_read_session", "close_read_session", "inspect_workbook", "read_comments" }.All(name => list.Any(t => t.Name == name)), "MCP discovery includes complete M2 tool surface");
             string rangeSchema = list.Single(t => t.Name == "read_ranges").JsonSchema.GetRawText();
             Check(rangeSchema.Contains("\"sheet\"") && rangeSchema.Contains("\"range\""), "discovered range schema declares explicit lowercase sheet/range properties");
             var arguments = new Dictionary<string, object?> { ["path"] = x, ["ranges"] = new[] { new { sheet = "Data", range = "A2:B3" }, new { sheet = "Shifted", range = "B4:D5" } }, ["pageSize"] = 2 };
