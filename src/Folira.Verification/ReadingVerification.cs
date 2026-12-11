@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Xml.Linq;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 
@@ -134,6 +135,7 @@ public static class ReadingVerification
             ReadingFixtures.Put(z, "word/document.xml", xml.Replace("Changed Heading", "Changed Again"));
         }
         Error(tools.CompareWord(w, wc, pageSize: 1, continuation: compareCursor), "stale_revision");
+        await SkipEmptyAndEscapingAsync(directory, tools);
         await SessionChecksAsync(policy, tools, x, w);
         await ProtocolChecksAsync(directory, x, w);
         // The only source alteration above was intentional synthetic fixture augmentation.
@@ -144,6 +146,42 @@ public static class ReadingVerification
             await BenchmarkAsync(directory, policy);
         Console.WriteLine("M2 reading verification complete; no product client integrations or native Office work performed.");
     }
+    // read_word skipEmpty keeps locators; tool results escape only what JSON requires.
+    static async Task SkipEmptyAndEscapingAsync(string directory, Tools tools)
+    {
+        string path = Path.Combine(directory, "skip-empty.docx");
+        const string special = "Say \"hi\" <b> & caf\u00E9\u00A0x \u2014 \u2018ok\u2019";
+        Result(await tools.CreateWord(path, new([new("heading", "Title"), new("paragraph", "First"), new("paragraph", special)])));
+        using (var z = ZipFile.Open(path, ZipArchiveMode.Update))
+        {
+            XDocument xml;
+            using (var stream = z.GetEntry("word/document.xml")!.Open()) xml = XDocument.Load(stream);
+            var W = ReadingPackage.W;
+            var first = xml.Descendants(W + "p").Single(p => p.Value == "First");
+            first.AddAfterSelf(
+                new XElement(W + "p"),
+                new XElement(W + "p", new XElement(W + "r", new XElement(W + "t", new XAttribute(XNamespace.Xml + "space", "preserve"), " \u00A0\t "))),
+                new XElement(W + "p", new XElement(W + "r", new XElement(W + "br", new XAttribute(W + "type", "page")))),
+                new XElement(W + "p", new XElement(W + "pPr", new XElement(W + "outlineLvl", new XAttribute(W + "val", "0")))));
+            ReadingFixtures.Put(z, "word/document.xml", xml.ToString(SaveOptions.DisableFormatting));
+        }
+        var all = Items(tools.ReadWord(path));
+        var kept = Items(tools.ReadWord(path, skipEmpty: true));
+        string[] Locators(JsonElement items) => items.EnumerateArray().Select(i => i.GetProperty("locator").GetString()!.Split('/').Last()).ToArray();
+        Check(Locators(all).SequenceEqual(["1", "2", "3", "4", "5", "6", "7"]) && Locators(kept).SequenceEqual(["1", "2", "5", "6", "7"]),
+            "skipEmpty omits empty and whitespace-only paragraphs, keeps page breaks and empty headings, and leaves locators unchanged");
+        var firstPage = Result(tools.ReadWord(path, pageSize: 2, skipEmpty: true));
+        string next = firstPage.GetProperty("result").GetProperty("pagination").GetProperty("next").GetString()!;
+        Check(Locators(Items(tools.ReadWord(path, pageSize: 2, skipEmpty: true, continuation: next))).SequenceEqual(["5", "6"]), "skipEmpty continuation resumes after the last returned block");
+        Error(tools.ReadWord(path, pageSize: 2, continuation: next), "invalid_cursor");
+
+        string raw = tools.ReadWord(path).Content.OfType<TextContentBlock>().First().Text;
+        // The relaxed encoder still escapes a few invisible characters such as NBSP.
+        Check(raw.Contains("Say \\\"hi\\\" <b> & caf\u00E9\\u00A0x \u2014 \u2018ok\u2019") && !raw.Contains("\\u0022") && !raw.Contains("\\u003C") && !raw.Contains("\\u2014"),
+            "tool results write quotes as \\\", and <, &, accented letters, dashes and curly quotes as themselves");
+        Check(all.EnumerateArray().Last().GetProperty("text").GetString() == special, "relaxed escaping round-trips the exact text");
+    }
+
     static async Task SessionChecksAsync(FilePolicy policy, Tools tools, string x, string w)
     {
         long before = SourceLease.HashPasses;

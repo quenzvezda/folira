@@ -206,7 +206,7 @@ public sealed class ReadPagination
                 more = true;
                 break;
             }
-            int size = JsonSerializer.SerializeToUtf8Bytes(item).Length;
+            int size = JsonSerializer.SerializeToUtf8Bytes(item, Contract.OutputJson).Length;
             int addedBytes = size + (items.Count == 0 ? 0 : 1);
             if (bytes + addedBytes > maxPageBytes)
             {

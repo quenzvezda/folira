@@ -36,6 +36,11 @@ public static class Contract
         return new FoliraException("unsupported_format", $"{named} is not supported here; this tool accepts {supported}.", hint);
     }
     public const int MaxJsonBytes = 512_000;
+    // Tool results are read by agents, not embedded in HTML: escape only what JSON requires
+    // (quotes, backslashes, control characters), so <, >, &, ' and non-ASCII text such as accented
+    // letters, dashes or curly quotes are sent as themselves instead of six-character \uXXXX
+    // escapes. The encoder still escapes a few invisible characters such as NBSP.
+    public static readonly JsonSerializerOptions OutputJson = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     public const long DefaultMaxSourceBytes = 128_000_000;
     internal static void CheckSourceSize(long length, long limit)
     {
@@ -63,7 +68,7 @@ public static class Contract
             problem = new { code = f?.Code ?? code, message = f?.Message ?? message, action = (f?.Action ?? action) + ReportKinds.Hint(f?.Code ?? code) };
             Console.Error.WriteLine(JsonSerializer.Serialize(new { level = "warning", requestId, code = f?.Code ?? code }));
         }
-        string json = JsonSerializer.Serialize(new { success = error is null, requestId, data, error = problem });
+        string json = JsonSerializer.Serialize(new { success = error is null, requestId, data, error = problem }, OutputJson);
         if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxJsonBytes)
             return Result(requestId, error: new FoliraException("output_limit", "Selected content exceeds the 512 KB JSON response limit.", "Request fewer rows or paragraphs."));
         return new CallToolResult { IsError = error is not null, Content = image is null ? [new TextContentBlock { Text = json }] : [new TextContentBlock { Text = json }, image] };

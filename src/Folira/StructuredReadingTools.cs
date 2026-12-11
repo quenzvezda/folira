@@ -77,20 +77,21 @@ public partial class Tools
     }
     [McpServerTool(Name = "read_word", Title = "Read Word document",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Read DOCX main-body blocks: headings (outline levels, style chain), paragraphs, structural tables, image metadata; unsupported blocks marked. startBlock/count (1..1000); locators are revision-scoped. includeRuns adds inline runs; includeRevisions adds tracked changes with author/date and accepted/original text. Other parts: read_word_parts.")]
-    public CallToolResult ReadWord(string path, int startBlock = 1, int count = 100, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, bool includeRuns = false, bool includeRevisions = false)
+    [Description("Read DOCX main-body blocks: headings (outline level, style chain), paragraphs, tables, image metadata, unsupported markers. startBlock/count (1..1000); locators are revision-scoped. includeRuns adds inline runs; includeRevisions, tracked changes (author/date, accepted/original text); skipEmpty omits empty paragraphs. Other parts: read_word_parts.")]
+    public CallToolResult ReadWord(string path, int startBlock = 1, int count = 100, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, bool includeRuns = false, bool includeRevisions = false, bool skipEmpty = false)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "word",
             startBlock,
             count,
             includeRuns,
-            includeRevisions
-        }, ["Main-body XML extraction is not a complete visual representation; headers/footers/footnotes/endnotes/comments are read separately with read_word_parts", "Deleted revision text omitted and revision markers reported; fields not evaluated; numbering not resolved", "Heading outline resolves direct paragraph properties, then the paragraph (or default) style and its basedOn chain; cyclic or deeper-than-16 chains are marked in unsupported and not treated as headings", includeRuns ? "Runs carry direct bold/italic/underline and external hyperlinks only; style-inherited formatting is not resolved. A run listing otherFormatting (e.g. color, sz, rStyle) loses those properties if its paragraph is replaced" : "Inline formatting omitted; use includeRuns=true before replacing formatted paragraphs", "Drawings expose original embedded image metadata; external targets never fetched; tables remain structural", .. (includeRevisions ? ["Paragraphs with tracked changes add revisions (locator, type, author, date, text, offset) plus acceptedText (all changes accepted) and originalText (all rejected); text keeps its default view (deletions omitted); table row/cell structure revisions are not listed"] : Array.Empty<string>())], cancellationToken, p => WordItems(p, startBlock, count, cancellationToken, includeRuns, includeRevisions));
-    static IEnumerable<object> WordItems(string path, int start, int count, CancellationToken ct, bool includeRuns = false, bool includeRevisions = false)
+            includeRevisions,
+            skipEmpty
+        }, ["Main-body XML extraction is not a complete visual representation; headers/footers/footnotes/endnotes/comments are read separately with read_word_parts", "Deleted revision text omitted and revision markers reported; fields not evaluated; numbering not resolved", "Heading outline resolves direct paragraph properties, then the paragraph (or default) style and its basedOn chain; cyclic or deeper-than-16 chains are marked in unsupported and not treated as headings", includeRuns ? "Runs carry direct bold/italic/underline and external hyperlinks only; style-inherited formatting is not resolved. A run listing otherFormatting (e.g. color, sz, rStyle) loses those properties if its paragraph is replaced" : "Inline formatting omitted; use includeRuns=true before replacing formatted paragraphs", "Drawings expose original embedded image metadata; external targets never fetched; tables remain structural", .. (skipEmpty ? ["skipEmpty omits top-level paragraphs with no text other than spaces/tabs and no image, field, revision or heading; block numbers and locators are unchanged, so a gap in locators marks omitted blocks; paragraphs inside table cells are kept"] : Array.Empty<string>()), .. (includeRevisions ? ["Paragraphs with tracked changes add revisions (locator, type, author, date, text, offset) plus acceptedText (all changes accepted) and originalText (all rejected); text keeps its default view (deletions omitted); table row/cell structure revisions are not listed"] : Array.Empty<string>())], cancellationToken, p => WordItems(p, startBlock, count, cancellationToken, includeRuns, includeRevisions, skipEmpty));
+    static IEnumerable<object> WordItems(string path, int start, int count, CancellationToken ct, bool includeRuns = false, bool includeRevisions = false, bool skipEmpty = false)
     {
         using var w = new WordReader(path) { IncludeRuns = includeRuns, IncludeRevisions = includeRevisions };
-        foreach (var item in w.Blocks(start, count, ct))
+        foreach (var item in w.Blocks(start, count, ct, skipEmpty))
             yield return item;
     }
     [McpServerTool(Name = "read_word_image", Title = "Extract Word image",

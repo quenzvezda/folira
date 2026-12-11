@@ -176,7 +176,13 @@ public sealed partial class WordReader : IDisposable
             reason = "main-body block outside paragraph/table scope; not silently treated as complete text"
         };
     }
-    public IEnumerable<object> Blocks(int start, int count, CancellationToken ct)
+    // A top-level paragraph with nothing to read: no text other than spaces and tabs, no image,
+    // field, revision or other marker, and not a heading. Page and column breaks count as content.
+    bool EmptyParagraph(XElement node)
+        => node.Name == W + "p" && !node.Descendants().Any(e => e.Name.LocalName is "blip" or "drawing" or "object" or "pict" or "fldChar" or "instrText" or "fldSimple" or "del" or "ins" or "smartTag" or "txbxContent" or "sdt")
+            && ParagraphText(node).All(c => c is ' ' or '\u00A0' or '\t') && Outline(node) is (null, null);
+
+    public IEnumerable<object> Blocks(int start, int count, CancellationToken ct, bool skipEmpty = false)
     {
         if (start < 1 || count is < 1 or > 1000 || start > 1000000)
             throw new InputException("A Word selection covers 1..1000 blocks.");
@@ -190,6 +196,8 @@ public sealed partial class WordReader : IDisposable
                 continue;
             if (i >= (long)start + count)
                 yield break;
+            if (skipEmpty && EmptyParagraph(node))
+                continue;
             yield return Block(node, "word/document.xml#body/block/" + i, 0);
         }
     }

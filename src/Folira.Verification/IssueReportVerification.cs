@@ -78,6 +78,7 @@ public static class IssueReportVerification
         await Strict(directory, policy, tools, book, compound);
         await StrictContent(directory, policy, tools, root);
         Export(directory);
+        SinceReview(directory);
         Cli(directory);
         await Measure(directory, policy, tools, compound);
         await Protocol(directory, root, book, compound);
@@ -337,6 +338,45 @@ public static class IssueReportVerification
         using (new FileStream(files[0].FullName, FileMode.Open, FileAccess.Read, FileShare.Read))
             exit = IssueReportCli.Run(["clear", "--yes", "--dir", reports]);
         Check(exit == 1 && IssueReportStore.ReportFiles(reports).Count == 1, "clear exits non-zero when a report file could not be deleted");
+    }
+
+    static void SinceReview(string directory)
+    {
+        string reports = Path.Combine(directory, "reports-since");
+        using (var store = new IssueReportStore(reports, ReportPrivacy.Dogfood, null))
+        {
+            store.RecordAgent(new AgentIssue("other", "before review one", null, null, null, null, null, null, null, null), "req1");
+            store.RecordAgent(new AgentIssue("other", "before review two", null, null, null, null, null, null, null, null), "req2");
+        }
+        static string? Code(Action action)
+        {
+            try { action(); return null; }
+            catch (FoliraException e) { return e.Code; }
+        }
+        Check(Code(() => IssueReportCli.Since(reports, "reviewed")) == "review_marker_missing", "--since reviewed without a marker fails with review_marker_missing");
+        Check(Code(() => IssueReportCli.Since(reports, "yesterday")) == "invalid_arguments", "an unreadable --since value is refused");
+        Check(Code(() => IssueReportCli.Run(["clear", "--yes", "--since", "2026-01-01", "--dir", reports])) == "invalid_arguments" && IssueReportStore.ReportFiles(reports).Count == 2, "--since is refused outside list and export");
+        Check(IssueReportCli.Since(reports, "2026-12-09T07:11:00Z") == new DateTime(2026, 12, 9, 7, 11, 0, DateTimeKind.Utc)
+            && IssueReportCli.Since(reports, "2026-12-09T14:11:00+07:00") == new DateTime(2026, 12, 9, 7, 11, 0, DateTimeKind.Utc)
+            && IssueReportCli.Since(reports, "2026-12-09T14:11") == new DateTime(2026, 12, 9, 14, 11, 0, DateTimeKind.Local).ToUniversalTime(), "--since reads UTC, offset and local times");
+        Check(IssueReportCli.List(reports, new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc)).Contains("2 of 2 last seen after 2000-01-01T00:00:00.000Z"), "list names how many reports the filter shows");
+
+        Check(IssueReportCli.Run(["reviewed", "--dir", reports]) == 0 && File.Exists(Path.Combine(reports, IssueReportCli.ReviewMarker)), "reports reviewed writes the review marker");
+        var reviewed = IssueReportCli.Since(reports, "reviewed");
+        Check(IssueReportCli.List(reports, reviewed).Contains("0 of 2 last seen after"), "reports seen before the review are hidden by --since reviewed");
+        Thread.Sleep(20);
+        using (var store = new IssueReportStore(reports, ReportPrivacy.Dogfood, null))
+            store.RecordAgent(new AgentIssue("slow", "after review", null, null, null, null, "read_ranges", null, null, null), "req3");
+        string list = IssueReportCli.List(reports, reviewed);
+        Check(list.Contains("1 of 3 last seen after") && list.Contains("read_ranges") && list.Split('\n').Count(l => l.Contains(" agent ")) == 1, "a report recorded after the review is listed alone");
+        string json = Path.Combine(directory, "since.json");
+        IssueReportCli.Export(reports, json, true, reviewed);
+        using (var bundle = JsonDocument.Parse(File.ReadAllText(json)))
+            Check(bundle.RootElement.GetProperty("reports").GetArrayLength() == 1 && bundle.RootElement.GetProperty("sinceUtc").GetString()!.EndsWith('Z'), "JSON export with --since bundles only newer reports and names the time");
+        string markdown = Path.Combine(directory, "since.md");
+        IssueReportCli.Export(reports, markdown, false, reviewed);
+        Check(File.ReadAllText(markdown).Contains("1 of 3 last seen after"), "Markdown export with --since states the filter");
+        Check(IssueReportCli.Run(["clear", "--yes", "--dir", reports]) == 0 && File.Exists(Path.Combine(reports, IssueReportCli.ReviewMarker)) && IssueReportCli.Since(reports, "reviewed") == reviewed, "clear keeps the review marker");
     }
 
     static void Export(string directory)

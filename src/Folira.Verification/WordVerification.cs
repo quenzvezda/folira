@@ -222,7 +222,7 @@ public static class WordVerification
             new() { ["text"] = " italic\tunderlined\nline", ["italic"] = true, ["underline"] = true },
         };
         string originalRuns = detailed[1].GetProperty("runs").GetRawText();
-        Check(originalRuns == JsonSerializer.Serialize(expected), "includeRuns returns merged bold/italic/underline/hyperlink runs");
+        Check(originalRuns == JsonSerializer.Serialize(expected, Contract.OutputJson), "includeRuns returns merged bold/italic/underline/hyperlink runs");
         Check(detailed[0].GetProperty("type").GetString() == "heading" && detailed[0].GetProperty("runs")[1].GetProperty("italic").GetBoolean(), "heading runs keep inline formatting");
         Check(detailed[2].GetProperty("runs").GetArrayLength() == 1, "plain paragraph has one unformatted run");
 
@@ -248,7 +248,7 @@ public static class WordVerification
             new() { ["text"] = "struck ", ["otherFormatting"] = new[] { "strike" } },
             new() { ["text"] = "link", ["underline"] = true, ["hyperlink"] = link },
         };
-        bool otherMatches = otherRuns == JsonSerializer.Serialize(otherExpected);
+        bool otherMatches = otherRuns == JsonSerializer.Serialize(otherExpected, Contract.OutputJson);
         Check(otherMatches, "otherFormatting flags colour/size and strike runs, merges identically flagged runs, keeps differently flagged runs apart and leaves Folira hyperlinks clean" + (otherMatches ? "" : " (actual " + otherRuns + ")"));
 
         string replaced = Path.Combine(directory, "runs-plain.docx");

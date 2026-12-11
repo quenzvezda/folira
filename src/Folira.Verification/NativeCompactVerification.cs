@@ -57,7 +57,7 @@ public static class NativeCompactVerification
         do
         {
             var p = Project(bytes: 4096, next: cursor); var ni = p["native"]!["items"]!.AsArray(); var pagination = p["native"]!["pagination"]!;
-            Check(Encoding.UTF8.GetByteCount(ni.ToJsonString()) == pagination["itemJsonBytes"]!.GetValue<int>() && pagination["itemJsonBytes"]!.GetValue<int>() <= 4096, "native actual array byte bounds");
+            Check(Encoding.UTF8.GetByteCount(ni.ToJsonString(Contract.OutputJson)) == pagination["itemJsonBytes"]!.GetValue<int>() && pagination["itemJsonBytes"]!.GetValue<int>() <= 4096, "native actual array byte bounds");
             addresses.AddRange(ni.Select(x => x!["address"]!.GetValue<string>())); cursor = pagination["next"]?.GetValue<string>(); pageCount++;
         } while (cursor is not null);
         Check(addresses.Count == 192 && addresses.Distinct().Count() == 192 && pageCount > 1, "native byte pages recover each address once");
