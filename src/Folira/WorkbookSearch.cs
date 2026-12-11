@@ -56,8 +56,9 @@ public sealed partial class WorkbookReader
     }
     public IEnumerable<object> Find(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct, string keyType = "stored", string format = "compact")
     {
+        if (columns is { Length: 0 }) throw new InputException(EmptyColumns);
         if (sheets is null || columns is null || key is null || sheets.Length is < 1 or > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) || columns.Length > 32 || string.IsNullOrWhiteSpace(keyHeader) || keyHeader.Length > 128 || key.Length > 64000 || columns.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 128))
-            throw new InputException("Lookup bounds: sheets 1..16 names, keyHeader 1..128 characters, key up to 64000 characters, columns up to 32 names of 1..128 characters.");
+            throw new InputException("Lookup bounds: sheets 1..16 names, keyHeader 1..128 characters, key up to 64000 characters, columns 1..32 names of 1..128 characters.");
         if (keyType is not ("stored" or "date")) throw new InputException("keyType must be stored or date.");
         if (format is not ("compact" or "detailed")) throw new InputException("format must be compact or detailed.");
         DateOnly dateKey = default;

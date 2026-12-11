@@ -60,7 +60,7 @@ public static partial class PackageWriter
     static AppendTarget LocateAppend(Dictionary<string, byte[]> parts, string source, string sheet, string[] keys, int? headerRow, string headerMatch, int count, CancellationToken ct)
     {
         using var reader = new WorkbookReader(source);
-        var info = reader.Sheets.SingleOrDefault(s => s.Name == sheet) ?? throw new FoliraException("sheet_not_found", "The selected worksheet does not exist or is not a supported worksheet.", "Inspect workbook sheets and use a returned worksheet name.");
+        var info = reader.Sheets.SingleOrDefault(s => s.Name == sheet) ?? throw reader.SheetNotFound(sheet);
         var comparer = TextMatch.Comparer(headerMatch);
         string Key(string text) => TextMatch.Normalize(text, headerMatch);
         var candidates = new List<(int Row, Dictionary<string, List<(int Column, string Stored)>> Map, Dictionary<int, string> Texts)>();

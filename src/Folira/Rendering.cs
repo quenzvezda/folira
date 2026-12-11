@@ -73,10 +73,7 @@ public sealed class RenderService : IDisposable
         {
             var xml = ReadingPackage.Load(zip, part.FullName); var w = ReadingPackage.W;
             if (xml.Descendants().Any(e => e.Name == w + "altChunk" || e.Name == w + "object" || e.Name == w + "control")) throw Error("unsupported_native_content", "Native Word rendering refuses altChunk, objects and controls.");
-            // Complex fields can split instructions across runs: refuse them rather
-            // than attempting a token filter that can miss DDE/INCLUDE* instructions.
-            if (xml.Descendants(w + "fldChar").Any() || xml.Descendants(w + "instrText").Any()) throw Error("unsupported_native_content", "Native Word rendering supports only simple PAGE/NUMPAGES fields.");
-            if (xml.Descendants(w + "fldSimple").Any(e => !new[] { "PAGE", "NUMPAGES" }.Contains(((string?)e.Attribute(w + "instr") ?? "").Trim(), StringComparer.OrdinalIgnoreCase))) throw Error("unsupported_native_content", "Native Word rendering supports only simple PAGE/NUMPAGES fields.");
+            if (WordFieldPolicy.Refusal(xml) is { } field) throw Error("unsupported_native_content", $"Native Word rendering refuses {field} in {part.FullName}; supported fields are {WordFieldPolicy.Supported}, shown with their stored results.");
         }
     }
     async Task<Entry> Prepare(SourceLease source, string? sheet, string? range, int[] pages, int width, int height, CancellationToken ct)

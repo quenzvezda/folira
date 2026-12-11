@@ -67,12 +67,14 @@ public sealed partial class WorkbookReader
     // The original exact lookup stays on Find; this path serves explicit loose header/key
     // matching and additional AND filters. With exact modes and no filters it produces
     // the same items as Find (checked by excel-direct-test).
+    const string EmptyColumns = "columns must name 1..32 headers whose values to return; an empty list would return rows without values. Use read_ranges to read whole rows.";
     public IEnumerable<object> FindMatching(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct,
         string keyType = "stored", string format = "compact", string headerMatch = "exact", string keyMatch = "exact", ColumnFilter[]? filters = null)
     {
+        if (columns is { Length: 0 }) throw new InputException(EmptyColumns);
         if (sheets is null || columns is null || key is null || sheets.Length is < 1 or > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) ||
             columns.Length > 32 || string.IsNullOrWhiteSpace(keyHeader) || keyHeader.Length > 128 || key.Length > 64000 || columns.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 128))
-            throw new InputException("Lookup bounds: sheets 1..16 names, keyHeader 1..128 characters, key up to 64000 characters, columns up to 32 names of 1..128 characters.");
+            throw new InputException("Lookup bounds: sheets 1..16 names, keyHeader 1..128 characters, key up to 64000 characters, columns 1..32 names of 1..128 characters.");
         if (keyType is not ("stored" or "date"))
             throw new InputException("keyType must be stored or date.");
         if (format is not ("compact" or "detailed"))

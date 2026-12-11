@@ -68,7 +68,16 @@ public sealed partial class WorkbookReader : IDisposable
         catch { zip.Dispose(); throw; }
     }
     static string? BuiltIn(int id) => id switch { 0 => "General", 1 => "0", 2 => "0.00", 9 => "0%", 10 => "0.00%", 14 => "mm-dd-yy", 15 => "d-mmm-yy", 16 => "d-mmm", 17 => "mmm-yy", 18 => "h:mm AM/PM", 19 => "h:mm:ss AM/PM", 20 => "h:mm", 21 => "h:mm:ss", 22 => "m/d/yy h:mm", 45 => "mm:ss", 46 => "[h]:mm:ss", 47 => "mmss.0", _ => null };
-    SheetInfo Sheet(string name) => Sheets.SingleOrDefault(s => s.Name == name) ?? throw new FoliraException("sheet_not_found", "The selected worksheet does not exist or is not a supported worksheet.", "Inspect workbook sheets and use a returned worksheet name.");
+    // Names the worksheets that do exist, so a guessed name such as Sheet1 can be corrected in one step.
+    public FoliraException SheetNotFound(string name)
+    {
+        static string Clip(string text) => text.Length > 64 ? text[..64] + "..." : text;
+        var names = Sheets.Take(20).Select(s => "\"" + Clip(s.Name) + "\"").ToList();
+        if (Sheets.Count > 20) names.Add("and " + (Sheets.Count - 20) + " more");
+        string available = names.Count == 0 ? "The workbook has no supported worksheets." : "Worksheets: " + string.Join(", ", names) + ".";
+        return new FoliraException("sheet_not_found", $"Worksheet \"{Clip(name)}\" does not exist or is not a supported worksheet. {available}", "Use one of the listed worksheet names exactly; names are case-sensitive here.");
+    }
+    SheetInfo Sheet(string name) => Sheets.SingleOrDefault(s => s.Name == name) ?? throw SheetNotFound(name);
     public IEnumerable<(int Row, List<StoredCell> Cells)> Rows(string name, CancellationToken ct = default, int minRow = 1, int maxRow = 1048576, ISet<int>? selectedColumns = null)
     {
         var sheet = Sheet(name);

@@ -154,6 +154,8 @@ public static partial class ExcelDirectVerification
 
         Error(tools.FindRows(path, ["Loose"], "Key", "2026-01-01", ["Owner"], keyType: "date", keyMatch: "contains"), "invalid_input", "date keys refuse loose key matching");
         Error(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], keyMatch: "fuzzy"), "invalid_input", "unknown key match mode refused");
+        Error(tools.FindRows(path, ["Loose"], "Key", "CASE", []), "invalid_input", "empty columns refused on exact lookup instead of returning rows without values");
+        Error(tools.FindRows(path, ["Loose"], "Key", "CASE", [], keyMatch: "contains"), "invalid_input", "empty columns refused on loose lookup");
         Error(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], headerMatch: "contains"), "invalid_input", "contains is not a header mode");
         Error(tools.FindRows(path, ["Loose"], "Key", "", ["Owner"], keyMatch: "contains"), "invalid_input", "empty contains key refused");
         Error(tools.FindRows(path, ["Loose"], "Key", "  ", ["Owner"], keyMatch: "trimmed"), "invalid_input", "whitespace-only trimmed key refused");

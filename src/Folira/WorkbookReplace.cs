@@ -43,7 +43,7 @@ public static partial class PackageWriter
             foreach (string sheet in targets)
             {
                 if (!reader.Sheets.Any(s => s.Name == sheet))
-                    throw new FoliraException("sheet_not_found", "The selected worksheet does not exist or is not a supported worksheet.", "Inspect workbook sheets and use a returned worksheet name.");
+                    throw reader.SheetNotFound(sheet);
                 var areas = rectangles?.Where(r => r.Sheet == sheet).Select(r => r.Area).ToArray();
                 int minRow = areas?.Min(a => a.R1) ?? 1, maxRow = areas?.Max(a => a.R2) ?? 1_048_576;
                 foreach (var row in reader.Rows(sheet, ct, minRow, maxRow))

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.Json;
+using ModelContextProtocol.Protocol;
 using static Folira.ReadingPackage;
 
 namespace Folira;
@@ -93,6 +94,11 @@ public static partial class ExcelDirectVerification
         Error(tools.SearchValues(path, "alpha", maxMatches: 0), "invalid_input", "maxMatches bound enforced");
         Error(tools.SearchValues(path, "alpha", ["Orders", "Orders"]), "invalid_input", "duplicate sheets refused");
         Error(tools.SearchValues(path, "alpha", ["Missing"]), "sheet_not_found", "unknown sheet refused before scanning");
+        using (var missing = JsonDocument.Parse(tools.SearchValues(path, "alpha", ["Missing"]).Content.OfType<TextContentBlock>().First().Text))
+        {
+            string message = missing.RootElement.GetProperty("error").GetProperty("message").GetString()!;
+            Check(message.Contains("\"Missing\"") && message.Contains("\"Orders\""), "sheet_not_found names the requested sheet and the existing worksheets");
+        }
         Check(Hash(path) == before, "value search leaves the source unchanged");
 
         string changing = Path.Combine(directory, "search-changing.xlsx");
