@@ -279,11 +279,9 @@ public sealed partial class WorkbookReader : IDisposable
         }
         return result;
     }
-    public IEnumerable<object> Ranges(RangeSelection[] selections, CancellationToken ct, string format = "detailed", bool skipBlanks = false)
+    // Every stored cell inside the selections, keyed by sheet and address; blanks are absent.
+    Dictionary<(string Sheet, string Address), StoredCell> SelectedCells(RangeSelection[] selections, CancellationToken ct)
     {
-        ValidateRangeOptions(selections, format);
-        if (selections is null || selections.Any(s => s is null) || selections.Length is < 1 or > 8 || selections.Sum(s => { var x = Rectangle(s.Range); return (x.C2 - x.C1 + 1) * (x.R2 - x.R1 + 1); }) > 20000)
-            throw new InputException("ranges: 1..8 selections covering at most 20000 cells in total.");
         var selected = new Dictionary<(string Sheet, string Address), StoredCell>();
         int characters = 0;
         foreach (var group in selections.GroupBy(s => s.Sheet, StringComparer.Ordinal))
@@ -304,6 +302,18 @@ public sealed partial class WorkbookReader : IDisposable
                     selected[(group.Key, cell.Address)] = cell;
                 }
         }
+        return selected;
+    }
+    public IEnumerable<object> Ranges(RangeSelection[] selections, CancellationToken ct, string format = "detailed", bool skipBlanks = false)
+    {
+        ValidateRangeOptions(selections, format);
+        if (format == "table")
+        {
+            foreach (var row in TableRows(selections, ct, skipBlanks))
+                yield return row;
+            yield break;
+        }
+        var selected = SelectedCells(selections, ct);
         for (int i = 0; i < selections.Length; i++)
         {
             var s = selections[i];
@@ -327,11 +337,11 @@ public sealed partial class WorkbookReader : IDisposable
     }
     static void ValidateRangeOptions(RangeSelection[] selections, string format)
     {
-        if (format is not ("compact" or "detailed")) throw new InputException("format must be compact or detailed.");
+        if (format is not ("compact" or "detailed" or "table")) throw new InputException("format must be compact, detailed or table.");
         if (selections is null || selections.Any(s => s is null) || selections.Length is < 1 or > 8 || selections.Sum(s => { var x = Rectangle(s.Range); return (x.C2 - x.C1 + 1) * (x.R2 - x.R1 + 1); }) > 20000)
             throw new InputException("ranges: 1..8 selections covering at most 20000 cells in total.");
     }
-    public object RangeMetadata(RangeSelection[] selections, string format, bool skipBlanks)
+    public object RangeMetadata(RangeSelection[] selections, string format, bool skipBlanks, CancellationToken ct = default)
     {
         ValidateRangeOptions(selections, format);
         var metadata = new Dictionary<string, object?>
@@ -342,6 +352,7 @@ public sealed partial class WorkbookReader : IDisposable
             ["selections"] = selections.Select((s, i) => new { selection = i, sheet = s.Sheet, range = s.Range, locatorPrefix = Sheet(s.Sheet).Part + "#" }).ToArray(),
             ["valueSemantics"] = "Stored values or formula caches; not recalculated. FormulaType means a formula exists; a missing Value means no stored value/cache. Shared followers carry DerivedFormula (translated from the master, not stored text) only when translation is certain; DerivedFormulaStatus explains a follower left unexpanded."
         };
+        if (format == "table") metadata["table"] = TableMetadata(selections, ct);
         if (format == "compact") metadata["compactDefaults"] = new { NumberFormat = "General when omitted; NumberFormatAbsent=true means no format available", RawValue = "same as Value when omitted, except RawValueAbsent=true means no raw v element", InterpretationStatus = "numeric; display formatting not applied when omitted on a number without Interpretation", locator = "metadata.selections[selection].locatorPrefix + cell.Address", nullFields = "omitted; empty strings/zero/false retained" };
         return metadata;
     }

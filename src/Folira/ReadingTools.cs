@@ -59,27 +59,27 @@ public partial class Tools
         }));
     [McpServerTool(Name = "read_ranges", Title = "Read workbook ranges",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Read stored values and formulas from 1-8 XLSX ranges (20000 cells in total). Use it when you "
+    [Description("Read stored values and formulas from 1-8 XLSX ranges (max 20000 cells). Use it when you "
         + "know the addresses; locate data first with find_rows or search_values. Values are stored or "
-        + "cached results, never recalculated. Output is compact and paged by bytes; pass pagination.next "
-        + "as continuation with every other argument unchanged.")]
-    public CallToolResult ReadRanges(string path, RangeSelection[] ranges, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, [OutputFormats] string format = "compact", bool skipBlanks = false, [PageBytes] int maxPageBytes = 20000)
+        + "cached results, never recalculated. Output is paged by bytes; pass pagination.next "
+        + "as continuation, other arguments unchanged. format=table: one row per item, typed values.")]
+    public CallToolResult ReadRanges(string path, RangeSelection[] ranges, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, [RangeFormats] string format = "compact", bool skipBlanks = false, [PageBytes] int maxPageBytes = 20000)
         => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
         {
             operation = "ranges",
             ranges,
             format,
             skipBlanks
-        }, ["Stored/cache values only; freshness of cached/external values unknown", "Shared formula followers expose DerivedFormula only when translation from the master is certain, otherwise DerivedFormulaStatus; formatting/date inference is a documented subset", "Drawings, merged-cell display and visual layout are outside cell-value extraction"], cancellationToken, p => RangeItems(p, ranges, format, skipBlanks, cancellationToken), maxPageBytes, p => RangeMetadata(p, ranges, format, skipBlanks));
+        }, ["Stored/cache values only; freshness of cached/external values unknown", "Shared formula followers expose DerivedFormula only when translation from the master is certain, otherwise DerivedFormulaStatus; formatting/date inference is a documented subset", "Drawings, merged-cell display and visual layout are outside cell-value extraction"], cancellationToken, p => RangeItems(p, ranges, format, skipBlanks, cancellationToken), maxPageBytes, p => RangeMetadata(p, ranges, format, skipBlanks, cancellationToken));
     static IEnumerable<object> RangeItems(string path, RangeSelection[] ranges, string format, bool skipBlanks, CancellationToken ct)
     {
         using var workbook = new WorkbookReader(path);
         foreach (var item in workbook.Ranges(ranges, ct, format, skipBlanks))
             yield return item;
     }
-    static object RangeMetadata(string path, RangeSelection[] ranges, string format, bool skipBlanks)
+    static object RangeMetadata(string path, RangeSelection[] ranges, string format, bool skipBlanks, CancellationToken ct)
     {
         using var workbook = new WorkbookReader(path);
-        return workbook.RangeMetadata(ranges, format, skipBlanks);
+        return workbook.RangeMetadata(ranges, format, skipBlanks, ct);
     }
 }

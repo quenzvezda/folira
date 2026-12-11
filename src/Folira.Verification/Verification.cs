@@ -142,7 +142,7 @@ public static class Verification
             ["search_values .match"] = TextMatch.ValueModes,
             ["replace_values .match"] = TextMatch.ValueModes,
             ["append_rows .headerMatch"] = TextMatch.HeaderModes,
-            ["read_ranges .format"] = formats,
+            ["read_ranges .format"] = V(new RangeFormatsAttribute()),
             ["read_native_range .format"] = formats,
             ["inspect_workbook .detail"] = ["summary", "structures"],
             ["compare_ranges .mode"] = ["value", "raw", "formula"],

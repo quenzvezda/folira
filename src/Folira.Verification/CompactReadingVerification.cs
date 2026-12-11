@@ -42,6 +42,55 @@ public static class CompactReadingVerification
         Require(Field(detailed, "InterpretationStatus") == status, "compact interpretation status retained/defaulted exactly");
         Require(!compact.EnumerateObject().Any(p => p.Value.ValueKind == JsonValueKind.Null), "compact cell has no null properties");
     }
+    // A table row item reconstructs the detailed cell: value type, stored value, number format
+    // and interpretation status for numbers/dates, and every formula field.
+    static void TableParity(JsonElement detailed, JsonElement row, int k, string column, JsonElement legend)
+    {
+        string type = detailed.GetProperty("ValueType").GetString()!;
+        string? value = Field(detailed, "Value");
+        var v = row.GetProperty("values")[k];
+        JsonElement note = row.TryGetProperty("notes", out var notes) && notes.TryGetProperty(column, out var n) ? n : default;
+        string? Note(string name) => note.ValueKind == JsonValueKind.Object ? Field(note, name) : null;
+        bool noted = Note("Value") is not null;
+        Require(!noted || Note("Value") == value && Note("ValueType") == type, "table note keeps the exact stored value " + column);
+        switch (type)
+        {
+            case "blank": Require(v.ValueKind == JsonValueKind.Null, "table blank is null " + column); break;
+            case "string" or "iso-date": Require(v.GetString() == value && !noted, "table text is exact " + column); break;
+            case "boolean": Require(v.ValueKind == (value == "true" ? JsonValueKind.True : JsonValueKind.False), "table boolean " + column); break;
+            case "error": Require(v.GetProperty("error").GetString() == value, "table error code " + column); break;
+            case "number":
+                if (Field(detailed, "Interpretation") is { } interpretation) Require(v.GetString() == interpretation && noted, "table interpreted number carries the serial in notes " + column);
+                else Require(v.ValueKind == JsonValueKind.Number && v.GetDouble() == double.Parse(value!, System.Globalization.CultureInfo.InvariantCulture) && (noted || v.GetRawText() == value), "table number round-trips or is noted " + column);
+                break;
+            default: Require(noted, "table unsupported type is noted " + column); break;
+        }
+        foreach (string field in new[] { "Formula", "FormulaType", "FormulaReference", "SharedFormulaIndex", "DerivedFormula", "DerivedFormulaStatus" })
+            Require(Field(detailed, field) == Note(field), "table note retains " + field + " " + column);
+        Require((Field(detailed, "FormulaType") is not null && Field(detailed, "RawValue") is null) == (Note("RawValueAbsent") == "True"), "table marks absent cached results " + column);
+        int? index = row.TryGetProperty("formats", out var formats) && formats[k].ValueKind == JsonValueKind.Number ? formats[k].GetInt32() : null;
+        string? format = Field(detailed, "NumberFormat"), status = Field(detailed, "InterpretationStatus");
+        bool plain = format == "General" && status is null or "numeric; display formatting not applied";
+        if (type is not ("number" or "iso-date") || plain) { Require(index is null, "table omits default formats " + column); return; }
+        var entry = legend[index!.Value];
+        Require((entry.TryGetProperty("numberFormatAbsent", out _) ? null : Field(entry, "numberFormat")) == format && Field(entry, "interpretationStatus") == status, "table format legend reconstructs " + column);
+    }
+    static void TableMatches(JsonElement detailedItems, JsonElement table)
+    {
+        var meta = table.GetProperty("metadata").GetProperty("table");
+        var rows = table.GetProperty("items").EnumerateArray().ToArray();
+        int compared = 0;
+        foreach (var item in detailedItems.EnumerateArray())
+        {
+            int selection = item.GetProperty("selection").GetInt32();
+            var cell = item.GetProperty("cell"); string address = cell.GetProperty("Address").GetString()!;
+            string column = new(address.TakeWhile(char.IsLetter).ToArray()); int number = int.Parse(address[column.Length..]);
+            var row = rows.Single(r => r.GetProperty("selection").GetInt32() == selection && r.GetProperty("row").GetInt32() == number);
+            int k = Array.IndexOf(meta.GetProperty("columns")[selection].GetProperty("columns").EnumerateArray().Select(c => c.GetString()).ToArray(), column);
+            TableParity(cell, row, k, column, meta.GetProperty("formats")); compared++;
+        }
+        Require(compared > 0, "table parity compared cells");
+    }
     public static async Task RunAsync(string directory)
     {
         if (Directory.Exists(directory)) throw new ArgumentException("Use a fresh compact reading test directory.");
@@ -108,6 +157,7 @@ public static class CompactReadingVerification
         var compactRich = Page(tools.ReadRanges(rich, [new("Data", "A2:J6")], 200)).GetProperty("items");
         for (int i = 0; i < legacyRich.GetArrayLength(); i++) Parity(legacyRich[i].GetProperty("cell"), compactRich[i].GetProperty("cell"));
         Check(true, "compact retains typed/raw/formula/date semantics across every rich fixture cell");
+        Table(tools, sparse, selection, rich);
         string edgeXml = $"<worksheet xmlns='{ns}'><sheetData><row r='1'><c r='A1'><v>0</v></c><c r='B1' t='b'><v>0</v></c><c r='C1' t='inlineStr'><is><t></t></is></c><c r='D1' t='e'><v>#DIV/0!</v></c><c r='E1'><f>1+1</f></c><c r='F1' s='1'/><c r='H1'/><c r='I1' t='inlineStr'><is><t></t></is></c><c r='J1'><f t='shared' si='1'/></c></row></sheetData></worksheet>";
         Replace(rich, "xl/worksheets/sheet5.xml", edgeXml);
         var edge = Page(tools.ReadRanges(rich, [new("EmptyHidden", "A1:J1")], 200, skipBlanks: true)).GetProperty("items");
@@ -124,6 +174,41 @@ public static class CompactReadingVerification
         await Protocol(directory, rich);
         await File.WriteAllTextAsync(Path.Combine(directory, "compact-reading.json"), JsonSerializer.Serialize(new { schemaVersion = 1, scope = "synthetic direct/SDK compact reading; no Office", selectedCoordinates = 192, populatedCoordinates = 37, detailedContractTextBytes = detailBytes, compactContractTextBytes = compactBytes, filteredContractTextBytes = filteredBytes, compactReductionPercent = (1d - (double)compactBytes / detailBytes) * 100, filteredReductionPercent = (1d - (double)filteredBytes / detailBytes) * 100, bytePageCount = pageCount, minPageBudget = 1024, defaultPageBudget = 20000, maxPageBudget = 220000, semanticsParity = true, signedCursorOptionBinding = true }, Program.Json));
         Console.WriteLine($"Compact reading complete: contract bytes detailed={detailBytes}, compact={compactBytes}, filtered={filteredBytes}; bounded pages={pageCount}.");
+    }
+    static void Table(Tools tools, string sparse, RangeSelection[] selection, string rich)
+    {
+        var compact = TextBytes(tools.ReadRanges(sparse, selection, 200, maxPageBytes: 220000));
+        var tableResult = tools.ReadRanges(sparse, selection, 200, format: "table", maxPageBytes: 220000);
+        var table = Page(tableResult); var items = table.GetProperty("items");
+        Check(items.GetArrayLength() == 12 && items[0].GetProperty("values").GetArrayLength() == 16 && items[0].GetProperty("row").GetInt32() == 1 && items[11].GetProperty("values").EnumerateArray().All(v => v.ValueKind == JsonValueKind.Null), "table returns one item per selected row with a value per column, blanks as null");
+        Check(items[1].GetProperty("values")[3].ValueKind == JsonValueKind.Number && items[1].GetProperty("values")[3].GetInt32() == 3 && items[0].GetProperty("values")[0].GetString() == "Synthetic A1", "table values are typed JSON numbers and strings");
+        Check(TextBytes(tableResult) < compact / 2, $"table contract text is under half of compact ({TextBytes(tableResult)} vs {compact})");
+        var meta = table.GetProperty("metadata");
+        Check(meta.GetProperty("format").GetString() == "table" && !meta.TryGetProperty("compactDefaults", out _) && meta.GetProperty("table").GetProperty("columns")[0].GetProperty("columns").GetArrayLength() == 16, "table metadata names the columns once instead of per cell");
+        var filtered = Page(tools.ReadRanges(sparse, selection, 200, format: "table", skipBlanks: true)).GetProperty("items");
+        Check(filtered.EnumerateArray().Select(r => r.GetProperty("row").GetInt32()).SequenceEqual([1, 2, 3]), "table skipBlanks omits rows without stored values or formulas");
+        var detailed = Page(tools.ReadRanges(sparse, selection, 200, format: "detailed", skipBlanks: true, maxPageBytes: 220000)).GetProperty("items");
+        TableMatches(detailed, table); Check(true, "table reconstructs every populated sparse cell");
+        var rows = new List<int>(); string? cursor = null; int pages = 0;
+        do
+        {
+            var page = Page(tools.ReadRanges(sparse, selection, 200, cursor, format: "table", maxPageBytes: 1024));
+            rows.AddRange(page.GetProperty("items").EnumerateArray().Select(r => r.GetProperty("row").GetInt32())); cursor = Next(page); pages++;
+        } while (cursor is not null && pages < 50);
+        Check(pages > 1 && rows.SequenceEqual(Enumerable.Range(1, 12)), "table byte pages cover every row exactly once");
+        var first = Page(tools.ReadRanges(sparse, selection, 2, format: "table")); cursor = Next(first)!;
+        Error(tools.ReadRanges(sparse, selection, 2, cursor), "invalid_cursor");
+        Check(Page(tools.ReadRanges(sparse, selection, 2, cursor, format: "table")).GetProperty("items")[0].GetProperty("row").GetInt32() == 3, "table cursor is bound to the table format and resumes by row");
+        RangeSelection[] richSelection = [new("Data", "A1:J8"), new("Data", "B2:D4")];
+        var richDetailed = Page(tools.ReadRanges(rich, richSelection, 200, format: "detailed", maxPageBytes: 220000)).GetProperty("items");
+        var richTable = Page(tools.ReadRanges(rich, richSelection, 200, format: "table", maxPageBytes: 220000));
+        TableMatches(richDetailed, richTable);
+        Check(true, "table reconstructs typed values, dates, booleans, errors, formulas and shared followers across overlapping rich selections");
+        var legend = richTable.GetProperty("metadata").GetProperty("table").GetProperty("formats");
+        Check(legend.GetArrayLength() == legend.EnumerateArray().Select(e => e.GetRawText()).Distinct().Count() && legend.GetArrayLength() > 0, "table format legend lists each distinct number format once");
+        var dup = richTable.GetProperty("items").EnumerateArray().Single(r => r.GetProperty("selection").GetInt32() == 0 && r.GetProperty("row").GetInt32() == 8);
+        Check(dup.GetProperty("values")[1].GetDouble() == 1 && dup.GetProperty("notes").GetProperty("B").GetProperty("Value").GetString() == "1.0", "table keeps non-canonical stored number text in notes");
+        Error(tools.ReadRanges(sparse, selection, format: "tables"), "invalid_input");
     }
     static async Task Protocol(string directory, string source)
     {

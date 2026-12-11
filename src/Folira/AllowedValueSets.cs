@@ -12,6 +12,8 @@ public sealed class ValueModesAttribute() : AllowedValuesAttribute("exact", "tri
 
 public sealed class OutputFormatsAttribute() : AllowedValuesAttribute("compact", "detailed");
 
+public sealed class RangeFormatsAttribute() : AllowedValuesAttribute("compact", "detailed", "table");
+
 public sealed class StylePresetsAttribute() : AllowedValuesAttribute("plain", "report", "compact");
 
 public sealed class RuleComparisonsAttribute() : AllowedValuesAttribute("between", "notBetween", "equal", "notEqual", "greaterThan", "lessThan", "greaterThanOrEqual", "lessThanOrEqual");
