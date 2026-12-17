@@ -61,8 +61,8 @@ public static partial class ExcelDirectVerification
         Check(!items[6].GetProperty("resolved").GetBoolean() && items[6].GetProperty("replyCount").GetInt32() == 0, "unresolved thread without replies");
         Check(items[7].GetProperty("threadId").ValueKind == JsonValueKind.Null && items[7].GetProperty("parentStatus").GetString() == "parent_not_found" && items[7].GetProperty("resolved").ValueKind == JsonValueKind.Null,
             "orphan reply reported last with an explicit parent status");
-        Check(items.Where(i => i.GetProperty("type").GetString() == "threaded_comment").All(i => i.GetProperty("semantics").GetString()!.Contains("no zone is asserted")),
-            "threaded items state timestamp semantics");
+        Check(items.Where(i => i.GetProperty("type").GetString() == "threaded_comment").All(i => !i.TryGetProperty("semantics", out _) && !i.GetProperty("timestamp").GetString()!.EndsWith('Z')),
+            "threaded items carry the stored timestamp without an asserted zone; the timestamp semantics are documented, not repeated per item");
 
         var collected = new List<JsonElement>();
         string? cursor = null;

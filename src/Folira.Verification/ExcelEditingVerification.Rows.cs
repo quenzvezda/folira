@@ -150,7 +150,7 @@ public static partial class ExcelEditingVerification
 
         string contains = Path.Combine(directory, "replace-contains.xlsx");
         report = Data(await tools.ReplaceValues(source, contains, Revision(source), "item-", "ID-", 5, match: "containsCaseInsensitive", sheets: ["Data"])).GetProperty("replacement");
-        Check(Cells(contains, "Data", "A2")["A2"].Value == "ID-1" && Cells(contains, "Data", "A6")["A6"].Value == "ID-5" && report.GetProperty("matching").GetString()!.Contains("every occurrence"),
+        Check(Cells(contains, "Data", "A2")["A2"].Value == "ID-1" && Cells(contains, "Data", "A6")["A6"].Value == "ID-5",
             "containsCaseInsensitive replaces every occurrence inside matching values");
         string ranged = Path.Combine(directory, "replace-ranged.xlsx");
         Data(await tools.ReplaceValues(source, ranged, Revision(source), "ITEM", "ROW", 2, match: "contains", ranges: [new("Data", "A2:A3")]));

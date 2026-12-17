@@ -57,7 +57,7 @@ public static class WritingVerification
         Check(Revision(checkpoint) == original && Revision(copy) != original && Revision(x) == original, "same-copy edit retains exact prior checkpoint and unchanged original");
         string secondRevision = Revision(copy);
         Data(await tools.EditWorkbook(copy, copy, secondRevision, new([new("Data", [new("A2", text: "REVIEWED")])]), true));
-        Check(Data(tools.ReadRanges(copy, [new("Data", "A2")])).GetProperty("result").GetProperty("items")[0].GetProperty("cell").GetProperty("Value").GetString() == "REVIEWED", "review/revise continues on same working path");
+        Check(Data(tools.ReadRanges(copy, [new("Data", "A2")], format: "compact")).GetProperty("result").GetProperty("items")[0].GetProperty("cell").GetProperty("Value").GetString() == "REVIEWED", "review/revise continues on same working path");
         Error(await tools.EditWorkbook(copy, copy, secondRevision, changes, true), "stale_revision");
         // Template bytes/styles/other sheets survive targeted input; source never changes.
         string template = Path.Combine(directory, "from-template.xlsx");
@@ -182,15 +182,15 @@ public static class WritingVerification
         {
             Environment.SetEnvironmentVariable("FOLIRA_DISABLE_OFFICE", "0");
             string formulaPath = Path.Combine(directory, "formula.xlsx"); Data(await tools.CreateWorkbook(formulaPath, Book(true)));
-            var cell = Data(tools.ReadRanges(formulaPath, [new("Data", "C2")])).GetProperty("result").GetProperty("items")[0].GetProperty("cell");
+            var cell = Data(tools.ReadRanges(formulaPath, [new("Data", "C2")], format: "compact")).GetProperty("result").GetProperty("items")[0].GetProperty("cell");
             Check(cell.GetProperty("Formula").GetString() == "B2*2" && cell.GetProperty("Value").GetString() == "25", "native full recalculation caches created formula before publication");
             string formulaRevision = Revision(formulaPath);
             var updated = Data(await tools.EditWorkbook(formulaPath, formulaPath, formulaRevision, new([new("Data", [new("B2", number: 18)])]), true));
-            cell = Data(tools.ReadRanges(formulaPath, [new("Data", "C2")])).GetProperty("result").GetProperty("items")[0].GetProperty("cell");
+            cell = Data(tools.ReadRanges(formulaPath, [new("Data", "C2")], format: "compact")).GetProperty("result").GetProperty("items")[0].GetProperty("cell");
             Check(cell.GetProperty("Value").GetString() == "36" && Revision(updated.GetProperty("checkpoint").GetProperty("path").GetString()!) == formulaRevision, "cache-transplanted workbook revises and recalculates same copy with checkpoint");
             string typesPath = Path.Combine(directory, "formula-types.xlsx");
             Data(await tools.CreateWorkbook(typesPath, new([new("Data", [new("A1", formula: "=1+2"), new("A2", formula: "IF(TRUE,\"Ready\",\"No\")"), new("A3", formula: "1=1"), new("A4", formula: "1/0")])])));
-            var types = Data(tools.ReadRanges(typesPath, [new("Data", "A1:A4")])).GetProperty("result").GetProperty("items").EnumerateArray().Select(i => i.GetProperty("cell")).ToArray();
+            var types = Data(tools.ReadRanges(typesPath, [new("Data", "A1:A4")], format: "compact")).GetProperty("result").GetProperty("items").EnumerateArray().Select(i => i.GetProperty("cell")).ToArray();
             Check(types[0].GetProperty("Value").GetString() == "3" && types[1].GetProperty("Value").GetString() == "Ready" && types[2].GetProperty("Value").GetString() == "true" && types[3].GetProperty("Value").GetString() == "#DIV/0!", "native optional-equals numeric/string/boolean/error caches transplanted with type semantics");
             Data(await tools.CloseNativeSession());
             foreach (var path in new[] { x, w })
@@ -246,6 +246,6 @@ public static class WritingVerification
         var revised = Data(await client.CallToolAsync("edit_workbook", new Dictionary<string, object?> { ["path"] = x, ["outputPath"] = x, ["expectedRevision"] = revision, ["overwrite"] = true, ["changes"] = new { sheets = new[] { new { name = "Data", cells = new[] { new { address = "A1", text = "Revised SDK" } } } } } }));
         Check(File.Exists(revised.GetProperty("checkpoint").GetProperty("path").GetString()!), "official SDK creates and revises same working copy with checkpoint");
         string w = Path.Combine(directory, "sdk.docx"); Data(await client.CallToolAsync("create_word", new Dictionary<string, object?> { ["outputPath"] = w, ["document"] = new { blocks = new[] { new { type = "title", text = "SDK report" }, new { type = "paragraph", text = "Structured Word input" } } } }));
-        Check(Data(await client.CallToolAsync("read_word", new Dictionary<string, object?> { ["path"] = w })).ToString().Contains("Structured Word input"), "official SDK Word creation/read round trip");
+        Check(Data(await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = w })).ToString().Contains("Structured Word input"), "official SDK Word creation/read round trip");
     }
 }

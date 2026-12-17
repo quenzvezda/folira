@@ -5,7 +5,7 @@ using static Folira.ReadingPackage;
 
 namespace Folira;
 
-// Opt-in read-only view of tracked changes in read_word paragraphs: each insertion,
+// Opt-in read-only view of tracked changes in read paragraphs: each insertion,
 // deletion, move and formatting change with author, date and locator, plus the paragraph
 // text with every change accepted and with every change rejected. Editing a block with
 // revisions stays refused; this view only reports them.

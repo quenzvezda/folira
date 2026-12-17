@@ -12,14 +12,15 @@ public sealed partial class WordReader : IDisposable
     readonly XDocument document;
     readonly List<XElement> rels;
     // Part whose relationships resolve images/hyperlinks for the blocks being read.
-    // Main-body reads use word/document.xml; read_word_parts switches per part.
+    // Main-body reads use word/document.xml; reads of other parts switch per part.
     string partName = "word/document.xml";
     List<XElement> partRels;
     /// <summary>Adds a merged inline run list to paragraph/heading blocks.</summary>
     public bool IncludeRuns { get; init; }
     public WordReader(string path)
     {
-        Kind(path, ".docx");
+        // .docm has the same document parts; its VBA part is never read.
+        if (!Path.GetExtension(path).Equals(".docm", StringComparison.OrdinalIgnoreCase)) Kind(path, ".docx");
         zip = Open(path);
         try
         {
@@ -97,6 +98,9 @@ public sealed partial class WordReader : IDisposable
             };
         using var stream = entry.Open();
         string hash = "sha256:" + Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        // A supported main-body image needs no note: read_word_image extracts it.
+        if (supported && partName == "word/document.xml")
+            return new { locator, relationshipId = id, part, supported, bytes = entry.Length, revision = hash };
         return new
         {
             locator,
@@ -106,7 +110,6 @@ public sealed partial class WordReader : IDisposable
             bytes = entry.Length,
             revision = hash,
             semantics = !supported ? "unsupported embedded image format; metadata only"
-                : partName == "word/document.xml" ? "embedded original; extract with read_word_image and this document revision; not a rendered page"
                 : "embedded original in a related part; metadata only (read_word_image extracts main-body images)"
         };
     }
@@ -164,8 +167,7 @@ public sealed partial class WordReader : IDisposable
             {
                 locator,
                 type = "table",
-                rows = table,
-                semantics = "structural cells; merged-cell metadata retained, layout not reconstructed"
+                rows = table
             };
         }
         return new
@@ -204,7 +206,7 @@ public sealed partial class WordReader : IDisposable
     public (byte[] Bytes, string Mime, string Part) ExtractImage(string relationshipId)
     {
         if (relationshipId.Length > 128)
-            throw new InputException("The image locator is not a valid image reference from read_word.");
+            throw new InputException("The image locator is not a valid image reference from read.");
         if (!document.Descendants(A + "blip").Any(e => (string?)e.Attribute(R + "embed") == relationshipId))
             throw Unsupported("Image relationship is not used by a supported main-document drawing.");
         var rel = rels.SingleOrDefault(r => (string?)r.Attribute("Id") == relationshipId) ?? throw new InvalidDataException("Image relationship missing");

@@ -7,7 +7,7 @@ using ModelContextProtocol.Server;
 
 namespace Folira;
 
-// replace_values: replaces stored text constants found with the search_values match modes.
+// replace_values: replaces stored text constants found with the search match modes.
 // Formula cells (including their cached text) are never changed. expectedCount guards
 // against unintended mass edits: any other number of matching cells writes nothing.
 public static partial class PackageWriter
@@ -31,14 +31,15 @@ public static partial class PackageWriter
         Require(expectedCount is >= 1 and <= MaxReplacements, "expectedCount 1.." + MaxReplacements);
         Require(sheets is null || ranges is null, "Use sheets or ranges, not both");
         Require(sheets is null || sheets.Length is >= 1 and <= 16 && sheets.Distinct(StringComparer.Ordinal).Count() == sheets.Length, "sheets: 1..16 distinct names");
-        Require(ranges is null || ranges.Length is >= 1 and <= 8 && ranges.All(r => r is not null && !string.IsNullOrWhiteSpace(r.Sheet)), "ranges: 1..8 {sheet, range} objects");
-        var rectangles = ranges?.Select(r => (r.Sheet, Area: ReadingPackage.Rectangle(r.Range))).ToArray();
+        Require(ranges is null || ranges.Length is >= 1 and <= 8 && ranges.All(r => r is not null && (r.Sheet is null || !string.IsNullOrWhiteSpace(r.Sheet))), "ranges: 1..8 {sheet, range} objects");
+        _ = ranges?.Select(r => ReadingPackage.Rectangle(r.Range)).ToArray();
         bool contains = match is "contains" or "containsCaseInsensitive";
         var comparison = match is "caseInsensitive" or "trimmedCaseInsensitive" or "containsCaseInsensitive" ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var found = new List<Replacement>();
         int formulaCaches = 0;
         using (var reader = new WorkbookReader(source))
         {
+            var rectangles = ranges is null ? null : reader.WithSheets(ranges).Select(r => (Sheet: r.Sheet!, Area: ReadingPackage.Rectangle(r.Range))).ToArray();
             string[] targets = sheets ?? rectangles?.Select(r => r.Sheet).Distinct(StringComparer.Ordinal).ToArray() ?? reader.Sheets.Select(s => s.Name).ToArray();
             foreach (string sheet in targets)
             {
@@ -71,7 +72,7 @@ public static partial class PackageWriter
             throw new FoliraException("count_mismatch",
                 $"{found.Count} cells match, but expectedCount is {expectedCount}; nothing was replaced. First matches: " +
                 string.Join("; ", found.Take(20).Select(f => f.Sheet + "!" + f.Address)) + (found.Count > 20 ? "; ..." : "") + ".",
-                "Count with search_values (same match mode and sheets): the sum of its summary replaceableCount values is the count to expect; then retry with that count or narrower sheets/ranges.");
+                "Count with search (same match mode and sheets): the sum of its summary replaceableCount values is the count to expect; then retry with that count or narrower sheets/ranges.");
         RefuseRichText(source, found);
         var input = new WorkbookInput([.. found.GroupBy(f => f.Sheet, StringComparer.Ordinal).Select(g => new SheetInput(g.Key, [.. g.Select(f => new CellInput(f.Address, text: f.After))]))]);
         Require(input.sheets.Length <= 20, "Replacements span more than 20 sheets; narrow the sheets");
@@ -80,7 +81,6 @@ public static partial class PackageWriter
         {
             replaced = found.Count,
             expectedCount,
-            matching = TextMatch.Describe(match) + (contains ? "; every occurrence inside a matching value is replaced" : "; the whole cell value is replaced") + "; stored text constants only, formulas and their caches are never changed",
             formulaCachesNotReplaced = formulaCaches,
             listed = Math.Min(found.Count, ReportedReplacements),
             truncated = found.Count > ReportedReplacements,
@@ -116,7 +116,7 @@ public partial class Tools
 {
     [McpServerTool(Name = "replace_values", Title = "Replace workbook values",
         ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Replace stored XLSX text constants matching find (search_values match modes; default exact, contains modes replace every occurrence) in all/selected sheets or ranges. Formulas never change. expectedCount must equal the matching cell count or nothing is written. expectedRevision+outputPath required; reports each replacement; max 5000.")]
+    [Description("Replace stored XLSX text constants matching find (search match modes; default exact, contains modes replace every occurrence) in all/selected sheets or ranges. Formulas never change. expectedCount must equal the matching cell count or nothing is written. expectedRevision+outputPath required; reports each replacement; max 5000.")]
     public Task<CallToolResult> ReplaceValues(string path, string outputPath, string expectedRevision, string find, string replacement, int expectedCount, [ValueModes] string match = "exact", string[]? sheets = null, RangeSelection[]? ranges = null, bool overwrite = false, CancellationToken cancellationToken = default,
         IProgress<ProgressNotificationValue>? progress = null)
         => WriteGuard(async () =>

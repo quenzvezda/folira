@@ -5,7 +5,7 @@ using static Folira.ReadingPackage;
 
 namespace Folira;
 
-// Opt-in inline run extraction for read_word/read_word_parts. Adjacent runs with the
+// Opt-in inline run extraction for read (body and other parts). Adjacent runs with the
 // same reported formatting are merged, and default-valued properties are omitted, so
 // the list stays close to the plain text size. Only direct run properties are
 // reported; formatting inherited from paragraph/character styles is not resolved.

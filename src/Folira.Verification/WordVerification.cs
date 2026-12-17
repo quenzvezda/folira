@@ -325,7 +325,7 @@ public static class WordVerification
         var truncated = Items(tools.FindWordText(path, "needle", maxMatches: 2));
         Check(truncated.GetArrayLength() == 3 && truncated[0].GetProperty("matchCount").GetInt32() == 6 && truncated[0].GetProperty("returnedMatches").GetInt32() == 2 && truncated[0].GetProperty("matchesTruncated").GetBoolean(), "maxMatches bounds results with explicit truncation metadata");
         var first = Data(tools.FindWordText(path, "needle", pageSize: 2)).GetProperty("result");
-        string next = first.GetProperty("pagination").GetProperty("next").GetString()!;
+        string next = first.GetProperty("pagination").Next()!;
         var second = Items(tools.FindWordText(path, "needle", pageSize: 2, continuation: next));
         Check(first.GetProperty("pagination").GetProperty("hasMore").GetBoolean() && second.GetArrayLength() == 2 && second[0].GetProperty("offset").GetInt32() == 0 && second[0].GetProperty("locator").GetString() == L(3), "search pages continue with the shared pagination contract");
         Error(tools.FindWordText(path, "needle", pageSize: 2, continuation: next, match: "ignoreCase"), "invalid_cursor", "continuation reused with a changed query");
@@ -456,7 +456,9 @@ public static class WordVerification
         Error(tools.ReadWordParts(path, []), "invalid_input", "empty kinds");
 
         var body = Data(tools.ReadWord(path));
-        Check(body.GetProperty("result").GetProperty("items").GetArrayLength() == 5 && body.GetProperty("result").GetProperty("limitations")[0].GetString()!.Contains("read_word_parts"), "main-body read stays separate and points to read_word_parts");
+        Check(body.GetProperty("result").GetProperty("items").GetArrayLength() == 5 && !body.GetProperty("result").TryGetProperty("limitations", out _) &&
+            System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.ComponentModel.DescriptionAttribute>(typeof(Tools).GetMethod(nameof(Tools.Read))!)!.Description.Contains("part comments, headers, footers, notes"),
+            "main-body read stays separate from related parts; the read description names its part values");
         Check(Items(tools.FindWordText(path, "Synthetic footnote"))[0].GetProperty("matchCount").GetInt32() == 0, "body-scope search excludes related parts");
         var all = Items(tools.FindWordText(path, "Synthetic", scope: "all"));
         Check(all.EnumerateArray().Skip(1).Any(m => m.GetProperty("locator").GetString() == "word/footnotes.xml#footnote/1/block/1" && m.GetProperty("area").GetString() == "footnote" && m.GetProperty("editLocator").ValueKind == JsonValueKind.Null), "all-scope search returns read-only related-part locators");
@@ -482,7 +484,7 @@ public static class WordVerification
         var start = Office.StartInfo("serve", "--root", directory);
         await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira Word test", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
         var list = await client.ListToolsAsync();
-        Check(new[] { "find_word_text", "read_word_outline", "read_word_parts", "edit_word", "read_word" }.All(n => list.Any(t => t.Name == n)), "official SDK discovers Word tools");
+        Check(new[] { "search", "inspect", "read", "edit_word", "read_word_image" }.All(n => list.Any(t => t.Name == n)) && !list.Any(t => t.Name is "find_word_text" or "read_word_outline" or "read_word_parts" or "read_word"), "official SDK discovers Word tools under the merged read names only");
         string editSchema = list.Single(t => t.Name == "edit_word").JsonSchema.ToString();
         string createSchema = list.Single(t => t.Name == "create_word").JsonSchema.ToString();
         Check(editSchema.Contains("\"action\"") && editSchema.Contains("\"blocks\"") && createSchema.Contains("\"runs\"") && createSchema.Contains("\"hyperlink\""), "schemas expose edit actions and inline runs");
@@ -505,7 +507,7 @@ public static class WordVerification
                 new { locator = L(2), action = "insertAfter", blocks = new[] { new { type = "paragraph", text = "Inserted over JSON" } } },
             }
         }));
-        var read = Data(await client.CallToolAsync("read_word", new Dictionary<string, object?> { ["path"] = output, ["includeRuns"] = true })).GetProperty("result").GetProperty("items");
+        var read = Data(await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = output, ["includeRuns"] = true })).GetProperty("result").GetProperty("items");
         Check(read.GetArrayLength() == 3 && read[0].GetProperty("text").GetString() == "Legacy replace shape" && read[2].GetProperty("text").GetString() == "Inserted over JSON" && read[1].GetProperty("runs")[1].GetProperty("hyperlink").GetString() == "https://example.invalid/sdk", "JSON edits keep the legacy shape and accept actions and runs");
 
         // otherFormatting is read-only: a read run passed back over JSON binds with the
@@ -518,7 +520,7 @@ public static class WordVerification
             ["expectedRevision"] = Revision(output),
             ["edits"] = new object[] { new { locator = L(1), replacement = new { type = "paragraph", runs = new object[] { new { text = "Red", bold = true, otherFormatting = new[] { "color", "sz" } } } } } },
         }));
-        var echoedRuns = Data(await client.CallToolAsync("read_word", new Dictionary<string, object?> { ["path"] = echoed, ["includeRuns"] = true })).GetProperty("result").GetProperty("items")[0].GetProperty("runs").GetRawText();
+        var echoedRuns = Data(await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = echoed, ["includeRuns"] = true })).GetProperty("result").GetProperty("items")[0].GetProperty("runs").GetRawText();
         Check(echoedRuns == "[{\"text\":\"Red\",\"bold\":true}]", "edit_word ignores read-only otherFormatting on input runs");
     }
 }

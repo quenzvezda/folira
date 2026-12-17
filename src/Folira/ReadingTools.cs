@@ -6,18 +6,10 @@ namespace Folira;
 
 public partial class Tools
 {
-    readonly ReadSessions sessions = new(policy);
     readonly ReadPagination pagination = new();
-    public void Dispose() { lock (writeGate) { if (toolsDisposed) return; toolsDisposed = true; writeService?.Dispose(); } sessions.Dispose(); renders.Dispose(); nativeExcel.Dispose(); }
-    [McpServerTool(Name = "open_read_session", Title = "Open read session",
-        ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("Opt in to SHA256 reuse for repeated direct reads of one saved source. Holds source read lock (normal writes/replacement blocked), maximum 2 sessions, absolute 30-second expiry. Close promptly. No native Office cache.")]
-    public CallToolResult OpenReadSession(string path, string? expectedRevision = null)
-        => Guard(() => sessions.Open(path, expectedRevision));
-    [McpServerTool(Name = "close_read_session", Title = "Close read session",
-        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Release an explicit read session and its source lock immediately. Expired/closed ids return closed=false.")]
-    public CallToolResult CloseReadSession(string sessionId) => Guard(() => new { closed = sessions.Close(sessionId) });
+    readonly LegacyConversions conversions = new(policy);
+    internal LegacyConversions Conversions => conversions;
+    public void Dispose() { lock (writeGate) { if (toolsDisposed) return; toolsDisposed = true; writeService?.Dispose(); } renders.Dispose(); nativeExcel.Dispose(); conversions.Dispose(); }
     static CallToolResult Guard(Func<object> action)
     {
         string id = Guid.NewGuid().ToString("N");
@@ -27,59 +19,71 @@ public partial class Tools
         }
         catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    CallToolResult ReadPage(string path, string? expectedRevision, string? sessionId, string? continuation, int pageSize, object query, string[] limitations, CancellationToken ct, Func<string, IEnumerable<object>> read, int maxPageBytes = 220000, Func<string, object?>? metadata = null)
-        => Guard(() => sessions.Use(path, expectedRevision, sessionId, ct, (source, expires) => new
+    // Every direct read holds the saved source for one call only: SHA256 before reading and
+    // again afterwards, so a result never mixes two revisions.
+    T WithSource<T>(string path, string? expectedRevision, CancellationToken ct, Func<SourceLease, T> action)
+    {
+        path = policy.Authorize(path);
+        ct.ThrowIfCancellationRequested();
+        using var lease = OpenRead(path, expectedRevision);
+        T result = action(lease);
+        lease.Verify();
+        ct.ThrowIfCancellationRequested();
+        return result;
+    }
+    // A read source: the original file, pointed at its converted snapshot for .xls/.xlsb/.doc.
+    SourceLease OpenRead(string path, string? expectedRevision)
+    {
+        var lease = policy.OpenReadSource(path, expectedRevision);
+        try { conversions.Attach(lease); return lease; }
+        catch { lease.Dispose(); throw; }
+    }
+    // The source as responses report it: the revision to pass back as expectedRevision, the
+    // open-elsewhere note only when a private copy of the last saved version was read, the
+    // original extension of a converted file, and (inspect only) whether macros are present.
+    internal static Dictionary<string, object?> SourceOf(SourceLease source, bool inspect = false)
+    {
+        var result = new Dictionary<string, object?> { ["revision"] = source.Revision };
+        if (source.OpenElsewhere) result["openElsewhere"] = SourceLease.OpenElsewhereNote;
+        if (source.ConvertedFrom is not null) result["convertedFrom"] = source.ConvertedFrom;
+        if (inspect && (source.ConvertedFrom is not null ? source.ConvertedMacros : ReadFormats.IsMacroEnabled(source.Path) && LegacyContainer.PackageMacros(source.ContentPath)))
+            result["macros"] = MacrosNote;
+        return result;
+    }
+    internal const string MacrosNote = "present; never read or run";
+    // Pages are bounded softly by softPageBytes (PageLimits.SoftPageBytes unless the caller
+    // chose another budget): a page ends before the item that would cross it, but its first item
+    // may use up to the hard maxPageBytes. Workbook ranges pass softPageBytes null and keep
+    // their strict maxPageBytes.
+    CallToolResult ReadPage(string path, string? expectedRevision, string? continuation, int pageSize, object query, CancellationToken ct, Func<string, IEnumerable<object>> read, int maxPageBytes = PageLimits.MaxPageBytes, Func<string, object?>? metadata = null, int? softPageBytes = PageLimits.SoftPageBytes, bool inspect = false)
+        => Guard(() => WithSource(path, expectedRevision, ct, source => new
         {
-            source = source.OpenElsewhere
-                ? (object)new
-                {
-                    path = source.Path,
-                    revision = source.Revision,
-                    locatorScope = "locators stable only within this SHA256 document revision",
-                    openElsewhere = SourceLease.OpenElsewhereNote
-                }
-                : new
-                {
-                    path = source.Path,
-                    revision = source.Revision,
-                    locatorScope = "locators stable only within this SHA256 document revision"
-                },
-            readSession = new
-            {
-                sessionId,
-                readLockHeld = sessionId is not null,
-                expiresUtc = expires,
-                revisionValidation = sessionId is null ? "SHA256 before and after operation" : "SHA256 reused from continuously held read-only source lease; same-handle identity/version validated"
-            },
+            source = SourceOf(source, inspect),
             result = pagination.Page(read(source.ContentPath), new
             {
                 path = source.Path.ToUpperInvariant(),
                 query
-            }, source.Revision, pageSize, continuation, limitations, ct, maxPageBytes, metadata?.Invoke(source.ContentPath))
+            }, source.Revision, pageSize, continuation, ct, maxPageBytes, metadata?.Invoke(source.ContentPath), softPageBytes, bindItems: source.ConvertedFrom is not null)
         }));
-    [McpServerTool(Name = "read_ranges", Title = "Read workbook ranges",
-        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Read stored values and formulas from 1-8 XLSX ranges (max 20000 cells). Use it when you "
-        + "know the addresses; locate data first with find_rows or search_values. Values are stored or "
-        + "cached results, never recalculated. Output is paged by bytes; pass pagination.next "
-        + "as continuation, other arguments unchanged. format=table: one row per item, typed values.")]
-    public CallToolResult ReadRanges(string path, RangeSelection[] ranges, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default, [RangeFormats] string format = "compact", bool skipBlanks = false, [PageBytes] int maxPageBytes = 20000)
-        => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
+    // The workbook branch of the read tool (ReadTools.cs); not an MCP tool itself.
+    public CallToolResult ReadRanges(string path, RangeSelection[] ranges, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default, [RangeFormats] string format = "table", bool skipBlanks = false, [PageBytes] int maxPageBytes = 20000, CsvOptions? csv = null)
+        => ReadPage(path, expectedRevision, continuation, pageSize, new
         {
             operation = "ranges",
             ranges,
             format,
-            skipBlanks
-        }, ["Stored/cache values only; freshness of cached/external values unknown", "Shared formula followers expose DerivedFormula only when translation from the master is certain, otherwise DerivedFormulaStatus; formatting/date inference is a documented subset", "Drawings, merged-cell display and visual layout are outside cell-value extraction"], cancellationToken, p => RangeItems(p, ranges, format, skipBlanks, cancellationToken), maxPageBytes, p => RangeMetadata(p, ranges, format, skipBlanks, cancellationToken));
-    static IEnumerable<object> RangeItems(string path, RangeSelection[] ranges, string format, bool skipBlanks, CancellationToken ct)
+            skipBlanks,
+            csv
+        }, cancellationToken, p => RangeItems(p, ranges, format, skipBlanks, csv, cancellationToken), maxPageBytes, p => RangeMetadata(p, ranges, format, skipBlanks, csv, cancellationToken), softPageBytes: null);
+    static IEnumerable<object> RangeItems(string path, RangeSelection[] ranges, string format, bool skipBlanks, CsvOptions? csv, CancellationToken ct)
     {
-        using var workbook = new WorkbookReader(path);
+        using var workbook = new WorkbookReader(path, csv, ct);
         foreach (var item in workbook.Ranges(ranges, ct, format, skipBlanks))
             yield return item;
     }
-    static object RangeMetadata(string path, RangeSelection[] ranges, string format, bool skipBlanks, CancellationToken ct)
+    static object RangeMetadata(string path, RangeSelection[] ranges, string format, bool skipBlanks, CsvOptions? csv, CancellationToken ct)
     {
-        using var workbook = new WorkbookReader(path);
+        using var workbook = new WorkbookReader(path, csv, ct);
         return workbook.RangeMetadata(ranges, format, skipBlanks, ct);
     }
 }

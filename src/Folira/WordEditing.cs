@@ -5,7 +5,7 @@ using System.Xml.Linq;
 namespace Folira;
 
 // Lower-case property names are intentional: the MCP input schema and JSON agree.
-// Read-only fields from read_word runs (otherFormatting, unsupportedHyperlink) are not
+// Read-only fields from read runs (otherFormatting, unsupportedHyperlink) are not
 // members, so the SDK's JSON binding skips them when a read run is passed back.
 public record WordRun(string text, bool bold = false, bool italic = false, bool underline = false, string? hyperlink = null);
 
@@ -19,7 +19,7 @@ public static partial class PackageWriter
     internal const string HyperlinkColor = "0563C1";
     static readonly string[] WordEditActions = AllowedValueSets.Values(new WordEditActionsAttribute());
 
-    // Word text may also hold page (\f) and column (U+000E) breaks, which read_word reports
+    // Word text may also hold page (\f) and column (U+000E) breaks, which read reports
     // for w:br of those types; other control characters are refused like everywhere else.
     static void WordText(string? text) => Text(text?.Replace(WordMarkup.PageBreak, ' ').Replace(WordMarkup.ColumnBreak, ' '));
 
@@ -234,11 +234,11 @@ public static partial class PackageWriter
     {
         var match = WordLocator.Match(locator ?? "");
         if (!match.Success)
-            throw InvalidWordInput($"Edit {index + 1}: use an exact main-body locator returned by read_word: word/document.xml#body/block/N, or inside tables .../row/R/cell/C (whole cell) or .../row/R/cell/C/block/K; related-part locators are not editable.");
-        string Outside(string what) => $"Edit {index + 1}: {what} of {locator} is outside this revision; call read_word again for current locators.";
+            throw InvalidWordInput($"Edit {index + 1}: use an exact main-body locator returned by read: word/document.xml#body/block/N, or inside tables .../row/R/cell/C (whole cell) or .../row/R/cell/C/block/K; related-part locators are not editable.");
+        string Outside(string what) => $"Edit {index + 1}: {what} of {locator} is outside this revision; call read again for current locators.";
         int block = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
         if (block > topLevel.Length)
-            throw InvalidWordInput($"Edit {index + 1}: block {block} is outside the {topLevel.Length} main-body blocks of this revision; call read_word again for current locators.");
+            throw InvalidWordInput($"Edit {index + 1}: block {block} is outside the {topLevel.Length} main-body blocks of this revision; call read again for current locators.");
         var current = topLevel[block - 1];
         var steps = Regex.Matches(match.Groups[2].Value, @"/row/([0-9]+)/cell/([0-9]+)(?:/block/([0-9]+))?");
         for (int s = 0; s < steps.Count; s++)

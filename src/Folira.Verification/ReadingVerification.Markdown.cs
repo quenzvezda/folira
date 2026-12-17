@@ -57,7 +57,7 @@ public static partial class ReadingVerification
         byte[] before = SHA256.HashData(File.ReadAllBytes(path));
         string revision = "sha256:" + Convert.ToHexString(before).ToLowerInvariant();
         string output = Path.Combine(directory, "markdown.md");
-        var data = Result(tools.ExportWordMarkdown(path, output, revision));
+        var data = Result(tools.ExportWordMarkdown(path, output, revision).Result);
         string md = File.ReadAllText(output, Encoding.UTF8);
         byte[] bytes = File.ReadAllBytes(output);
         Check(data.GetProperty("output").GetProperty("revision").GetString() == "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()
@@ -77,12 +77,12 @@ public static partial class ReadingVerification
         Check(summary.GetProperty("headings").GetInt32() == 1 && summary.GetProperty("listItems").GetInt32() == 3 && summary.GetProperty("tables").GetInt32() == 1 && summary.GetProperty("tableRows").GetInt32() == 4
             && summary.GetProperty("mergedCells").GetInt32() == 2 && summary.GetProperty("nestedTables").GetInt32() == 1 && summary.GetProperty("images").GetInt32() == 1
             && summary.GetProperty("emptyParagraphsSkipped").GetInt32() == 2 && summary.GetProperty("trackedChanges").GetInt32() == 2, "summary counts headings, list items, tables, merges, images, skipped paragraphs and tracked changes");
-        Error(tools.ExportWordMarkdown(path, output, revision), "output_exists");
+        Error(tools.ExportWordMarkdown(path, output, revision).Result, "output_exists");
         Check(md == File.ReadAllText(output, Encoding.UTF8), "an existing output is never replaced");
-        Error(tools.ExportWordMarkdown(path, Path.Combine(directory, "markdown.txt")), "invalid_input");
-        Error(tools.ExportWordMarkdown(path, Path.Combine(directory, "stale.md"), "sha256:" + new string('0', 64)), "stale_revision");
+        Error(tools.ExportWordMarkdown(path, Path.Combine(directory, "markdown.txt")).Result, "invalid_input");
+        Error(tools.ExportWordMarkdown(path, Path.Combine(directory, "stale.md"), "sha256:" + new string('0', 64)).Result, "stale_revision");
         Check(!File.Exists(Path.Combine(directory, "stale.md")) && !Directory.EnumerateDirectories(directory, ".folira-*").Any(), "refused exports leave no output or staging directory");
-        Error(tools.ExportWordMarkdown(Path.Combine(directory, "absent.xlsx"), Path.Combine(directory, "workbook.md")), "invalid_input");
+        Error(tools.ExportWordMarkdown(Path.Combine(directory, "absent.xlsx"), Path.Combine(directory, "workbook.md")).Result, "invalid_input");
         Check(before.SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))), "markdown export leaves the source unchanged");
     }
 }

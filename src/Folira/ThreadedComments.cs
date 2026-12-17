@@ -29,7 +29,6 @@ internal sealed class ThreadedCommentSet
 public sealed partial class WorkbookReader
 {
     static readonly XNamespace TC = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
-    const string ThreadedSemantics = "threaded comment conversation: root then replies in stored order; timestamp is the stored dT value without a timezone designator, so no zone is asserted; mentions are not resolved; Excel's legacy placeholder note for a reported thread is omitted";
 
     static bool IsThreadedRelationship(string type) => type.EndsWith("/threadedComment", StringComparison.Ordinal) || type.EndsWith("/threadedComments", StringComparison.Ordinal);
 
@@ -172,8 +171,7 @@ public sealed partial class WorkbookReader
             personId,
             timestamp = (string?)comment.Attribute("dT"),
             text,
-            parentStatus,
-            semantics = ThreadedSemantics
+            parentStatus
         };
     }
 }

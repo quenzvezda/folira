@@ -22,6 +22,8 @@ public static class VerificationHost
                 case "reports-test": await IssueReportVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "access-test": await AccessVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "compact-reading-test": await CompactReadingVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
+                case "tabular-test": await TabularVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
+                case "legacy-test": await LegacyVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "date-lookup-test": await DateLookupVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "excel-direct-test": await ExcelDirectVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "native-output-test": await NativeCompactVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
@@ -47,7 +49,7 @@ public static class VerificationHost
                         "folira-verify [--product <path to folira.exe>] <command>. Without --product, folira.exe next to this tool is used.\n"
                         + "Commands: access-test | foundation-test | reading-test [--skip-benchmark] | native-test [--office] [--skip-benchmark] [--skip-long-idle]"
                         + " | writing-test [--office] | word-test [--office] | reports-test | render-test [--office] [--clipping-only] [--lease-only]"
-                        + " | readiness-test [--office] | hardening-test [--office] [--load] | compact-reading-test | date-lookup-test | excel-direct-test"
+                        + " | readiness-test [--office] | hardening-test [--office] [--load] | compact-reading-test | date-lookup-test | excel-direct-test | tabular-test | legacy-test [--office]"
                         + " | native-output-test [--office] | restructure-test [--office] | excel-edit-test [--office] | deep-render-test [--office]"
                         + " | native-read-limit-test [--office] | selftest [--office] | benchmark [--office], each followed by a fresh directory;"
                         + " fixtures <directory> [rows].");
@@ -57,7 +59,7 @@ public static class VerificationHost
         }
         catch (Exception e)
         {
-            if (args.FirstOrDefault() is "readiness-test" or "hardening-test" or "compact-reading-test" or "date-lookup-test" or "excel-direct-test" or "native-output-test" or "word-test" or "restructure-test" or "deep-render-test" or "native-read-limit-test" or "reports-test") Console.Error.WriteLine(e.ToString());
+            if (!e.Message.StartsWith("FAIL:", StringComparison.Ordinal)) Console.Error.WriteLine(e.ToString());
             // A test tool, not the product: failed checks and unexpected exceptions are shown in
             // full, and a failed check keeps its greppable "FAIL: <label>" line.
             bool failedCheck = e.Message.StartsWith("FAIL:", StringComparison.Ordinal);
@@ -99,7 +101,11 @@ public static class VerificationHost
     static void DisableReportsForVerification(string? command)
     {
         if (command is not null && (command.EndsWith("-test") || command is "selftest" or "benchmark" or "native-parent-harness"))
+        {
             Environment.SetEnvironmentVariable(IssueReportOptions.DisableVariable, "off");
+            // Servers started by checks add cache and memory diagnostics to capabilities.
+            Environment.SetEnvironmentVariable(Capabilities.DiagnosticsVariable, "1");
+        }
     }
 
     // Starts this verification tool again, for checks that need a separate parent process,
@@ -121,4 +127,10 @@ public static class VerificationHost
             start.ArgumentList.Add(arg);
         return start;
     }
+}
+
+internal static class PageJson
+{
+    // pagination.next is omitted on the last page.
+    internal static string? Next(this JsonElement pagination) => pagination.TryGetProperty("next", out var next) ? next.GetString() : null;
 }

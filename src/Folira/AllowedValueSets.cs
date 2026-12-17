@@ -20,7 +20,12 @@ public sealed class RuleComparisonsAttribute() : AllowedValuesAttribute("between
 
 public sealed class WordTextMatchesAttribute() : AllowedValuesAttribute("exact", "ignoreCase");
 
+public sealed class CsvEncodingsAttribute() : AllowedValuesAttribute("utf-8", "utf-16le", "utf-16be", "windows-1252");
+
 public sealed class WordScopesAttribute() : AllowedValuesAttribute("body", "all");
+
+// read: the main content (workbook ranges, Word body) or one kind of related content.
+public sealed class ReadPartsAttribute() : AllowedValuesAttribute("body", "comments", "headers", "footers", "notes", "related");
 
 public sealed class WordEditActionsAttribute() : AllowedValuesAttribute("replace", "delete", "insertBefore", "insertAfter");
 
@@ -31,6 +36,8 @@ public sealed class ReportCategoriesAttribute() : AllowedValuesAttribute("refuse
 public static class PageLimits
 {
     public const int MinPageSize = 1, MaxPageSize = 200, MinPageBytes = 1024, MaxPageBytes = 220000;
+    // Default soft budget of paged reads other than workbook ranges (see ReadPagination.Page).
+    public const int SoftPageBytes = 40000;
 }
 
 public sealed class PageSizeAttribute() : RangeAttribute(PageLimits.MinPageSize, PageLimits.MaxPageSize);

@@ -33,7 +33,7 @@ public static partial class ExcelDirectVerification
 
     static JsonElement Items(CallToolResult result) => Page(result).GetProperty("items");
 
-    static string? Next(JsonElement page) => page.GetProperty("pagination").GetProperty("next").GetString();
+    static string? Next(JsonElement page) => page.GetProperty("pagination").Next();
 
     static string? ErrorField(CallToolResult result, string field)
     {
@@ -112,7 +112,7 @@ public static partial class ExcelDirectVerification
         ]);
         string before = Hash(path);
         JsonElement Find(string key, string[] columns, string headerMatch = "exact", string keyMatch = "exact", ColumnFilter[]? filters = null, string sheet = "Loose", int pageSize = 100, string? continuation = null)
-            => Items(tools.FindRows(path, [sheet], "Key", key, columns, pageSize: pageSize, continuation: continuation, headerMatch: headerMatch, keyMatch: keyMatch, filters: filters));
+            => Items(tools.FindRows(path, [sheet], "Key", key, columns, pageSize: pageSize, continuation: continuation, headerMatch: headerMatch, keyMatch: keyMatch, filters: filters).Result);
         int[] Rows(JsonElement items) => items.EnumerateArray().Where(i => i.TryGetProperty("row", out _)).Select(i => i.GetProperty("row").GetInt32()).ToArray();
 
         var exact = Find("CASE-001", ["status"]);
@@ -124,7 +124,7 @@ public static partial class ExcelDirectVerification
             summary.GetProperty("resolvedHeaders").EnumerateArray().Any(h => h.GetProperty("storedHeader").GetString() == "Key " && h.GetProperty("column").GetString() == "A") &&
             summary.GetProperty("matching").GetString()!.Contains("headers: ordinal ignore-case after removing leading/trailing Unicode whitespace"),
             "trimmedCaseInsensitive headers resolve stored 'Key '/'status' and report the stored header texts");
-        Check(trimmed[1].GetProperty("values")[0].GetProperty("header").GetString() == "Status" && trimmed[1].GetProperty("values")[0].GetProperty("cell").GetProperty("Value").GetString() == "Ready",
+        Check(trimmed[1].GetProperty("values").EnumerateObject().First().Name == "Status" && trimmed[1].GetProperty("values").GetProperty("Status").GetString() == "Ready",
             "requested column names are echoed while values come from the resolved stored header");
         int Count(string key, string keyMatch, ColumnFilter[]? filters = null) => Find(key, ["Owner"], "trimmedCaseInsensitive", keyMatch, filters)[0].GetProperty("matchCount").GetInt32();
         Check(Count("CASE-001", "exact") == 1 && Count("CASE-001", "trimmed") == 1 && Count("CASE-001", "caseInsensitive") == 1 && Count("CASE-001", "trimmedCaseInsensitive") == 2,
@@ -152,35 +152,43 @@ public static partial class ExcelDirectVerification
             collision.GetProperty("columnIndices").EnumerateArray().Select(c => c.GetInt32()).SequenceEqual([2, 3]) && ambiguous.GetProperty("headerMatch").GetString() == "trimmedCaseInsensitive",
             "loose header collision is reported as ambiguous with every stored header; no column is chosen");
 
-        Error(tools.FindRows(path, ["Loose"], "Key", "2026-01-01", ["Owner"], keyType: "date", keyMatch: "contains"), "invalid_input", "date keys refuse loose key matching");
-        Error(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], keyMatch: "fuzzy"), "invalid_input", "unknown key match mode refused");
-        Error(tools.FindRows(path, ["Loose"], "Key", "CASE", []), "invalid_input", "empty columns refused on exact lookup instead of returning rows without values");
-        Error(tools.FindRows(path, ["Loose"], "Key", "CASE", [], keyMatch: "contains"), "invalid_input", "empty columns refused on loose lookup");
-        Error(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], headerMatch: "contains"), "invalid_input", "contains is not a header mode");
-        Error(tools.FindRows(path, ["Loose"], "Key", "", ["Owner"], keyMatch: "contains"), "invalid_input", "empty contains key refused");
-        Error(tools.FindRows(path, ["Loose"], "Key", "  ", ["Owner"], keyMatch: "trimmed"), "invalid_input", "whitespace-only trimmed key refused");
-        Error(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], filters: Enumerable.Range(0, 9).Select(i => new ColumnFilter("Region", "North")).ToArray()), "invalid_input", "more than eight filters refused");
-        Check(ErrorField(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], format: "full"), "message") == "format must be compact or detailed.",
+        Error(tools.FindRows(path, ["Loose"], "Key", "2026-01-01", ["Owner"], keyType: "date", keyMatch: "contains").Result, "invalid_input", "date keys refuse loose key matching");
+        Error(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], keyMatch: "fuzzy").Result, "invalid_input", "unknown key match mode refused");
+        Error(tools.FindRows(path, ["Loose"], "Key", "CASE", []).Result, "invalid_input", "empty columns refused on exact lookup instead of returning rows without values");
+        Error(tools.FindRows(path, ["Loose"], "Key", "CASE", [], keyMatch: "contains").Result, "invalid_input", "empty columns refused on loose lookup");
+        Error(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], headerMatch: "contains").Result, "invalid_input", "contains is not a header mode");
+        Error(tools.FindRows(path, ["Loose"], "Key", "", ["Owner"], keyMatch: "contains").Result, "invalid_input", "empty contains key refused");
+        Error(tools.FindRows(path, ["Loose"], "Key", "  ", ["Owner"], keyMatch: "trimmed").Result, "invalid_input", "whitespace-only trimmed key refused");
+        Error(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], filters: Enumerable.Range(0, 9).Select(i => new ColumnFilter("Region", "North")).ToArray()).Result, "invalid_input", "more than eight filters refused");
+        Check(ErrorField(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], format: "full").Result, "message") == "format must be table, compact or detailed.",
             "an unknown find_rows format names the argument and its allowed values");
-        Check(ErrorField(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], keyMatch: "fuzzy"), "message")!.StartsWith("keyMatch must be one of exact, trimmed,", StringComparison.Ordinal),
+        Check(ErrorField(tools.FindRows(path, ["Loose"], "Key", "CASE", ["Owner"], keyMatch: "fuzzy").Result, "message")!.StartsWith("keyMatch must be one of exact, trimmed,", StringComparison.Ordinal),
             "an unknown keyMatch lists the accepted modes");
         string legacyExport = Path.Combine(directory, "web-export.xls");
         File.WriteAllText(legacyExport, "<html><body><table><tr><td>synthetic</td></tr></table></body></html>");
-        var unsupported = tools.InspectWorkbook(legacyExport);
-        Error(unsupported, "unsupported_format", "an .xls path is an unsupported format, not a generic input error");
-        Check(ErrorField(unsupported, "message")!.StartsWith(".xls is not supported", StringComparison.Ordinal) && ErrorField(unsupported, "action")!.Contains(".xlsx", StringComparison.Ordinal),
+        // .xls is read through an Office conversion now, but a web export saved as .xls is
+        // refused by its signature before Office starts, as an unsupported format.
+        var unsupported = tools.Inspect(legacyExport).Result;
+        Error(unsupported, "unsupported_format", "an HTML web export named .xls is an unsupported format, not a generic input error");
+        Check(ErrorField(unsupported, "message")!.StartsWith("This .xls file is not an Excel 97-2003 binary workbook", StringComparison.Ordinal) && ErrorField(unsupported, "action")!.Contains(".xlsx", StringComparison.Ordinal),
             "unsupported_format names the extension and suggests saving as .xlsx");
+        string ods = Path.Combine(directory, "calc.ods");
+        File.WriteAllBytes(ods, [0x50, 0x4b, 0x03, 0x04]);
+        var spreadsheet = tools.Inspect(ods).Result;
+        Error(spreadsheet, "unsupported_format", "a still unsupported spreadsheet extension is an unsupported format, not a generic input error");
+        Check(ErrorField(spreadsheet, "message")!.StartsWith(".ods is not supported", StringComparison.Ordinal) && ErrorField(spreadsheet, "action")!.Contains(".xlsx", StringComparison.Ordinal),
+            "unsupported_format names a still unsupported extension and suggests saving as .xlsx");
         Check(Contract.Result("r", error: new ArgumentException("framework detail: secret")).Content.OfType<TextContentBlock>().Single().Text.Contains("Input is outside the supported bounds.", StringComparison.Ordinal),
             "an ArgumentException Folira did not write keeps the generic message");
 
-        var first = Page(tools.FindRows(path, ["Loose"], "Key", "case-00", ["Owner"], pageSize: 2, headerMatch: "trimmed", keyMatch: "containsCaseInsensitive"));
+        var first = Page(tools.FindRows(path, ["Loose"], "Key", "case-00", ["Owner"], pageSize: 2, headerMatch: "trimmed", keyMatch: "containsCaseInsensitive").Result);
         string cursor = Next(first)!;
-        Error(tools.FindRows(path, ["Loose"], "Key", "case-00", ["Owner"], pageSize: 2, continuation: cursor, headerMatch: "trimmed", keyMatch: "contains"), "invalid_cursor", "continuation binds keyMatch");
-        Error(tools.FindRows(path, ["Loose"], "Key", "case-00", ["Owner"], pageSize: 2, continuation: cursor, headerMatch: "trimmed", keyMatch: "containsCaseInsensitive", filters: [new("Region", "North")]), "invalid_cursor", "continuation binds filters");
+        Error(tools.FindRows(path, ["Loose"], "Key", "case-00", ["Owner"], pageSize: 2, continuation: cursor, headerMatch: "trimmed", keyMatch: "contains").Result, "invalid_cursor", "continuation binds keyMatch");
+        Error(tools.FindRows(path, ["Loose"], "Key", "case-00", ["Owner"], pageSize: 2, continuation: cursor, headerMatch: "trimmed", keyMatch: "containsCaseInsensitive", filters: [new("Region", "North")]).Result, "invalid_cursor", "continuation binds filters");
         var rows = Rows(first.GetProperty("items")).ToList();
         for (string? next = cursor; next is not null;)
         {
-            var page = Page(tools.FindRows(path, ["Loose"], "Key", "case-00", ["Owner"], pageSize: 2, continuation: next, headerMatch: "trimmed", keyMatch: "containsCaseInsensitive"));
+            var page = Page(tools.FindRows(path, ["Loose"], "Key", "case-00", ["Owner"], pageSize: 2, continuation: next, headerMatch: "trimmed", keyMatch: "containsCaseInsensitive").Result);
             rows.AddRange(Rows(page.GetProperty("items")));
             next = Next(page);
         }
@@ -203,7 +211,7 @@ public static partial class ExcelDirectVerification
         int parity = 0;
         using (var reader = new WorkbookReader(rich))
             foreach (var q in queries)
-                foreach (string format in new[] { "compact", "detailed" })
+                foreach (string format in new[] { "table", "compact", "detailed" })
                 {
                     string legacy = JsonSerializer.Serialize(reader.Find(q.Sheets, q.Header, q.Key, q.Columns, q.HeaderRow, default, q.KeyType, format).ToArray());
                     string matched = JsonSerializer.Serialize(reader.FindMatching(q.Sheets, q.Header, q.Key, q.Columns, q.HeaderRow, default, q.KeyType, format).ToArray());
@@ -211,7 +219,7 @@ public static partial class ExcelDirectVerification
                         throw new InvalidOperationException("FAIL: exact FindMatching parity\n" + legacy + "\n" + matched);
                     parity++;
                 }
-        Check(parity == queries.Length * 2, "FindMatching with exact modes reproduces legacy find_rows items for " + parity + " query/format combinations");
+        Check(parity == queries.Length * 3, "FindMatching with exact modes reproduces legacy find_rows items for " + parity + " query/format combinations");
         Check(Hash(path) == before, "lookup reads leave the source unchanged");
         return new { looseModes = TextMatch.ValueModes, legacyParityQueries = parity, filterLimit = 8 };
     }
@@ -240,7 +248,7 @@ public static partial class ExcelDirectVerification
             ["columns"] = new[] { "Owner" },
             ["format"] = "full"
         });
-        Check(ErrorField(offList, "code") == "invalid_input" && ErrorField(offList, "message") == "format must be compact or detailed.",
+        Check(ErrorField(offList, "code") == "invalid_input" && ErrorField(offList, "message") == "format must be table, compact or detailed.",
             "a value outside a schema enum still reaches Folira's validation over the SDK and is named in the error");
         var lookup = Items(await client.CallToolAsync("find_rows", new Dictionary<string, object?>
         {
@@ -255,14 +263,14 @@ public static partial class ExcelDirectVerification
         }));
         Check(lookup[0].GetProperty("matchCount").GetInt32() == 4 && lookup[0].GetProperty("filters")[0].GetProperty("match").GetString() == "exact",
             "SDK lookup with a filter whose omitted match defaults to exact");
-        string inspectSchema = list.Single(t => t.Name == "inspect_workbook").JsonSchema.GetRawText();
-        var structures = Items(await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = Path.Combine(directory, "structures.xlsx"), ["detail"] = "structures", ["maxStructureItems"] = 2 }));
+        string inspectSchema = list.Single(t => t.Name == "inspect").JsonSchema.GetRawText();
+        var structures = Items(await client.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = Path.Combine(directory, "structures.xlsx"), ["detail"] = "structures", ["maxStructureItems"] = 2 }));
         Check(inspectSchema.Contains("detail") && inspectSchema.Contains("maxStructureItems") && structures[0].GetProperty("structure").GetString() == "definedNames" && structures[0].GetProperty("listed").GetInt32() == 2,
-            "SDK discovers and applies inspect_workbook structure detail");
-        string searchSchema = list.Single(t => t.Name == "search_values").JsonSchema.GetRawText();
-        Check(new[] { "query", "match", "maxMatches", "contextCells", "contextChars", "headerRow" }.All(searchSchema.Contains), "SDK discovers search_values options");
-        var search = Page(await client.CallToolAsync("search_values", new Dictionary<string, object?> { ["path"] = Path.Combine(directory, "search.xlsx"), ["query"] = "ALPHA" }));
-        Check(search.GetProperty("items")[0].GetProperty("matchCount").GetInt32() == 4 && search.GetProperty("metadata").GetProperty("searchScope").GetString()!.Contains("not recalculated"),
-            "SDK value search defaults to containsCaseInsensitive and states its stored/cached scope");
+            "SDK discovers and applies inspect structure detail");
+        string searchSchema = list.Single(t => t.Name == "search").JsonSchema.GetRawText();
+        Check(new[] { "query", "match", "maxMatches", "contextCells", "contextChars", "headerRow" }.All(searchSchema.Contains), "SDK discovers search options");
+        var search = Page(await client.CallToolAsync("search", new Dictionary<string, object?> { ["path"] = Path.Combine(directory, "search.xlsx"), ["query"] = "ALPHA" }));
+        Check(search.GetProperty("items")[0].GetProperty("matchCount").GetInt32() == 4 && !search.TryGetProperty("metadata", out _) && !search.GetProperty("items")[0].TryGetProperty("matching", out _),
+            "SDK value search defaults to containsCaseInsensitive; its stored/cached scope is documented, not repeated per response");
     }
 }

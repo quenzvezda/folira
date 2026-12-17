@@ -11,6 +11,11 @@ public sealed partial class WorkbookReader
 {
     public IEnumerable<object> Inspect(CancellationToken ct)
     {
+        if (delimited is not null)
+        {
+            yield return delimited.Inspect();
+            yield break;
+        }
         foreach (var unsupported in UnsupportedSheets)
             yield return unsupported;
         foreach (var sheet in Sheets)
@@ -39,19 +44,20 @@ public sealed partial class WorkbookReader
                 if (r.LocalName is "drawing" or "legacyDrawing" or "mergeCells" or "tableParts" or "extLst" or "oleObjects" or "conditionalFormatting")
                     structures.Add(r.LocalName);
             }
-            yield return new
+            // storedCellArea is the bounding box of stored cells (styled blanks included), not
+            // Excel's UsedRange; docs/TOOLS.md explains it. Empty or default facts are omitted.
+            var item = new Dictionary<string, object?>
             {
-                sheet = sheet.Name,
-                state = sheet.State,
-                locator = sheet.Part,
-                storedCellArea = count == 0 ? null : $"{Column(minC)}{minR}:{Column(maxC)}{maxR}",
-                storedCellCount = count,
-                declaredDimension = declared,
-                areaSemantics = "bounding box of stored cells including styled blanks; not Excel UsedRange or visual extent",
-                dateSystem = Date1904 ? "1904" : "1900",
-                presentStructuresOutsideCellValueScope = structures.Order().ToArray(),
-                unsupportedSheetTypes = "chart/dialog/macro sheets are not read"
+                ["sheet"] = sheet.Name,
+                ["state"] = sheet.State,
+                ["locator"] = sheet.Part,
+                ["storedCellArea"] = count == 0 ? null : $"{Column(minC)}{minR}:{Column(maxC)}{maxR}",
+                ["storedCellCount"] = count
             };
+            if (declared is not null) item["declaredDimension"] = declared;
+            if (Date1904) item["dateSystem"] = "1904";
+            if (structures.Count > 0) item["presentStructuresOutsideCellValueScope"] = structures.Order().ToArray();
+            yield return item;
         }
     }
     public IEnumerable<object> Find(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct, string keyType = "stored", string format = "compact")
@@ -60,7 +66,7 @@ public sealed partial class WorkbookReader
         if (sheets is null || columns is null || key is null || sheets.Length is < 1 or > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) || columns.Length > 32 || string.IsNullOrWhiteSpace(keyHeader) || keyHeader.Length > 128 || key.Length > 64000 || columns.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 128))
             throw new InputException("Lookup bounds: sheets 1..16 names, keyHeader 1..128 characters, key up to 64000 characters, columns 1..32 names of 1..128 characters.");
         if (keyType is not ("stored" or "date")) throw new InputException("keyType must be stored or date.");
-        if (format is not ("compact" or "detailed")) throw new InputException("format must be compact or detailed.");
+        if (format is not ("compact" or "detailed" or "table")) throw new InputException("format must be table, compact or detailed.");
         DateOnly dateKey = default;
         if (keyType == "date" && (key.Length != 10 || !DateOnly.TryParseExact(key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dateKey)))
             throw new InputException("With keyType date, key must be a real calendar date written yyyy-MM-dd.");
@@ -106,26 +112,13 @@ public sealed partial class WorkbookReader
                 status = matches > 1 ? "duplicate_key" : matches == 1 ? "unique_key" : "key_not_found",
                 headerRow = found.Row,
                 matchCount = matches,
-                matching = keyType == "stored" ? "exact ordinal decoded stored/cached values; not displayed text" : "whole calendar day from supported stored/cache date interpretations or timezone-free ISO date cells; no timezone conversion; formula caches may be stale",
                 summary = true
             };
             foreach (var row in Rows(sheet, ct, found.Row + 1, selectedColumns: needed.Select(h => found.Map[h][0]).ToHashSet()))
             {
                 if (!row.Cells.Any(c => Address(c.Address).Col == found.Map[keyHeader][0] && Matches(c)))
                     continue;
-                var values = columns.Distinct(StringComparer.Ordinal).Select(header =>
-                {
-                    int column = found.Map[header][0];
-                    var cell = row.Cells.SingleOrDefault(c => Address(c.Address).Col == column) ?? Blank(Column(column) + row.Row);
-                    return new { header, cell = format == "compact" ? (object)CompactCell(cell) : cell };
-                }).ToArray();
-                yield return new
-                {
-                    sheet,
-                    row = row.Row,
-                    locator = Sheet(sheet).Part + "#row:" + row.Row,
-                    values
-                };
+                yield return LookupRow(sheet, row.Row, row.Cells, columns.Distinct(StringComparer.Ordinal).Select(header => (header, found.Map[header][0])), format);
             }
         }
     }
@@ -184,8 +177,7 @@ public sealed partial class WorkbookReader
                     type = "legacy_note",
                     supported = true,
                     author = authorName,
-                    text,
-                    semantics = "legacy Excel comment (note); rich text flattened; not a threaded conversation"
+                    text
                 };
             }
         }
@@ -221,8 +213,10 @@ public sealed partial class WorkbookReader
         var y = Rectangle(b.Range);
         if (x.C2 - x.C1 != y.C2 - y.C1 || x.R2 - x.R1 != y.R2 - y.R1)
             throw new InputException("Both compared ranges must have the same number of rows and columns.");
-        var lc = left.Selected(a.Sheet, a.Range, ct);
-        var rc = right.Selected(b.Sheet, b.Range, ct);
+        a = left.WithSheets([a])[0];
+        b = right.WithSheets([b])[0];
+        var lc = left.Selected(a.Sheet!, a.Range, ct);
+        var rc = right.Selected(b.Sheet!, b.Range, ct);
         for (int r = 0; r <= x.R2 - x.R1; r++)
             for (int c = 0; c <= x.C2 - x.C1; c++)
             {
@@ -245,14 +239,14 @@ public sealed partial class WorkbookReader
                         {
                             sheet = a.Sheet,
                             address = la,
-                            locator = left.Sheet(a.Sheet).Part + "#" + la,
+                            locator = left.Sheet(a.Sheet!).Part + "#" + la,
                             cell = l
                         },
                         right = new
                         {
                             sheet = b.Sheet,
                             address = ra,
-                            locator = right.Sheet(b.Sheet).Part + "#" + ra,
+                            locator = right.Sheet(b.Sheet!).Part + "#" + ra,
                             cell = rr
                         },
                         mode

@@ -71,7 +71,7 @@ public static class AccessVerification
             var caps = Data(await client.CallToolAsync("capabilities", new Dictionary<string, object?>()));
             Check(caps.GetProperty("fileAccess").GetProperty("mode").GetString() == "local", "actual stdio no-root defaults local");
             Check(caps.GetProperty("limits").GetProperty("sourceBytes").GetInt64() == Contract.DefaultMaxSourceBytes, "actual stdio advertises default source limit");
-            Data(await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = source, ["ranges"] = new[] { new RangeSelection("Data", "A1:B2") } }));
+            Data(await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = source, ["ranges"] = new[] { new RangeSelection("Data", "A1:B2") } }));
             Data(await client.CallToolAsync("create_working_copy", new Dictionary<string, object?> { ["path"] = source, ["outputPath"] = Path.Combine(b, "sdk-default-copy.xlsx"), ["expectedRevision"] = revision }));
             Check(File.ReadAllBytes(source).SequenceEqual(File.ReadAllBytes(Path.Combine(b, "sdk-default-copy.xlsx"))), "actual broad stdio cross-folder copy preserves bytes");
         }
@@ -93,8 +93,8 @@ public static class AccessVerification
         {
             var caps = Data(await client.CallToolAsync("capabilities", new Dictionary<string, object?>()));
             Check(caps.GetProperty("limits").GetProperty("sourceBytes").GetInt64() == limit, "actual stdio advertises configured source limit");
-            Data(await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = source }));
-            var refused = await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = oversized });
+            Data(await client.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = source }));
+            var refused = await client.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = oversized });
             Error(refused, "invalid_document");
             using var problem = JsonDocument.Parse(refused.Content.OfType<TextContentBlock>().First().Text);
             Check(problem.RootElement.GetProperty("error").GetProperty("message").GetString()!.Contains(limitArgument + " bytes", StringComparison.Ordinal), "oversized source error reports configured limit");

@@ -45,7 +45,7 @@ public static partial class WordEditingVerification
         Check(cell.GetProperty("acceptedText").GetString() == "Cell new" && cell.GetProperty("originalText").GetString() == "Cell old" && cell.GetProperty("revisions")[0].GetProperty("locator").GetString()!.Contains("/row/1/cell/1/block/1/revision/1"), "table-cell paragraphs carry the revision view");
 
         var page = Data(tools.ReadWord(path, pageSize: 2, includeRevisions: true)).GetProperty("result");
-        string next = page.GetProperty("pagination").GetProperty("next").GetString()!;
+        string next = page.GetProperty("pagination").Next()!;
         Error(tools.ReadWord(path, pageSize: 2, continuation: next), "invalid_cursor", "a continuation reused without includeRevisions");
         Check(Items(tools.ReadWord(path, pageSize: 2, continuation: next, includeRevisions: true))[0].TryGetProperty("revisions", out _), "a continuation with includeRevisions keeps the view");
         Error(await tools.EditWord(path, Fresh(directory, "revisions-edit"), revision, [new(L(1), new("paragraph", "x"))]), "unsupported_edit", "editing a block with revisions stays refused", "tracked revisions");

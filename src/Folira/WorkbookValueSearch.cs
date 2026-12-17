@@ -31,7 +31,6 @@ public sealed partial class WorkbookReader
         string[] targets = sheets is null || sheets.Length == 0 ? Sheets.Select(s => s.Name).ToArray() : sheets;
         foreach (string sheet in targets)
             Sheet(sheet);
-        string matching = TextMatch.Describe(match) + "; " + ValueSearchScope;
         int remaining = maxMatches;
         foreach (string sheet in targets)
         {
@@ -48,7 +47,8 @@ public sealed partial class WorkbookReader
                     if (on is null)
                         continue;
                     count++;
-                    if (Replaceable(cell, on))
+                    // replace_values does not write CSV files, so none of their cells is replaceable.
+                    if (delimited is null && Replaceable(cell, on))
                         replaceable++;
                     if (buffer is null || count > remaining)
                         continue;
@@ -70,8 +70,7 @@ public sealed partial class WorkbookReader
                 listed,
                 truncated = listed < count,
                 reason = listed < count ? "max_matches" : null,
-                headerRow,
-                matching
+                headerRow
             };
             if (listed == 0)
                 continue;
@@ -120,7 +119,6 @@ public sealed partial class WorkbookReader
         string[] targets = sheets is null || sheets.Length == 0 ? Sheets.Select(s => s.Name).ToArray() : sheets;
         foreach (string sheet in targets)
             Sheet(sheet);
-        string matching = TextMatch.Describe(match) + "; " + ValueSearchScope;
         int remaining = maxMatches;
         foreach (string sheet in targets)
         {
@@ -143,8 +141,7 @@ public sealed partial class WorkbookReader
                 listed,
                 truncated = listed < count,
                 reason = listed < count ? "max_matches" : null,
-                headerRow,
-                matching
+                headerRow
             };
             if (listed == 0)
                 continue;

@@ -89,7 +89,7 @@ public static class IssueReportVerification
     {
         string reports = Path.Combine(directory, "reports-auto");
         using var store = new IssueReportStore(reports, ReportPrivacy.Dogfood, policy);
-        var product = await Observed(store, "inspect_workbook", new() { ["path"] = compound }, () => tools.InspectWorkbook(compound));
+        var product = await Observed(store, "inspect", new() { ["path"] = compound }, () => tools.InspectWorkbook(compound));
         Check(Code(product) == "unsupported_container", "compound container refused as before");
         await Flush(store);
         var auto = Reports(reports).Single();
@@ -100,25 +100,25 @@ public static class IssueReportVerification
         Check(Text(auto["call"]!["requestId"]) == Envelope(product).GetProperty("requestId").GetString(), "record carries the tool response request id");
         Check(Text(auto["office"]!["scope"]).Contains("not activated"), "Office state is registration only");
 
-        var stale = await Observed(store, "inspect_workbook", new() { ["path"] = book, ["expectedRevision"] = "sha256:" + new string('0', 64) }, () => tools.InspectWorkbook(book, expectedRevision: "sha256:" + new string('0', 64)));
+        var stale = await Observed(store, "inspect", new() { ["path"] = book, ["expectedRevision"] = "sha256:" + new string('0', 64) }, () => tools.InspectWorkbook(book, expectedRevision: "sha256:" + new string('0', 64)));
         Check(Code(stale) == "stale_revision", "stale revision refused as before");
         await Flush(store);
         var caller = Reports(reports).Single(r => Text(r["error"]!["code"]) == "stale_revision");
         Check(Text(caller["error"]!["kind"]) == "caller" && Text(caller["documents"]![0]!["revision"]) == bookRevision, "caller mistake recorded with kind caller and actual revision");
 
-        await Observed(store, "inspect_workbook", new() { ["path"] = book }, () => tools.InspectWorkbook(book));
+        await Observed(store, "inspect", new() { ["path"] = book }, () => tools.InspectWorkbook(book));
         await Flush(store);
         Check(Reports(reports).Count == 2, "successful call writes no report");
 
         for (int i = 0; i < 3; i++)
-            await Observed(store, "inspect_workbook", new() { ["path"] = compound }, () => tools.InspectWorkbook(compound));
+            await Observed(store, "inspect", new() { ["path"] = compound }, () => tools.InspectWorkbook(compound));
         await Flush(store);
         var repeated = Reports(reports);
         var counted = repeated.Single(r => Text(r["error"]!["code"]) == "unsupported_container");
         Check(repeated.Count == 2 && counted["count"]!.GetValue<long>() == 4 && Text(counted["lastSeenUtc"]).CompareTo(Text(counted["firstSeenUtc"])) >= 0, "identical failures increment one report's counter");
 
         string foreign = Path.Combine(directory, "outside", "foreign.xlsx");
-        var refused = await Observed(store, "inspect_workbook", new() { ["path"] = foreign }, () => tools.InspectWorkbook(foreign));
+        var refused = await Observed(store, "inspect", new() { ["path"] = foreign }, () => tools.InspectWorkbook(foreign));
         await Flush(store);
         var outsideReport = Reports(reports).Single(r => Text(r["error"]!["code"]) == "out_of_root");
         Check(Code(refused) == "out_of_root" && outsideReport["documents"]![0]!["authorized"]!.GetValue<bool>() == false && outsideReport["documents"]![0]!["bytes"] is null, "unauthorized document path gets no file traits");
@@ -169,7 +169,7 @@ public static class IssueReportVerification
             for (int i = 0; i < 12; i++)
             {
                 string missing = Path.Combine(root, $"missing-{i:00}.xlsx");
-                await Observed(store, "inspect_workbook", new() { ["path"] = missing }, () => tools.InspectWorkbook(missing));
+                await Observed(store, "inspect", new() { ["path"] = missing }, () => tools.InspectWorkbook(missing));
                 await Flush(store);
                 await Task.Delay(15);
             }
@@ -186,7 +186,7 @@ public static class IssueReportVerification
         using (var probe = new IssueReportStore(bytesDirectory, ReportPrivacy.Dogfood, policy))
         {
             string first = Path.Combine(root, "size-probe.xlsx");
-            await Observed(probe, "inspect_workbook", new() { ["path"] = first }, () => tools.InspectWorkbook(first));
+            await Observed(probe, "inspect", new() { ["path"] = first }, () => tools.InspectWorkbook(first));
             await Flush(probe);
             single = IssueReportStore.ReportFiles(bytesDirectory).Single().Length;
         }
@@ -195,7 +195,7 @@ public static class IssueReportVerification
             for (int i = 0; i < 6; i++)
             {
                 string missing = Path.Combine(root, $"size-{i}.xlsx");
-                await Observed(store, "inspect_workbook", new() { ["path"] = missing }, () => tools.InspectWorkbook(missing));
+                await Observed(store, "inspect", new() { ["path"] = missing }, () => tools.InspectWorkbook(missing));
             }
             await Flush(store);
             var files = IssueReportStore.ReportFiles(bytesDirectory);
@@ -220,15 +220,15 @@ public static class IssueReportVerification
         File.WriteAllText(blocked, "a file where the reports directory should be");
         using (var store = new IssueReportStore(blocked, ReportPrivacy.Dogfood, policy))
         {
-            var result = await Observed(store, "inspect_workbook", new() { ["path"] = compound }, () => tools.InspectWorkbook(compound));
+            var result = await Observed(store, "inspect", new() { ["path"] = compound }, () => tools.InspectWorkbook(compound));
             await Flush(store);
             Check(Code(result) == "unsupported_container" && store.Failures == 1, "unwritable reports directory is counted, result unchanged");
         }
         string throwing = Path.Combine(directory, "reports-throwing");
         using (var store = new IssueReportStore(throwing, ReportPrivacy.Dogfood, policy) { BeforeWrite = () => throw new InvalidOperationException("synthetic") })
         {
-            store.Observe("inspect_workbook", null, tools.InspectWorkbook(compound), null, null, null, null);
-            store.Observe("inspect_workbook", null, null, new InvalidOperationException("thrown by tool"), null, null, null);
+            store.Observe("inspect", null, tools.InspectWorkbook(compound), null, null, null, null);
+            store.Observe("inspect", null, null, new InvalidOperationException("thrown by tool"), null, null, null);
             await Flush(store);
             Check(store.Failures == 2 && !Directory.Exists(throwing), "exceptions in the reporting path are swallowed and counted");
         }
@@ -243,7 +243,7 @@ public static class IssueReportVerification
         tools.Reporting = new IssueReporting(store, null, null);
         try
         {
-            var recorded = Data(tools.ReportIssue("wrong_result", new string('a', 1500), "B7 = 42", "B7 = 41", "used read_native_range", new string('d', 6000), "read_ranges", "abc123", book, "=SUM(B2:B6)"));
+            var recorded = Data(tools.ReportIssue("wrong_result", new string('a', 1500), "B7 = 42", "B7 = 41", "used read_native_range", new string('d', 6000), "read", "abc123", book, "=SUM(B2:B6)"));
             Check(recorded.GetProperty("recorded").GetBoolean() && recorded.GetProperty("truncatedFields").EnumerateArray().Select(e => e.GetString()).SequenceEqual(["attempted", "details"]), "report_issue truncates long fields and names them");
             var report = Reports(reports).Single();
             var agent = report["agent"]!;
@@ -262,7 +262,7 @@ public static class IssueReportVerification
     {
         string reports = Path.Combine(directory, "reports-strict");
         using var store = new IssueReportStore(reports, ReportPrivacy.Strict, policy);
-        await Observed(store, "inspect_workbook", new() { ["path"] = compound, ["detail"] = "structures" }, () => tools.InspectWorkbook(compound));
+        await Observed(store, "inspect", new() { ["path"] = compound, ["detail"] = "structures" }, () => tools.InspectWorkbook(compound));
         tools.Reporting = new IssueReporting(store, null, null);
         try
         {
@@ -366,9 +366,9 @@ public static class IssueReportVerification
         Check(IssueReportCli.List(reports, reviewed).Contains("0 of 2 last seen after"), "reports seen before the review are hidden by --since reviewed");
         Thread.Sleep(20);
         using (var store = new IssueReportStore(reports, ReportPrivacy.Dogfood, null))
-            store.RecordAgent(new AgentIssue("slow", "after review", null, null, null, null, "read_ranges", null, null, null), "req3");
+            store.RecordAgent(new AgentIssue("slow", "after review", null, null, null, null, "read", null, null, null), "req3");
         string list = IssueReportCli.List(reports, reviewed);
-        Check(list.Contains("1 of 3 last seen after") && list.Contains("read_ranges") && list.Split('\n').Count(l => l.Contains(" agent ")) == 1, "a report recorded after the review is listed alone");
+        Check(list.Contains("1 of 3 last seen after") && list.Contains("read") && list.Split('\n').Count(l => l.Contains(" agent ")) == 1, "a report recorded after the review is listed alone");
         string json = Path.Combine(directory, "since.json");
         IssueReportCli.Export(reports, json, true, reviewed);
         using (var bundle = JsonDocument.Parse(File.ReadAllText(json)))
@@ -386,7 +386,7 @@ public static class IssueReportVerification
         {
             string hostile = "line one\n# Injected heading\n| a | b |\n<script>alert(1)</script> [link](http://example.invalid) ```fence``` **bold** \u001b[31mred ‮evil";
             store.RecordAgent(new AgentIssue("confusing_contract", hostile, hostile, null, null, hostile, "read_ranges|x", null, null, "`=A1`"), "req1");
-            store.RecordAgent(new AgentIssue("slow", "second", null, null, null, null, "read_ranges", null, null, null), "req2");
+            store.RecordAgent(new AgentIssue("slow", "second", null, null, null, null, "read", null, null, null), "req2");
         }
         string markdown = Path.Combine(directory, "export.md");
         IssueReportCli.Export(reports, markdown, false);
@@ -424,17 +424,17 @@ public static class IssueReportVerification
         var arguments = Arguments(new() { ["path"] = compound, ["pageSize"] = 100 });
         const int n = 200;
         var watch = Stopwatch.StartNew();
-        for (int i = 0; i < n; i++) store.Observe("inspect_workbook", arguments, success, null, null, null, null);
+        for (int i = 0; i < n; i++) store.Observe("inspect", arguments, success, null, null, null, null);
         double successMicros = watch.Elapsed.TotalMilliseconds * 1000 / n;
         watch.Restart();
-        for (int i = 0; i < n; i++) store.Observe("inspect_workbook", arguments, failure, null, null, null, null);
+        for (int i = 0; i < n; i++) store.Observe("inspect", arguments, failure, null, null, null, null);
         double failureMicros = watch.Elapsed.TotalMilliseconds * 1000 / n;
         await Flush(store);
         watch.Restart();
         for (int i = 0; i < 50; i++)
         {
             var distinct = Arguments(new() { ["path"] = Path.Combine(directory, "root", $"m{i}.xlsx") });
-            store.Observe("inspect_workbook", distinct, failure, null, null, null, null);
+            store.Observe("inspect", distinct, failure, null, null, null, null);
         }
         await Flush(store);
         double writeMillis = watch.Elapsed.TotalMilliseconds / 50;
@@ -479,13 +479,13 @@ public static class IssueReportVerification
             string schema = tool.JsonSchema.GetRawText();
             Check(!schema.Contains("\"server\"") && schema.Contains("\"category\"") && schema.Contains("\"attempted\""), "official SDK discovers report_issue without server-injected parameters");
             Console.WriteLine($"MEASURE: report_issue description {tool.Description!.Length} characters, input schema {schema.Length} characters");
-            var product = await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = compound });
+            var product = await client.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = compound });
             string action = Envelope(product).GetProperty("error").GetProperty("action").GetString()!;
             Check(product.IsError == true && action.EndsWith(ReportKinds.HintText), "served product-limit error carries the report hint");
             Console.WriteLine($"MEASURE: served product-limit response {Encoding(product)} bytes including the {ReportKinds.HintText.Length}-character hint");
-            var caller = await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = book, ["expectedRevision"] = "sha256:" + new string('0', 64) });
+            var caller = await client.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = book, ["expectedRevision"] = "sha256:" + new string('0', 64) });
             Check(!Envelope(caller).GetProperty("error").GetProperty("action").GetString()!.Contains("report_issue"), "served caller mistake carries no hint");
-            Check((await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = book })).IsError != true, "served successful call unchanged");
+            Check((await client.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = book })).IsError != true, "served successful call unchanged");
             var agent = Envelope(await client.CallToolAsync("report_issue", new Dictionary<string, object?>
             {
                 ["category"] = "missing_capability",
@@ -493,7 +493,7 @@ public static class IssueReportVerification
                 ["expected"] = "Cell values from sheet Data.",
                 ["actual"] = "unsupported_container refusal.",
                 ["workaround"] = "Asked the user for an unencrypted copy.",
-                ["relatedTool"] = "inspect_workbook",
+                ["relatedTool"] = "inspect",
                 ["relatedRequestId"] = Envelope(product).GetProperty("requestId").GetString(),
                 ["documentPath"] = compound,
             }));
@@ -501,14 +501,19 @@ public static class IssueReportVerification
             Check(await Until(async () => (await Capabilities(client)).GetProperty("process").GetProperty("recorded").GetInt64() == 2), "capabilities count automatic records");
             var state = await Capabilities(client);
             Check(state.GetProperty("state").GetString() == "enabled" && state.GetProperty("directory").GetString() == reports && state.GetProperty("privacy").GetString() == "dogfood" && state.GetProperty("stored").GetProperty("files").GetInt32() == 3, "capabilities report state, directory, mode and stored count");
-            var refused = await client.CallToolAsync("read_word", new Dictionary<string, object?> { ["path"] = Path.Combine(reports, "x.docx") });
+            var refused = await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = Path.Combine(reports, "x.docx") });
             Check(Code(refused) is "internal_path" or "out_of_root", "tools refuse paths inside the reports directory");
+            var misapplied = await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = book, ["ranges"] = new[] { new RangeSelection("Data", "A1") }, ["startBlock"] = 3 });
+            Check(Code(misapplied) == "invalid_input", "served merged read refuses a Word argument for a workbook");
         }
         var stored = Reports(reports);
         var autoProduct = stored.Single(r => Text(r["source"]) == "auto" && Text(r["error"]!["code"]) == "unsupported_container");
         var agentReport = stored.Single(r => Text(r["source"]) == "agent");
         Check(Text(autoProduct["client"]!["name"]) == "Folira reports test" && Text(autoProduct["documents"]![0]!["revision"]).StartsWith("sha256:"), "served automatic record has client and revision");
-        Check(Text(agentReport["client"]!["name"]) == "Folira reports test" && Text(agentReport["agent"]!["relatedTool"]) == "inspect_workbook", "served agent report has client and related tool");
+        Check(Text(agentReport["client"]!["name"]) == "Folira reports test" && Text(agentReport["agent"]!["relatedTool"]) == "inspect", "served agent report has client and related tool");
+        var mergedRefusal = stored.Single(r => Text(r["source"]) == "auto" && Text(r["call"]!["tool"]) == "read" && Text(r["error"]!["code"]) == "invalid_input");
+        Check(mergedRefusal["call"]!["arguments"]!["startBlock"]!.GetValue<int>() == 3 && Text(mergedRefusal["error"]!["kind"]) == ReportKinds.Caller && Text(mergedRefusal["error"]!["message"]).Contains("startBlock")
+            && Text(mergedRefusal["documents"]![0]!["extension"]) == ".xlsx", "automatic record of a merged tool keeps the new tool name, its arguments, the caller kind and the document type");
         Console.WriteLine("EXAMPLE auto report: " + autoProduct.ToJsonString(Program.Json));
         Console.WriteLine("EXAMPLE agent report: " + agentReport.ToJsonString(Program.Json));
 
@@ -518,7 +523,7 @@ public static class IssueReportVerification
         {
             var state = await Capabilities(client);
             Check(state.GetProperty("state").GetString() == "disabled" && state.GetProperty("disabledBy").GetString() == "FOLIRA_REPORTS", "child servers of verification commands inherit disabled reporting");
-            var failure = await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = compound });
+            var failure = await client.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = compound });
             Check(!Envelope(failure).GetProperty("error").GetProperty("action").GetString()!.Contains("report_issue"), "no hint while reporting is disabled");
             var outcome = Envelope(await client.CallToolAsync("report_issue", new Dictionary<string, object?> { ["category"] = "other", ["attempted"] = "x" })).GetProperty("data");
             Check(outcome.GetProperty("reason").GetString() == "reporting_disabled", "served report_issue reports disabled state");
@@ -528,7 +533,7 @@ public static class IssueReportVerification
         string flagged = Path.Combine(directory, "reports-flag");
         await using (var client = await Server(root, new() { ["FOLIRA_REPORTS"] = "on", ["FOLIRA_REPORTS_DIR"] = flagged }, "--no-reports"))
         {
-            await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = compound });
+            await client.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = compound });
             Check((await Capabilities(client)).GetProperty("disabledBy").GetString() == "--no-reports", "--no-reports disables reporting");
         }
         Check(!Directory.Exists(flagged), "--no-reports server writes nothing");
@@ -541,7 +546,7 @@ public static class IssueReportVerification
         {
             var state = await Capabilities(client);
             Check(state.GetProperty("state").GetString() == "disabled" && state.GetProperty("disabledBy").GetString() == "invalid FOLIRA_REPORTS_DIR" && state.GetProperty("warning").GetString()!.Contains("FOLIRA_REPORTS_DIR"), "invalid FOLIRA_REPORTS_DIR disables reporting with a warning instead of failing startup");
-            Check((await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = book })).IsError != true, "server with an invalid reports directory still serves tools");
+            Check((await client.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = book })).IsError != true, "server with an invalid reports directory still serves tools");
         }
         var config = Office.StartInfo("config");
         config.Environment["FOLIRA_REPORTS"] = "on";
@@ -559,10 +564,10 @@ public static class IssueReportVerification
         File.WriteAllText(blocked, "not a directory");
         await using (var client = await Server(root, new() { ["FOLIRA_REPORTS"] = "on", ["FOLIRA_REPORTS_DIR"] = blocked }))
         {
-            var failure = await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = compound });
+            var failure = await client.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = compound });
             Check(Code(failure) == "unsupported_container", "served failure unchanged when reports cannot be written");
             Check(await Until(async () => (await Capabilities(client)).GetProperty("process").GetProperty("reportingFailures").GetInt64() == 1), "served reporting failure counted in capabilities");
-            Check((await client.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = book })).IsError != true, "server keeps working after a reporting failure");
+            Check((await client.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = book })).IsError != true, "server keeps working after a reporting failure");
             var outcome = Envelope(await client.CallToolAsync("report_issue", new Dictionary<string, object?> { ["category"] = "other", ["attempted"] = "x" }));
             Check(outcome.GetProperty("success").GetBoolean() && outcome.GetProperty("data").GetProperty("reason").GetString() == "write_failed", "report_issue reports a write failure without failing");
         }
@@ -575,8 +580,8 @@ public static class IssueReportVerification
         var work = new List<Task<CallToolResult>>();
         for (int i = 0; i < calls; i++)
         {
-            work.Add(first.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = Path.Combine(root, $"first-{i}.xlsx") }).AsTask());
-            work.Add(second.CallToolAsync("inspect_workbook", new Dictionary<string, object?> { ["path"] = Path.Combine(root, $"second-{i}.xlsx") }).AsTask());
+            work.Add(first.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = Path.Combine(root, $"first-{i}.xlsx") }).AsTask());
+            work.Add(second.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = Path.Combine(root, $"second-{i}.xlsx") }).AsTask());
         }
         var results = await Task.WhenAll(work);
         Check(results.All(r => Code(r) == "file_not_found"), "concurrent failures return their normal results");

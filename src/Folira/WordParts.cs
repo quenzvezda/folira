@@ -57,7 +57,7 @@ public sealed partial class WordReader
             {
                 string reason = CommentMetadata.Contains(name)
                     ? "comment reply/resolved/person metadata not interpreted; comments are listed flat"
-                    : "related part not interpreted by read_word_parts";
+                    : "related part not interpreted by read";
                 result.Add(new("unsupported", id, type, TryResolve(rel), null, [], reason));
                 continue;
             }
@@ -121,7 +121,7 @@ public sealed partial class WordReader
     static string EntryPrefix(RelatedPart part, XElement entry)
         => $"{part.Part}#{part.Kind}/{(string?)entry.Attribute(W + "id")}/block/";
 
-    /// <summary>Block containers of related parts, used by find_word_text scope=all.</summary>
+    /// <summary>Block containers of related parts, used by search scope=all.</summary>
     IEnumerable<(string Prefix, string Area, IEnumerable<XElement> Nodes)> PartContainers()
     {
         foreach (var part in RelatedParts().Where(p => p.Root is not null))
@@ -159,7 +159,7 @@ public sealed partial class WordReader
 
     /// <summary>
     /// Main-body locators containing note references and comment ranges. The anchor is the
-    /// innermost read_word block (table-cell blocks included) holding the marker.
+    /// innermost read block (table-cell blocks included) holding the marker.
     /// </summary>
     Dictionary<(string Kind, string Id), List<string>> Anchors(CancellationToken ct)
     {
@@ -291,19 +291,14 @@ public sealed partial class WordReader
 
 public partial class Tools
 {
-    [McpServerTool(Name = "read_word_parts", Title = "Read Word headers, notes and comments",
-        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Read DOCX content outside the main body: headers and footers with their sections, footnotes, "
-        + "endnotes and comments, each anchored to main-body block locators. Use read_word for the body. "
-        + "kinds selects part types. These locators are read-only and cannot be edited; comment replies and "
-        + "resolved state are reported as unsupported.")]
-    public CallToolResult ReadWordParts(string path, [Description("Any of header, footer, footnote, endnote, comment, unsupported; omit for all.")] string[]? kinds = null, bool includeRuns = false, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
-        => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
+    // The Word branch of the read tool (ReadTools.cs); not an MCP tool itself.
+    public CallToolResult ReadWordParts(string path, [Description("Any of header, footer, footnote, endnote, comment, unsupported; omit for all.")] string[]? kinds = null, bool includeRuns = false, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default, int? maxPageBytes = null)
+        => ReadPage(path, expectedRevision, continuation, pageSize, new
         {
             operation = "word-parts",
             kinds,
             includeRuns
-        }, ["Read-only related-part extraction; header/footer/note/comment locators cannot be passed to edit_word", "Fields are not evaluated: PAGE and similar fields show their stored result text", "Comment replies, resolved state and people metadata (commentsExtended/commentsIds/people) are not interpreted; comments are listed flat", "Anchors are determined from main-body read_word blocks only; markers inside unsupported blocks resolve to that block's locator", "Images in related parts report metadata only; read_word_image extracts main-body images"], cancellationToken, p => PartItems(p, kinds, includeRuns, cancellationToken));
+        }, cancellationToken, p => PartItems(p, kinds, includeRuns, cancellationToken), softPageBytes: maxPageBytes ?? PageLimits.SoftPageBytes);
 
     static IEnumerable<object> PartItems(string path, string[]? kinds, bool includeRuns, CancellationToken ct)
     {

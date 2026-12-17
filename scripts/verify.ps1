@@ -43,6 +43,10 @@ try {
     if ($LASTEXITCODE) { throw 'Date lookup tests failed' }
     Invoke-Check excel-direct-test (Join-Path $output 'excel-direct')
     if ($LASTEXITCODE) { throw 'Excel direct-processing tests failed' }
+    Invoke-Check tabular-test (Join-Path $output 'tabular')
+    if ($LASTEXITCODE) { throw 'CSV/TSV tabular tests failed' }
+    Invoke-Check legacy-test (Join-Path $output 'legacy') @native
+    if ($LASTEXITCODE) { throw 'Macro-enabled and legacy format tests failed' }
     Invoke-Check native-output-test (Join-Path $output 'native-output') @native
     if ($LASTEXITCODE) { throw 'Native output tests failed' }
     Invoke-Check restructure-test (Join-Path $output 'restructure') @native

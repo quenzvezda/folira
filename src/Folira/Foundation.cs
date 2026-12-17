@@ -28,9 +28,15 @@ public static class Contract
     {
         string extension = Path.GetExtension(path).ToLowerInvariant();
         string named = extension.Length is > 0 and <= 16 ? extension : "This file type";
-        string hint = extension is ".xls" or ".xlsm" or ".xlsb" or ".csv" or ".htm" or ".html"
-            ? "Open it in Excel and save it as an Excel Workbook (.xlsx), then retry; files exported as .xls are often HTML tables or legacy binary workbooks."
-            : extension is ".doc" or ".docm" or ".rtf" or ".odt"
+        string hint = extension is ".csv" or ".tsv"
+            ? "Reading .csv and .tsv files is supported by inspect, read, search, find_rows and compare. To change, render or recalculate the data, save it in Excel as an Excel Workbook (.xlsx) and use that copy."
+            : extension is ".xls" or ".xlsm" or ".xlsb"
+            ? "Reading .xlsm, .xls and .xlsb files is supported by inspect, read, search, find_rows and compare. To change, render or recalculate the data, save it in Excel as an Excel Workbook (.xlsx) and use that copy."
+            : extension is ".doc" or ".docm"
+            ? "Reading .docm and .doc files is supported by inspect, read, search, compare and read_word_image. To change or render the document, save it in Word as a Word Document (.docx) and use that copy."
+            : extension is ".htm" or ".html"
+            ? "Open it in Excel and save it as an Excel Workbook (.xlsx), then retry; files exported as .xls are often HTML tables."
+            : extension is ".rtf" or ".odt"
                 ? "Open it in Word and save it as a Word Document (.docx), then retry."
                 : "Save the document as .xlsx or .docx, then retry.";
         return new FoliraException("unsupported_format", $"{named} is not supported here; this tool accepts {supported}.", hint);
@@ -68,7 +74,14 @@ public static class Contract
             problem = new { code = f?.Code ?? code, message = f?.Message ?? message, action = (f?.Action ?? action) + ReportKinds.Hint(f?.Code ?? code) };
             Console.Error.WriteLine(JsonSerializer.Serialize(new { level = "warning", requestId, code = f?.Code ?? code }));
         }
-        string json = JsonSerializer.Serialize(new { success = error is null, requestId, data, error = problem }, OutputJson);
+        // Success carries only data: automatic issue reports record failed calls only, so a
+        // success requestId would never match anything. Failures keep it for report_issue.
+        // A failure may still carry data, such as the recovery paths of an interrupted write.
+        var envelope = new Dictionary<string, object?> { ["success"] = error is null };
+        if (error is not null) envelope["requestId"] = requestId;
+        if (data is not null) envelope["data"] = data;
+        if (error is not null) envelope["error"] = problem;
+        string json = JsonSerializer.Serialize(envelope, OutputJson);
         if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxJsonBytes)
             return Result(requestId, error: new FoliraException("output_limit", "Selected content exceeds the 512 KB JSON response limit.", "Request fewer rows or paragraphs."));
         return new CallToolResult { IsError = error is not null, Content = image is null ? [new TextContentBlock { Text = json }] : [new TextContentBlock { Text = json }, image] };
@@ -140,6 +153,15 @@ public sealed class FilePolicy
     {
         path = Authorize(path);
         if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx" or ".pdf")) throw Contract.UnsupportedFormat(path, ".xlsx, .docx and .pdf");
+        return new SourceLease(path, expectedRevision, MaxSourceBytes, this);
+    }
+    // The read tools (inspect, read, search, find_rows, compare, read_word_image) also read
+    // delimited text, macro-enabled and legacy files (ReadFormats); write, native and render
+    // tools open sources through OpenSource and keep refusing them.
+    public SourceLease OpenReadSource(string path, string? expectedRevision = null)
+    {
+        path = Authorize(path);
+        _ = ReadFormats.Of(path);
         return new SourceLease(path, expectedRevision, MaxSourceBytes, this);
     }
     public SourceLease OpenSource(string path, string? expectedRevision = null)
@@ -250,18 +272,29 @@ public sealed class SourceLease : IDisposable
 {
     readonly PathGuard guard;
     readonly ArtifactLease? snapshot;
-    readonly string heldFingerprint;
     internal static long HashPasses;
     public FileStream Stream { get; }
     // The public identity of the source: paths, cache keys and responses use this.
     public string Path { get; }
     // The file to reopen by path for reading: Path itself, or a private snapshot of the
     // last saved version when another program holds Path open for writing.
-    public string ContentPath { get; }
+    public string ContentPath { get; private set; }
     public string Revision { get; }
     public bool OpenElsewhere => snapshot is not null;
-    // Source identity for responses; a source open in another program says what was read.
-    public object Identity => OpenElsewhere ? new { path = Path, revision = Revision, openElsewhere = OpenElsewhereNote } : (object)new { path = Path, revision = Revision };
+    // The extension of a legacy file read through its converted .xlsx/.docx snapshot
+    // (ContentPath); Path and Revision still name the original file.
+    public string? ConvertedFrom { get; private set; }
+    // Macros found in the original container when it was converted.
+    internal bool ConvertedMacros { get; private set; }
+    internal void UseConverted(string contentPath, bool macros)
+    {
+        ContentPath = contentPath;
+        ConvertedFrom = System.IO.Path.GetExtension(Path).ToLowerInvariant();
+        ConvertedMacros = macros;
+    }
+    // Source identity for responses: the caller already knows the path it passed, so only the
+    // revision, plus what was read when the source is open in another program.
+    public object Identity => OpenElsewhere ? new { revision = Revision, openElsewhere = OpenElsewhereNote } : (object)new { revision = Revision };
     internal const string OpenElsewhereNote = "The file is open in another program; Folira read a private copy of its last saved version. Unsaved changes in that program are not included.";
     public SourceLease(string path, string? expected, long maxSourceBytes = Contract.DefaultMaxSourceBytes, FilePolicy? policy = null)
     {
@@ -281,13 +314,11 @@ public sealed class SourceLease : IDisposable
             Interlocked.Increment(ref HashPasses);
             Revision = "sha256:" + Convert.ToHexString(SHA256.HashData(Stream)).ToLowerInvariant();
             CallTrace.Note(path, Revision, Stream.Length);
-            heldFingerprint = PathGuard.Fingerprint(Stream);
             Stream.Position = 0;
             if (expected is not null && expected != Revision) throw new FoliraException("stale_revision", "The document revision changed.", "Read the current document and use its returned revision.");
         }
         catch { Stream?.Dispose(); snapshot?.Dispose(); guard.Dispose(); throw; }
     }
-    public void ValidateHeldHandle() { if (PathGuard.Fingerprint(Stream) != heldFingerprint) throw new FoliraException("source_changed", "Held source identity/version changed.", "Close the read session and inspect the saved file again."); }
     public void Verify()
     {
         Stream.Position = 0;
@@ -330,7 +361,7 @@ public sealed class ArtifactLease : IDisposable
         {
             if (Retain) { directoryGuard.Dispose(); guard.Dispose(); return; }
             // Delete only our known outputs, never enumerate or recursively follow a tree.
-            foreach (string name in new[] { "page-0.png", "page-1.png", "page-2.png", "page-3.png", "page-4.png", "page-5.png", "page-6.png", "page-7.png", "source.pdf", "preview.pdf", "preview.png", "working.xlsx", "working.docx", "source.xlsx", "source.docx", "calculated.xlsx", "working-" + Id + ".xlsx" }) File.Delete(Path.Combine(DirectoryPath, name));
+            foreach (string name in new[] { "page-0.png", "page-1.png", "page-2.png", "page-3.png", "page-4.png", "page-5.png", "page-6.png", "page-7.png", "source.pdf", "preview.pdf", "preview.png", "working.xlsx", "working.docx", "source.xlsx", "source.docx", "source.csv", "source.tsv", "source.xlsm", "source.docm", "source.xls", "source.xlsb", "source.doc", "converted.xlsx", "converted.docx", "calculated.xlsx", "working-" + Id + ".xlsx" }) File.Delete(Path.Combine(DirectoryPath, name));
             directoryGuard.Dispose();
             System.IO.Directory.Delete(DirectoryPath, false);
             if (internalCache) policy.UnregisterInternal(DirectoryPath);

@@ -9,7 +9,12 @@ namespace Folira;
 
 public sealed partial class WorkbookReader : IDisposable
 {
-    readonly ZipArchive zip;
+    // The OpenXML package of an .xlsx file; a .csv/.tsv file has none and is read through
+    // delimited instead, as one worksheet with text values. Members that need package parts
+    // (structures, comments) refuse a delimited file.
+    readonly ZipArchive? package;
+    readonly DelimitedText? delimited;
+    ZipArchive zip => package ?? throw new InputException("A CSV file has no workbook package parts such as comments, defined names or tables.");
     readonly List<string> strings = [];
     readonly List<string?> formats = [];
     public bool Date1904
@@ -18,10 +23,20 @@ public sealed partial class WorkbookReader : IDisposable
     }
     public List<SheetInfo> Sheets { get; } = [];
     public List<object> UnsupportedSheets { get; } = [];
-    public WorkbookReader(string path)
+    public WorkbookReader(string path, CsvOptions? csv = null, CancellationToken ct = default)
     {
-        Kind(path, ".xlsx");
-        zip = Open(path);
+        if (DelimitedText.Is(path))
+        {
+            delimited = new DelimitedText(path, csv, ct);
+            Sheets.Add(new(DelimitedText.SheetName, DelimitedText.SheetName, "visible"));
+            return;
+        }
+        if (csv is not null)
+            throw new InputException("csv applies to .csv and .tsv files only.");
+        // .xlsm has the same workbook parts; its VBA part is never read.
+        if (!Path.GetExtension(path).Equals(".xlsm", StringComparison.OrdinalIgnoreCase)) Kind(path, ".xlsx");
+        package = Open(path);
+        var zip = package;
         try
         {
             var wb = Load(zip, "xl/workbook.xml");
@@ -78,7 +93,27 @@ public sealed partial class WorkbookReader : IDisposable
         return new FoliraException("sheet_not_found", $"Worksheet \"{Clip(name)}\" does not exist or is not a supported worksheet. {available}", "Use one of the listed worksheet names exactly; names are case-sensitive here.");
     }
     SheetInfo Sheet(string name) => Sheets.SingleOrDefault(s => s.Name == name) ?? throw SheetNotFound(name);
+    // A request may omit the sheet name when the workbook has exactly one worksheet.
+    public string SheetOrOnly(string? name)
+    {
+        if (name is not null) return name;
+        if (Sheets.Count == 1) return Sheets[0].Name;
+        throw new InputException($"sheet is required: this workbook has {Sheets.Count} worksheets.", "Name the worksheet; inspect lists them.");
+    }
+    public RangeSelection[] WithSheets(RangeSelection[] selections) =>
+        selections.Select(s => s is null || s.Sheet is not null ? s! : s with { Sheet = SheetOrOnly(null) }).ToArray();
+    // True for a .csv/.tsv file read as the single worksheet "csv".
+    public bool IsDelimited => delimited is not null;
+    public object? CsvDialect => delimited?.Dialect;
     public IEnumerable<(int Row, List<StoredCell> Cells)> Rows(string name, CancellationToken ct = default, int minRow = 1, int maxRow = 1048576, ISet<int>? selectedColumns = null)
+        => delimited is null ? PackageRows(name, ct, minRow, maxRow, selectedColumns) : DelimitedRows(name, ct, minRow, maxRow, selectedColumns);
+    IEnumerable<(int Row, List<StoredCell> Cells)> DelimitedRows(string name, CancellationToken ct, int minRow, int maxRow, ISet<int>? selectedColumns)
+    {
+        Sheet(name);
+        foreach (var row in delimited!.Rows(minRow, maxRow, selectedColumns, ct))
+            yield return row;
+    }
+    IEnumerable<(int Row, List<StoredCell> Cells)> PackageRows(string name, CancellationToken ct, int minRow, int maxRow, ISet<int>? selectedColumns)
     {
         var sheet = Sheet(name);
         int scanned = 0, prior = 0;
@@ -307,6 +342,7 @@ public sealed partial class WorkbookReader : IDisposable
     public IEnumerable<object> Ranges(RangeSelection[] selections, CancellationToken ct, string format = "detailed", bool skipBlanks = false)
     {
         ValidateRangeOptions(selections, format);
+        selections = WithSheets(selections);
         if (format == "table")
         {
             foreach (var row in TableRows(selections, ct, skipBlanks))
@@ -322,14 +358,14 @@ public sealed partial class WorkbookReader : IDisposable
                 for (int col = rect.C1; col <= rect.C2; col++)
                 {
                     string address = Column(col) + row;
-                    var cell = selected.GetValueOrDefault((s.Sheet, address)) ?? Blank(address);
+                    var cell = selected.GetValueOrDefault((s.Sheet!, address)) ?? Blank(address);
                     if (skipBlanks && cell.ValueType == "blank" && cell.FormulaType is null)
                         continue;
                     yield return format == "compact" ? new { selection = i, cell = CompactCell(cell) } : (object)new
                     {
                         selection = i,
                         sheet = s.Sheet,
-                        locator = Sheet(s.Sheet).Part + "#" + address,
+                        locator = Sheet(s.Sheet!).Part + "#" + address,
                         cell
                     };
                 }
@@ -341,23 +377,24 @@ public sealed partial class WorkbookReader : IDisposable
         if (selections is null || selections.Any(s => s is null) || selections.Length is < 1 or > 8 || selections.Sum(s => { var x = Rectangle(s.Range); return (x.C2 - x.C1 + 1) * (x.R2 - x.R1 + 1); }) > 20000)
             throw new InputException("ranges: 1..8 selections covering at most 20000 cells in total.");
     }
+    // Only what reading this result needs: how to rebuild locators, the date system when it is
+    // not the default 1900, and the table columns/format legend. Field semantics are in
+    // docs/TOOLS.md and the server instructions.
     public object RangeMetadata(RangeSelection[] selections, string format, bool skipBlanks, CancellationToken ct = default)
     {
         ValidateRangeOptions(selections, format);
+        selections = WithSheets(selections);
         var metadata = new Dictionary<string, object?>
         {
-            ["format"] = format,
-            ["skipBlanks"] = skipBlanks,
-            ["dateSystem"] = Date1904 ? "1904" : "1900",
-            ["selections"] = selections.Select((s, i) => new { selection = i, sheet = s.Sheet, range = s.Range, locatorPrefix = Sheet(s.Sheet).Part + "#" }).ToArray(),
-            ["valueSemantics"] = "Stored values or formula caches; not recalculated. FormulaType means a formula exists; a missing Value means no stored value/cache. Shared followers carry DerivedFormula (translated from the master, not stored text) only when translation is certain; DerivedFormulaStatus explains a follower left unexpanded."
+            ["selections"] = selections.Select(s => new { locatorPrefix = Sheet(s.Sheet!).Part + "#" }).ToArray()
         };
+        if (Date1904) metadata["dateSystem"] = "1904";
+        if (delimited is not null) metadata["csv"] = delimited.Dialect;
         if (format == "table") metadata["table"] = TableMetadata(selections, ct);
-        if (format == "compact") metadata["compactDefaults"] = new { NumberFormat = "General when omitted; NumberFormatAbsent=true means no format available", RawValue = "same as Value when omitted, except RawValueAbsent=true means no raw v element", InterpretationStatus = "numeric; display formatting not applied when omitted on a number without Interpretation", locator = "metadata.selections[selection].locatorPrefix + cell.Address", nullFields = "omitted; empty strings/zero/false retained" };
         return metadata;
     }
 
-    static Dictionary<string, object?> CompactCell(StoredCell cell)
+    Dictionary<string, object?> CompactCell(StoredCell cell)
     {
         var result = new Dictionary<string, object?> { ["Address"] = cell.Address, ["ValueType"] = cell.ValueType };
         void Add(string name, object? value) { if (value is not null) result.Add(name, value); }
@@ -367,12 +404,13 @@ public sealed partial class WorkbookReader : IDisposable
             if (cell.RawValue is null) result.Add("RawValueAbsent", true); else result.Add("RawValue", cell.RawValue);
         }
         Add("Formula", cell.Formula); Add("FormulaType", cell.FormulaType); Add("FormulaReference", cell.FormulaReference); Add("SharedFormulaIndex", cell.SharedFormulaIndex);
-        if (cell.NumberFormat is null) result.Add("NumberFormatAbsent", true);
+        // A CSV field has no number format to be absent.
+        if (cell.NumberFormat is null) { if (delimited is null) result.Add("NumberFormatAbsent", true); }
         else if (cell.NumberFormat != "General") result.Add("NumberFormat", cell.NumberFormat);
         Add("Interpretation", cell.Interpretation);
         if (cell.InterpretationStatus != "numeric; display formatting not applied") Add("InterpretationStatus", cell.InterpretationStatus);
         Add("DerivedFormula", cell.DerivedFormula); Add("DerivedFormulaStatus", cell.DerivedFormulaStatus);
         return result;
     }
-    public void Dispose() => zip.Dispose();
+    public void Dispose() => package?.Dispose();
 }

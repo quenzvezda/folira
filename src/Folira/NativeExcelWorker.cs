@@ -68,8 +68,11 @@ public static partial class NativeExcelWorker
                 throw new InvalidOperationException("Cannot prove private Excel ownership");
             owned = true;
             identity = candidate; // Only a proven new process is visible to the watchdog.
-            visible = app.Visible; security = app.AutomationSecurity; alerts = app.DisplayAlerts; events = app.EnableEvents; ask = app.AskToUpdateLinks;
-            app.AutomationSecurity = 3; app.DisplayAlerts = false; app.EnableEvents = false; app.AskToUpdateLinks = false; app.Visible = false;
+            security = app.AutomationSecurity; alerts = app.DisplayAlerts; events = app.EnableEvents; ask = app.AskToUpdateLinks;
+            app.AutomationSecurity = 3; app.DisplayAlerts = false; app.EnableEvents = false; app.AskToUpdateLinks = false;
+            // Excel started through COM is hidden; Visible is set only if it is not (see Office.Execute:
+            // setting it after reading Hwnd made Excel take about a minute to exit after Quit).
+            if ((bool)app.Visible) { visible = true; app.Visible = false; }
             // One empty controller keeps manual calculation established before any source
             // opens. Cache bound: two source workbooks plus this empty control workbook.
             dynamic workbooks = Keep((object)app.Workbooks);

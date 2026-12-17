@@ -26,9 +26,13 @@ internal static class NativeReadOutput
             ct.ThrowIfCancellationRequested();
             var item = value!.DeepClone().AsObject();
             if (skipBlanks && item["nativeValueType"]?.GetValue<string>() == "blank" && item["formula"] is null) continue;
+            // The per-item semantics and colour-encoding texts are the same for every cell; the
+            // response says calculation once and docs/TOOLS.md explains the fields.
+            item.Remove("semantics");
+            if (item["display"] is JsonObject shown) shown.Remove("colorEncoding");
             if (format == "compact")
             {
-                item.Remove("sheet"); item.Remove("semantics");
+                item.Remove("sheet");
                 if (item["display"] is JsonObject display)
                 {
                     string address = item["address"]!.GetValue<string>();
@@ -37,7 +41,7 @@ internal static class NativeReadOutput
                     else display["columnWidthUnavailable"] = true;
                     if (display["rowHeight"] is JsonNode height) rows[row] = height.DeepClone();
                     else display["rowHeightUnavailable"] = true;
-                    display.Remove("columnWidth"); display.Remove("rowHeight"); display.Remove("colorEncoding");
+                    display.Remove("columnWidth"); display.Remove("rowHeight");
                     if (display["numberFormat"] is null) display["numberFormatUnavailable"] = true;
                     else if (display["numberFormat"]?.GetValue<string>() == "General") display.Remove("numberFormat");
                     if (display["merged"]?.GetValue<bool>() == false) display.Remove("mergeArea");
@@ -47,21 +51,19 @@ internal static class NativeReadOutput
             items.Add(item);
         }
         string revision = data["source"]!["revision"]!.GetValue<string>();
-        var page = JsonSerializer.SerializeToNode(pagination.Page(items, Query(path, sheet, range, appearance, format, skipBlanks, observationId, numberFormatHints), revision, pageSize, continuation,
-            ["Continuations use the original native observation and revalidate the saved SHA256. Timing, cache and Office identity describe the original read", "Formula values may be stale; no calculation or link refresh is requested", "Blank omission excludes only no-value/no-formula cells; empty strings, zero, false and errors remain"], ct, maxPageBytes))!;
+        var page = JsonSerializer.SerializeToNode(pagination.Page(items, Query(path, sheet, range, appearance, format, skipBlanks, observationId, numberFormatHints), revision, pageSize, continuation, ct, maxPageBytes))!;
         if (observationId is not null)
         {
             if (page["pagination"]!["next"] is JsonNode next)
                 page["pagination"]!["next"] = observationId + "." + next.GetValue<string>();
-            native["observation"] = JsonSerializer.SerializeToNode(new { id = observationId, reused = continuation is not null, maxAgeSeconds = NativeReadCache.LifetimeSeconds });
+            native["observation"] = JsonSerializer.SerializeToNode(new { id = observationId, reused = continuation is not null });
         }
         native["items"] = page["items"]!.DeepClone(); native["pagination"] = page["pagination"]!.DeepClone();
-        native["limitations"] = page["limitations"]!.DeepClone(); native["responseFormat"] = format;
-        data["target"] = JsonSerializer.SerializeToNode(new { sheet, range, appearance, skipBlanks, numberFormatHints });
-        if (format == "compact")
-        {
-            native["schema"] = JsonSerializer.SerializeToNode(new { cellSemantics = "native in-memory value; manual calculation, not guaranteed stored cache", nullFields = "omitted; absent nativeValue means no value", numberFormatDefault = "General when omitted unless numberFormatUnavailable=true", colorEncoding = "raw Office OLE_COLOR; low byte red (BGR integer layout)", unmergedArea = "cell address when display.merged=false", columnWidths = columns, rowHeights = rows, dimensionScope = "all non-skipped cells in this requested range; not the entire worksheet; per-cell Unavailable flags override shared dimensions" });
-        }
+        native.Remove("calculation");
+        // Widths and heights shared by the compact cells of this range; per-cell Unavailable
+        // flags override them.
+        if (columns.Count > 0) native["columnWidths"] = columns;
+        if (rows.Count > 0) native["rowHeights"] = rows;
         return data;
     }
     static void RemoveNulls(JsonObject value)

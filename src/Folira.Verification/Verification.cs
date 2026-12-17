@@ -41,19 +41,29 @@ public static class Verification
         var info = Office.StartInfo("serve", "--root", fixtures);
         var env = new Dictionary<string, string?>
         {
-            ["FOLIRA_DISABLE_OFFICE"] = office ? "0" : "1"
+            ["FOLIRA_DISABLE_OFFICE"] = office ? "0" : "1",
+            // The agent-facing capabilities output, without the verification diagnostics.
+            [Capabilities.DiagnosticsVariable] = "0"
         };
         await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira M0 test", Command = info.FileName, Arguments = info.ArgumentList.ToArray(), EnvironmentVariables = env, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
         var tools = await client.ListToolsAsync();
-        Check(tools.Any(t => t.Name == "read_ranges") && tools.Any(t => t.Name == "render_pages"), "actual MCP initialize/list-tools over stdio");
+        Check(tools.Any(t => t.Name == "read") && tools.Any(t => t.Name == "render_pages"), "actual MCP initialize/list-tools over stdio");
         Check(!tools.Any(t => t.Name is "read_document" or "render_document"), "removed M0 prototype tools are not advertised");
         ToolMetadata(tools);
+        Check(client.ServerInstructions == ServerGuide.Instructions && ServerGuide.Instructions.Length <= ServerGuide.MaxLength && ServerGuide.Instructions.Contains("Excel") && ServerGuide.Instructions.Contains("Word"),
+            $"server instructions are sent at initialization within {ServerGuide.MaxLength} characters ({ServerGuide.Instructions.Length})");
+        string[] alwaysLoaded = tools.Where(t => t.ProtocolTool.Meta?["anthropic/alwaysLoad"]?.GetValue<bool>() == true).Select(t => t.Name).Order(StringComparer.Ordinal).ToArray();
+        Check(alwaysLoaded.SequenceEqual(["find_rows", "inspect", "read", "search"]), "exactly inspect, read, search and find_rows carry _meta anthropic/alwaysLoad on the wire: " + string.Join(", ", alwaysLoaded));
+        Check(!tools.Any(t => t.Name is "open_read_session" or "close_read_session" or "close_native_session" or "clear_render_cache") && !tools.Any(t => t.JsonSchema.TryGetProperty("properties", out var p) && p.TryGetProperty("sessionId", out _)),
+            "removed session/cache tools and every sessionId parameter are gone");
         await Progress(client, tools, fixtures, xlsx, office);
-        var read = await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = xlsx, ["ranges"] = new[] { new RangeSelection("Data", "A1:D3") } });
+        var read = await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = xlsx, ["ranges"] = new[] { new RangeSelection("Data", "A1:D3") } });
         Check(read.IsError != true && Text(read).Contains("ITEM-000001"), "actual MCP document tool result");
         var capability = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
         string caps = string.Join("", capability.Content.OfType<TextContentBlock>().Select(t => t.Text));
         Check(caps.Contains(office ? "detected" : "disabled"), office ? "Office registration distinct from activation" : "Office disabled simulation: server starts and direct read works");
+        Console.WriteLine($"MEASURE: capabilities response {caps.Length} characters");
+        Check(caps.Length <= 2000 && !caps.Contains("\"diagnostics\"") && !caps.Contains("processMemory") && !caps.Contains("requestId"), $"capabilities stays within 2,000 characters without diagnostics ({caps.Length})");
         using (var reported = JsonDocument.Parse(caps))
         {
             var data = reported.RootElement.GetProperty("data");
@@ -135,19 +145,19 @@ public static class Verification
         var expected = new Dictionary<string, string[]>
         {
             ["find_rows .keyType"] = ["stored", "date"],
-            ["find_rows .format"] = formats,
+            ["find_rows .format"] = V(new RangeFormatsAttribute()),
             ["find_rows .headerMatch"] = TextMatch.HeaderModes,
             ["find_rows .keyMatch"] = TextMatch.ValueModes,
             ["find_rows .filters[].match"] = TextMatch.ValueModes,
-            ["search_values .match"] = TextMatch.ValueModes,
+            ["search .match"] = TextMatch.ValueModes,
+            ["search .scope"] = wordScope,
+            ["read .part"] = V(new ReadPartsAttribute()),
             ["replace_values .match"] = TextMatch.ValueModes,
             ["append_rows .headerMatch"] = TextMatch.HeaderModes,
-            ["read_ranges .format"] = V(new RangeFormatsAttribute()),
+            ["read .format"] = V(new RangeFormatsAttribute()),
             ["read_native_range .format"] = formats,
-            ["inspect_workbook .detail"] = ["summary", "structures"],
-            ["compare_ranges .mode"] = ["value", "raw", "formula"],
-            ["find_word_text .match"] = wordMatch,
-            ["find_word_text .scope"] = wordScope,
+            ["inspect .detail"] = ["summary", "structures"],
+            ["compare .mode"] = ["value", "raw", "formula"],
             ["replace_word_text .match"] = wordMatch,
             ["replace_word_text .mode"] = ["all", "first"],
             ["replace_word_text .scope"] = wordScope,
@@ -159,6 +169,8 @@ public static class Verification
             ["edit_word .edits[].replacement.type"] = blockTypes,
             ["edit_word .edits[].blocks[].type"] = blockTypes,
         };
+        foreach (string tool in new[] { "inspect", "read", "search", "find_rows", "compare" })
+            expected[tool + " .csv.encoding"] = V(new CsvEncodingsAttribute());
         foreach (string root in new[] { "create_workbook .workbook", "edit_workbook .changes" })
         {
             expected[root + ".preset"] = presets;
@@ -191,9 +203,10 @@ public static class Verification
         var bounds = new Dictionary<string, (int Min, int Max)> { ["pageSize"] = (PageLimits.MinPageSize, PageLimits.MaxPageSize), ["maxPageBytes"] = (PageLimits.MinPageBytes, PageLimits.MaxPageBytes) };
         var paged = tools.SelectMany(t => t.JsonSchema.TryGetProperty("properties", out var p) ? p.EnumerateObject().Where(a => bounds.ContainsKey(a.Name)).Select(a => (Tool: t.Name, a.Name, a.Value)) : []).ToArray();
         string[] unbounded = paged.Where(a => !(a.Value.TryGetProperty("minimum", out var min) && min.GetInt32() == bounds[a.Name].Min && a.Value.TryGetProperty("maximum", out var max) && max.GetInt32() == bounds[a.Name].Max)).Select(a => a.Tool + "." + a.Name).ToArray();
-        Check(paged.Length >= 14 && unbounded.Length == 0, $"{paged.Length} paging arguments advertise their accepted bounds as schema minimum/maximum {string.Join(", ", unbounded)}");
-        Check(tools.Single(t => t.Name == "read_word_parts").JsonSchema.GetProperty("properties").GetProperty("kinds").GetProperty("description").GetString()!.Contains(string.Join(", ", WordReader.PartKinds), StringComparison.Ordinal),
-            "read_word_parts kinds (an array, which an enum would misdescribe) lists its values in the description");
+        Check(paged.Length >= 8 && unbounded.Length == 0, $"{paged.Length} paging arguments advertise their accepted bounds as schema minimum/maximum {string.Join(", ", unbounded)}");
+        string readDescription = tools.Single(t => t.Name == "read").Description!;
+        Check(V(new ReadPartsAttribute()).Skip(1).All(readDescription.Contains),
+            "the read description names every non-body part its part enum accepts");
     }
 
     // Records progress notifications as the client receives them.
@@ -231,7 +244,6 @@ public static class Verification
         var export = new ProgressLog();
         var range = await client.CallToolAsync("render_range", new Dictionary<string, object?> { ["path"] = xlsx, ["sheet"] = "Data", ["range"] = "A1:D5" }, export);
         Check(range.IsError != true && await export.WaitForAsync("Starting Office for the PDF export") && await export.WaitForAsync("Rasterizing the selected pages") && export.Increasing(), "render_range reports native export stages: " + string.Join(" | ", export.Values.Select(v => v.Message)));
-        Check((await client.CallToolAsync("close_native_session", new Dictionary<string, object?>())).IsError != true, "native session closed after progress checks");
     }
 
     static long Uncompressed(string path)
@@ -326,7 +338,7 @@ public static class Verification
         await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira benchmark", Command = info.FileName, Arguments = info.ArgumentList.ToArray() }));
         await Task.Delay(1000);
         var idleServer = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
-        await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = path, ["ranges"] = new[] { new RangeSelection("Data", "A99990:L99999") } });
+        await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = path, ["ranges"] = new[] { new RangeSelection("Data", "A99990:L99999") } });
         var activeServer = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
         var report = new
         {

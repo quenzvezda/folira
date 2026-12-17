@@ -100,7 +100,7 @@ public static class LongPathVerification
         Check(Revision(workbook) == revision, $"{length}: create publishes through a staged long directory");
 
         var read = Data(Read(tools, workbook));
-        Check(read.GetProperty("source").GetProperty("path").GetString() == workbook && read.GetProperty("source").GetProperty("revision").GetString() == revision, $"{length}: read");
+        Check(read.GetProperty("source").GetProperty("revision").GetString() == revision && read.GetProperty("result").GetProperty("items").GetArrayLength() > 0, $"{length}: read");
         Check(Data(tools.SearchValues(workbook, "ITEM-001")).ToString().Contains("ITEM-001", StringComparison.Ordinal), $"{length}: search");
 
         string copy = Sibling(workbook, "cpy-");
@@ -161,7 +161,13 @@ public static class LongPathVerification
         for (int level = shortNames.Count; level > 0; level--)
         {
             string current = Path.Combine([deep, .. shortNames.Take(level)]);
-            Directory.Move(current, Path.Combine(Path.GetDirectoryName(current)!, new string('j', 60)));
+            // A file-system filter can briefly hold a directory that just received a junction or
+            // a renamed child (seen on some D: volumes); retry the rename instead of failing setup.
+            for (var started = Stopwatch.StartNew(); ; await Task.Delay(100))
+            {
+                try { Directory.Move(current, Path.Combine(Path.GetDirectoryName(current)!, new string('j', 60))); break; }
+                catch (IOException) when (started.ElapsedMilliseconds < 10000) { }
+            }
         }
         deep = Path.Combine([deep, .. shortNames.Select(_ => new string('j', 60))]);
         string link = Path.Combine(deep, "link");
@@ -223,7 +229,7 @@ public static class LongPathVerification
         string workbook = PathOfLength(Path.Combine(root, "L400"), 400, "doc-", ".xlsx");
         var start = Office.StartInfo("serve", "--root", root);
         await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira long paths", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
-        var read = Data(await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = workbook, ["ranges"] = new[] { new RangeSelection("Data", "A1:B2") } }));
-        Check(read.GetProperty("source").GetProperty("path").GetString() == workbook, "400: stdio read through the server");
+        var read = Data(await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = workbook, ["ranges"] = new[] { new RangeSelection("Data", "A1:B2") } }));
+        Check(read.GetProperty("source").GetProperty("revision").GetString() == "sha256:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(LongPath.Win32(workbook)))).ToLowerInvariant() && read.GetProperty("result").GetProperty("items").GetArrayLength() == 2, "400: stdio read through the server");
     }
 }

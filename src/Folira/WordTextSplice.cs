@@ -36,7 +36,7 @@ internal static class WordTextSplice
     static readonly HashSet<string> InertRunChildren = new(StringComparer.Ordinal) { "rPr", "lastRenderedPageBreak" };
 
     /// <summary>
-    /// Paragraphs of a story in read_word order, descending into table cells. With
+    /// Paragraphs of a story in read order, descending into table cells. With
     /// <paramref name="controls"/>, paragraphs inside block-level content controls and custom
     /// XML are included under the control's locator so their matches are reported as unsafe.
     /// </summary>
@@ -320,6 +320,6 @@ internal static class WordTextSplice
         t.SetAttributeValue(XNamespace.Xml + "space", "preserve");
     }
 
-    /// <summary>Extracted text length of a paragraph after splicing (bounded like read_word).</summary>
+    /// <summary>Extracted text length of a paragraph after splicing (bounded like read).</summary>
     internal static int TextLength(XElement paragraph, XElement story) => Build(paragraph, FieldText(story)).Text.Length;
 }

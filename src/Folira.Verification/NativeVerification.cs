@@ -299,7 +299,7 @@ public static class NativeVerification
             var hintArgs = new Dictionary<string, object?> { ["path"] = source, ["sheet"] = "Data", ["range"] = "D2:E2", ["pageSize"] = 1, ["numberFormatHints"] = true };
             var hintFirst = await client.CallToolAsync("read_native_range", hintArgs);
             using var hintJson = JsonDocument.Parse(hintFirst.Content.OfType<TextContentBlock>().Single().Text);
-            hintArgs["continuation"] = hintJson.RootElement.GetProperty("data").GetProperty("native").GetProperty("pagination").GetProperty("next").GetString();
+            hintArgs["continuation"] = hintJson.RootElement.GetProperty("data").GetProperty("native").GetProperty("pagination").Next();
             var hintSecond = await client.CallToolAsync("read_native_range", hintArgs);
             using var secondJson = JsonDocument.Parse(hintSecond.Content.OfType<TextContentBlock>().Single().Text);
             Check(hintSecond.IsError != true && secondJson.RootElement.GetProperty("data").GetProperty("native").GetProperty("items")[0].GetProperty("numberFormatHint").GetProperty("interpretation").GetString()!.StartsWith("1904-01-01", StringComparison.Ordinal), "official SDK continuation retains native date hints");
@@ -326,10 +326,16 @@ public static class NativeVerification
             var caps = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
             var cap = JsonDocument.Parse(caps.Content.OfType<TextContentBlock>().Single().Text).RootElement;
             Check(cap.GetProperty("data").GetProperty("nativeExcel").GetProperty("running").GetBoolean() && cap.GetProperty("data").GetProperty("nativeExcel").GetProperty("cachedWorkbooks").GetInt32() == 2, "capabilities expose running native cache without activation");
-            var close = await client.CallToolAsync("close_native_session", new Dictionary<string, object?>()); Check(close.IsError != true, "official SDK explicit native close");
-            caps = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
-            cap = JsonDocument.Parse(caps.Content.OfType<TextContentBlock>().Single().Text).RootElement;
-            Check(!cap.GetProperty("data").GetProperty("nativeExcel").GetProperty("running").GetBoolean(), "capabilities observe closed native cache");
+            // close_native_session was removed: the default idle cleanup closes the owned Excel.
+            var idle = Stopwatch.StartNew();
+            do
+            {
+                await Task.Delay(500);
+                caps = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
+                cap = JsonDocument.Parse(caps.Content.OfType<TextContentBlock>().Single().Text).RootElement;
+            }
+            while (idle.Elapsed < TimeSpan.FromSeconds(60) && cap.GetProperty("data").GetProperty("nativeExcel").GetProperty("running").GetBoolean());
+            Check(!cap.GetProperty("data").GetProperty("nativeExcel").GetProperty("running").GetBoolean() && cap.GetProperty("data").GetProperty("nativeExcel").GetProperty("cachedWorkbooks").GetInt32() == 0, "capabilities observe the native cache closed by idle cleanup");
         }
         Check(!policy.InternalDirectories.ToArray().Any(), "normal shutdown removes all native snapshots");
     }

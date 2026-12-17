@@ -54,7 +54,7 @@ public static class Office
     public static bool Busy => Lane.CurrentCount == 0 || NativeQuarantined;
     public static async Task<string> RunAsync(string kind, string input, string output, string range, bool benchmark = false,
         string? requestId = null, CancellationToken cancellationToken = default, Action? onLateCompletion = null,
-        TimeSpan? timeoutOverride = null, bool testWorker = false, bool testUnknown = false, NativeRenderPlan? renderPlan = null, bool encryptedFixture = false)
+        TimeSpan? timeoutOverride = null, bool testWorker = false, bool testUnknown = false, NativeRenderPlan? renderPlan = null, bool encryptedFixture = false, string? mode = null)
     {
         requestId ??= Guid.NewGuid().ToString("N");
         string Failure(string code, bool running = false, int? pid = null) => JsonSerializer.Serialize(new { success = false, requestId, code, workMayStillBeRunning = running, resourcesRetained = running && pid.HasValue && onLateCompletion is not null, workerPid = pid, state = code == "cleanup_unknown" ? "quarantined-cleanup-unknown" : running ? "quarantined-until-worker-exit" : "stopped-or-not-started" });
@@ -69,12 +69,12 @@ public static class Office
         // Quarantine can change between the first check and acquiring the shared lane.
         if (NativeQuarantined) { Lane.Release(); return Failure("cleanup_unknown", true); }
         Process? process = null;
-        if (!testWorker) NativeProgress.Report("Starting Office for the PDF export");
+        if (!testWorker) NativeProgress.Report(mode == "convert" ? "Starting Office to convert a private copy" : "Starting Office for the PDF export");
         try
         {
             // Lifecycle fault tests (testWorker) use the fake worker of the verification host
             // that runs them; folira.exe itself has no fake legacy worker command.
-            process = Process.Start(testWorker ? StartInfo(Environment.ProcessPath!, ["test-worker", input]) : StartInfo("office-worker", kind, input, output, range, renderPlan is null ? (encryptedFixture ? "encrypted-fixture" : benchmark ? "benchmark" : "render") : "general", requestId, JsonSerializer.Serialize(renderPlan)))!;
+            process = Process.Start(testWorker ? StartInfo(Environment.ProcessPath!, ["test-worker", input]) : StartInfo("office-worker", kind, input, output, range, renderPlan is null ? (mode ?? (encryptedFixture ? "encrypted-fixture" : benchmark ? "benchmark" : "render")) : "general", requestId, JsonSerializer.Serialize(renderPlan)))!;
         }
         catch { Lane.Release(); throw; }
         int workerPid = process.Id;
@@ -144,6 +144,12 @@ public static class Office
         }
     }
 
+    // Passed to Office when converting a file: a protected file then fails to open with an
+    // error instead of showing a password prompt that nobody can answer.
+    const string WrongPassword = "Folira never knows this password 7f3c";
+    // Test fixtures only. Office refuses a password to modify longer than 15 characters.
+    const string FixtureWritePassword = "Folira fixture7";
+
     public static int Worker(string[] args)
     {
         int exit = 1;
@@ -180,6 +186,8 @@ public static class Office
         dynamic? wordOptions = null;
         bool? previousUpdateLinks = null, previousPrintLinks = null, previousPrintFields = null;
         object? previousStaleFormat = null;
+        object? previousCalculation = null, previousCalculateBeforeSave = null;
+        dynamic? controller = null;
         var before = Process.GetProcesses().Select(p =>
         {
             using (p)
@@ -198,13 +206,18 @@ public static class Office
             if (args.Length is not (6 or 7))
                 throw new ArgumentException("Worker expects kind,input,output,range");
             bool excel = args[0] == "excel";
-            bool fixture = args[4] == "encrypted-fixture";
-            if (fixture && File.Exists(args[2])) throw new IOException("Fixture output must be new");
+            // Fixture modes save a synthetic .xlsx/.docx in the format of the output extension
+            // (test-only); convert saves a legacy .xls/.xlsb/.doc copy as .xlsx/.docx for reading.
+            bool fixture = args[4] is "encrypted-fixture" or "legacy-fixture" or "write-reserved-fixture";
+            bool convert = args[4] == "convert";
+            if ((fixture || convert) && File.Exists(args[2])) throw new IOException("Fixture or conversion output must be new");
             NativeRenderPlan? plan = args[4] == "general" ? JsonSerializer.Deserialize<NativeRenderPlan>(args[6]) ?? throw new ArgumentException("Missing render plan") : null;
             string input = Path.GetFullPath(args[1]);
-            if (!Path.GetExtension(input).Equals(excel ? ".xlsx" : ".docx", StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("Only .xlsx/.docx accepted");
+            string inputExtension = Path.GetExtension(input).ToLowerInvariant();
+            if (!(convert ? (excel ? inputExtension is ".xls" or ".xlsb" : inputExtension == ".doc") : inputExtension == (excel ? ".xlsx" : ".docx")))
+                throw new ArgumentException("Only .xlsx/.docx accepted, or .xls/.xlsb/.doc to convert");
             string output = Path.GetFullPath(args[2]);
+            string outputExtension = Path.GetExtension(output).ToLowerInvariant();
             Directory.CreateDirectory(Path.GetDirectoryName(output)!);
             var type = Type.GetTypeFromProgID(excel ? "Excel.Application" : "Word.Application") ?? throw new InvalidOperationException("Office COM registration unavailable");
             app = Keep(Activator.CreateInstance(type)!);
@@ -228,10 +241,13 @@ public static class Office
             officeIdentity = OwnedIdentity.From(retainedOfficeProcess);
             version = (string)app.Version;
             previousSecurity ??= app.AutomationSecurity;
-            previousVisible = app.Visible;
+            // An application started through COM is hidden. Visible is set only if it is not: setting
+            // it anyway (even to false) after reading the window handle made Excel take about a
+            // minute to exit after Quit on a test machine, which delayed every conversion.
+            if ((bool)app.Visible) previousVisible = true;
             previousAlerts = app.DisplayAlerts;
             if (excel) { previousAsk = app.AskToUpdateLinks; previousEvents = app.EnableEvents; }
-            app.Visible = false;
+            if (previousVisible is not null) app.Visible = false;
             app.AutomationSecurity = 3;
             macrosDisabled = (int)app.AutomationSecurity == 3; // msoAutomationSecurityForceDisable
             if (excel)
@@ -241,13 +257,40 @@ public static class Office
                 app.EnableEvents = false;
                 linksDisabled = !(bool)app.AskToUpdateLinks;
                 dynamic books = Keep((object)app.Workbooks);
+                if (convert)
+                {
+                    // Manual calculation needs an open workbook. With it, Excel keeps the stored
+                    // formula results of an older file instead of recalculating it on open or save.
+                    controller = Keep((object)books.Add());
+                    previousCalculation = app.Calculation; previousCalculateBeforeSave = app.CalculateBeforeSave;
+                    app.Calculation = -4135; app.CalculateBeforeSave = false;
+                }
                 var opening = Stopwatch.StartNew();
-                document = Keep((object)books.Open(input, UpdateLinks: 0, ReadOnly: true, IgnoreReadOnlyRecommended: true, AddToMru: false));
+                if (convert)
+                {
+                    // A deliberately wrong open password: a protected file raises an error instead
+                    // of a password prompt. Notify false never waits for a locked file.
+                    try { document = Keep((object)books.Open(input, UpdateLinks: 0, ReadOnly: true, Password: WrongPassword, IgnoreReadOnlyRecommended: true, Notify: false, AddToMru: false, CorruptLoad: 0)); }
+                    catch (COMException) { throw new FoliraException("office_open_refused", "Excel refused to open the file", ""); }
+                    // Excel names a workbook it had to repair "<name> [Repaired]"; a repaired copy is not read.
+                    if (!string.Equals((string)document.Name, Path.GetFileName(input), StringComparison.OrdinalIgnoreCase)) throw new FoliraException("office_repaired", "Excel repaired the file", "");
+                }
+                else
+                    document = Keep((object)books.Open(input, UpdateLinks: 0, ReadOnly: true, IgnoreReadOnlyRecommended: true, AddToMru: false));
                 openMs = opening.Elapsed.TotalMilliseconds;
-                if (fixture)
+                if (convert)
+                {
+                    var saving = Stopwatch.StartNew();
+                    document.SaveAs(output, FileFormat: 51, AddToMru: false);
+                    exportMs = saving.Elapsed.TotalMilliseconds;
+                }
+                else if (fixture)
                 {
                     // Synthetic test-only source; never open the encrypted result in Office.
-                    document.SaveAs(output, FileFormat: 51, Password: "Folira synthetic fixture only 2026");
+                    int format = outputExtension switch { ".xls" => 56, ".xlsb" => 50, _ => 51 };
+                    if (args[4] == "encrypted-fixture") document.SaveAs(output, FileFormat: format, Password: "Folira synthetic fixture only 2026");
+                    else if (args[4] == "write-reserved-fixture") document.SaveAs(output, FileFormat: format, WriteResPassword: FixtureWritePassword);
+                    else document.SaveAs(output, FileFormat: format);
                 }
                 else
                 {
@@ -327,12 +370,33 @@ public static class Office
                 linksDisabled = !(bool)wordOptions.UpdateLinksAtOpen;
                 dynamic documents = Keep((object)app.Documents);
                 var opening = Stopwatch.StartNew();
-                document = Keep((object)documents.Open(input, ConfirmConversions: false, ReadOnly: true, AddToRecentFiles: false, Visible: false, OpenAndRepair: false, NoEncodingDialog: true));
+                if (convert)
+                {
+                    // Wrong passwords turn a protection prompt into an error; no repair is attempted.
+                    try { document = Keep((object)documents.Open(input, ConfirmConversions: false, ReadOnly: true, AddToRecentFiles: false, PasswordDocument: WrongPassword, PasswordTemplate: WrongPassword, Revert: false, Visible: false, OpenAndRepair: false, NoEncodingDialog: true)); }
+                    catch (COMException) { throw new FoliraException("office_open_refused", "Word refused to open the file", ""); }
+                }
+                else
+                    document = Keep((object)documents.Open(input, ConfirmConversions: false, ReadOnly: true, AddToRecentFiles: false, Visible: false, OpenAndRepair: false, NoEncodingDialog: true));
                 openMs = opening.Elapsed.TotalMilliseconds;
-                if (fixture)
+                if (convert)
+                {
+                    var saving = Stopwatch.StartNew();
+                    // A .doc opens in compatibility mode, which would save its pictures as VML that
+                    // the .docx reader does not extract; converting the in-memory copy to the current
+                    // mode saves them as DrawingML. Text and structure are unchanged; on failure the
+                    // copy is saved as it is and its pictures stay unsupported.
+                    try { document.Convert(); } catch (COMException) { }
+                    document.SaveAs2(output, FileFormat: 12, AddToRecentFiles: false);
+                    exportMs = saving.Elapsed.TotalMilliseconds;
+                }
+                else if (fixture)
                 {
                     // SaveAs2 open-password encryption, rather than editing restrictions.
-                    document.SaveAs2(output, FileFormat: 12, Password: "Folira synthetic fixture only 2026", AddToRecentFiles: false);
+                    int format = outputExtension == ".doc" ? 0 : 12;
+                    if (args[4] == "encrypted-fixture") document.SaveAs2(output, FileFormat: format, Password: "Folira synthetic fixture only 2026", AddToRecentFiles: false);
+                    else if (args[4] == "write-reserved-fixture") document.SaveAs2(output, FileFormat: format, WritePassword: FixtureWritePassword, AddToRecentFiles: false);
+                    else document.SaveAs2(output, FileFormat: format, AddToRecentFiles: false);
                 }
                 else
                 {
@@ -344,7 +408,7 @@ public static class Office
             }
 
             if (!File.Exists(output) || new FileInfo(output).Length == 0)
-                throw new IOException("PDF export returned no artifact");
+                throw new IOException("Office returned no output file");
             if (args[4] == "benchmark")
                 Thread.Sleep(1000);
             using (var native = Process.GetProcessById((int)pid))
@@ -387,6 +451,20 @@ public static class Office
                 {
                     success = false;
                     error = "Restore Word link option failed";
+                }
+
+            // The conversion controller workbook is closed unsaved while alerts are still off;
+            // left open, Quit would ask to save it once alerts are restored.
+            if (controller is not null)
+                try
+                {
+                    if (previousCalculation is not null) { app!.Calculation = previousCalculation; app.CalculateBeforeSave = previousCalculateBeforeSave; }
+                    controller.Close(false);
+                }
+                catch
+                {
+                    success = false; error = "Close conversion controller failed";
+                    try { controller.Saved = true; } catch { }
                 }
 
             if (app is not null && previousSecurity is not null)

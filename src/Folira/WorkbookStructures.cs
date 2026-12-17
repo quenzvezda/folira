@@ -25,6 +25,8 @@ public sealed partial class WorkbookReader
     public IEnumerable<object> InspectDetail(string detail, int maxStructureItems, CancellationToken ct)
     {
         ValidateInspectDetail(detail, maxStructureItems);
+        if (delimited is not null && detail != "summary")
+            throw new InputException("detail=structures does not apply to a CSV file: it has no defined names, tables, merged areas or validations.");
         int index = 0;
         bool namesListed = detail == "summary";
         foreach (var item in Inspect(ct))
@@ -82,8 +84,7 @@ public sealed partial class WorkbookReader
             structure = "definedNames",
             count = names.Count,
             listed,
-            truncated = listed < names.Count,
-            semantics = "defined names as stored in xl/workbook.xml; references are not evaluated and external targets are never fetched; text over 2000 characters is shortened explicitly"
+            truncated = listed < names.Count
         };
         foreach (var name in names.Take(listed))
         {
@@ -156,8 +157,7 @@ public sealed partial class WorkbookReader
             structure = "summary",
             tables = new { count = tableCount, listed = tables.Count, truncated = tables.Count < tableCount },
             mergedAreas = new { count = mergedCount, listed = merged.Count, truncated = merged.Count < mergedCount },
-            dataValidations = new { count = validationCount, listed = validations.Count, truncated = validations.Count < validationCount, worksheet = validationCount - x14Count, x14Extension = x14Count },
-            semantics = "stored worksheet structures; validation rules and table formulas are not evaluated; merged areas are not rendered"
+            dataValidations = new { count = validationCount, listed = validations.Count, truncated = validations.Count < validationCount, worksheet = validationCount - x14Count, x14Extension = x14Count }
         };
         foreach (var item in tables.Concat(merged).Concat(validations))
             yield return item;

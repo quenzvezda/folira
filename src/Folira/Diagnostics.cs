@@ -10,10 +10,11 @@ public static class Diagnostics
     public static string Version => typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
     public static int Config(string[] args)
     {
-        var reports = IssueReportOptions.Parse(args, out string[] accessArgs);
+        var reports = IssueReportOptions.Parse(args, out string[] otherArgs);
+        var toolsets = ToolsetOptions.Parse(otherArgs, out string[] accessArgs);
         var options = AccessOptions.Parse(accessArgs);
         _ = options.CreatePolicy();
-        Console.WriteLine(JsonSerializer.Serialize(new { command = Path.Combine(AppContext.BaseDirectory, "folira.exe"), args = new[] { "serve" }.Concat(options.Arguments).Concat(reports.Arguments).ToArray(), transport = "stdio", issueReports = ReportState(reports), note = "Launch descriptor only; does not modify any client configuration." }, Program.Json));
+        Console.WriteLine(JsonSerializer.Serialize(new { command = Path.Combine(AppContext.BaseDirectory, "folira.exe"), args = new[] { "serve" }.Concat(toolsets.Arguments).Concat(options.Arguments).Concat(reports.Arguments).ToArray(), transport = "stdio", toolsets = toolsets.Enabled, issueReports = ReportState(reports), note = "Launch descriptor only; does not modify any client configuration." }, Program.Json));
         return 0;
     }
     // Reporting as serve would start it in this environment; the directory stays out of doctor output.

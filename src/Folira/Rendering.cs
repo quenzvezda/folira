@@ -97,7 +97,9 @@ public sealed class RenderService : IDisposable
         {
             string pdf = Path.Combine(artifacts.DirectoryPath, extension == ".pdf" ? "source.pdf" : "preview.pdf");
             object? native = null;
-            string method = extension == ".pdf" ? "local PDF → Windows.Data.Pdf; explicit selected pages" : excel ? "native selected worksheet print area, fit to one PDF page (one page wide and paginated down when Excel cannot fit it at 10% minimum zoom) → Windows.Data.Pdf; print layout including page margins; not an exact pixel crop" : "native complete Word print-layout PDF → Windows.Data.Pdf; explicit selected pages";
+            // How the pages were produced; docs/TOOLS.md describes each path. Isolation is the one
+            // per-request fact and keeps its full explanation.
+            string method = extension == ".pdf" ? "pdf" : excel ? "excel-print-area" : "word-print-layout";
             if (excel && NativeRenderSelection.Isolated(range)) method += "; " + NativeRenderSelection.IsolationMethod;
             var pdfSource = entries.LastOrDefault(e => e.Source.Equals(source.Path, StringComparison.OrdinalIgnoreCase) && e.Revision == source.Revision && e.Sheet == sheet && e.Range == range);
             bool pdfReused = false;
@@ -160,13 +162,12 @@ public sealed class RenderService : IDisposable
     }
     object Metadata(Entry entry, bool hit, bool openElsewhere = false) => new
     {
-        source = openElsewhere ? new { path = entry.Source, revision = entry.Revision, openElsewhere = SourceLease.OpenElsewhereNote } : (object)new { path = entry.Source, revision = entry.Revision },
+        source = openElsewhere ? new { revision = entry.Revision, openElsewhere = SourceLease.OpenElsewhereNote } : (object)new { revision = entry.Revision },
         target = new { sheet = entry.Sheet, range = entry.Range, pages = entry.Images.Select(i => i.Page).ToArray(), pdfPageCount = entry.PageCount },
         method = entry.Method,
         artifacts = entry.Images.Select(i => new { id = i.Id, mimeType = "image/png", revision = i.Revision, page = i.Page, width = i.Width, height = i.Height, bytes = i.Bytes }).ToArray(),
-        cache = new { hit, pdfReused = entry.PdfReused || hit, remainingSeconds = Math.Max(0, ttl.TotalSeconds - Stopwatch.GetElapsedTime(entry.Created).TotalSeconds), absoluteSeconds = ttl.TotalSeconds, sourceLocksBetweenCalls = false, retention = "bounded process-local cache; retrieve one PNG by id; source revision revalidated on every call" },
-        native = entry.Native,
-        semantics = "Saved source remains unchanged. Excel print layout may recalculate on open; external content is refused, not refreshed. Original embedded images use read_word_image, separately from page rendering."
+        cache = new { hit, pdfReused = entry.PdfReused || hit, remainingSeconds = Math.Max(0, ttl.TotalSeconds - Stopwatch.GetElapsedTime(entry.Created).TotalSeconds) },
+        native = entry.Native
     };
     public async Task<object> RenderPages(string path, int[] pages, int width, int height, string? expected, CancellationToken ct)
     {
@@ -208,7 +209,7 @@ public sealed class RenderService : IDisposable
             try { bytes = await ReadImage(image, ct); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or FoliraException) { Remove(entry); throw Error("artifact_changed", "Cached PNG changed or became inaccessible; its cache entry was removed. Render the source again."); }
             source.Verify(); ct.ThrowIfCancellationRequested();
-            return (new { source = new { path = entry.Source, revision = entry.Revision }, artifact = new { id = image.Id, mimeType = "image/png", revision = image.Revision, page = image.Page, width = image.Width, height = image.Height, bytes = image.Bytes }, method = entry.Method }, bytes);
+            return (new { source = new { revision = entry.Revision }, artifact = new { id = image.Id, mimeType = "image/png", revision = image.Revision, page = image.Page, width = image.Width, height = image.Height, bytes = image.Bytes }, method = entry.Method }, bytes);
         }
         finally { if (disposed) ClearCore(); lane.Release(); }
     }
@@ -241,7 +242,7 @@ public sealed class RenderService : IDisposable
             File.Move(staged, destination, false);
             // No cancellation point after publication: the returned hash describes the
             // verified bytes moved without overwrite, rather than a false cancelled save.
-            return new { source = source.Identity, output = new { path = destination, revision = entry.PdfRevision, mimeType = "application/pdf", bytes = outputBytes, pageCount = entry.PageCount }, target = new { sheet, range }, method = entry.Method, publication = "verified same-volume nonoverwrite move; persisted PDF is retained until explicitly deleted", native = entry.Native };
+            return new { source = source.Identity, output = new { path = destination, revision = entry.PdfRevision, mimeType = "application/pdf", bytes = outputBytes, pageCount = entry.PageCount }, method = entry.Method, native = entry.Native };
         }
         finally { if (disposed) ClearCore(); lane.Release(); }
     }
@@ -301,12 +302,9 @@ public partial class Tools
         using var progressScope = NativeProgress.Begin(progress);
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.Export(path, outputPath, sheet, range, expectedRevision, cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }
     }
-    [McpServerTool(Name = "clear_render_cache", Title = "Clear render cache",
-        ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false)]
-    [Description("Clear this server's render cache, deleting only its known artifacts and invalidating IDs. Does "
-        + "not delete persisted export_pdf outputs or checkpoints, close the native Excel cache, or "
-        + "activate Office.")]
-    public async Task<CallToolResult> ClearRenderCache(CancellationToken cancellationToken = default)
+    // Not a tool: expiry and the entry/byte caps bound the cache. Verification clears it to
+    // force cleanup between checks.
+    internal async Task<CallToolResult> ClearRenderCache(CancellationToken cancellationToken = default)
     {
         string id = Guid.NewGuid().ToString("N"); try { return Contract.Result(id, await renders.Clear(cancellationToken)); } catch (Exception e) { return Contract.Result(id, error: e); }
     }

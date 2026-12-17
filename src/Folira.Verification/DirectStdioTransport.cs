@@ -19,6 +19,9 @@ internal sealed class DirectStdioTransport(StdioClientTransportOptions options) 
     static readonly Encoding Utf8 = new UTF8Encoding(false);
 
     public string Name => options.Name ?? "folira-direct-stdio";
+    // The started server, so checks can sample its OS memory counters (capabilities no
+    // longer reports process diagnostics).
+    public int? ProcessId { get; private set; }
 
     public async Task<ITransport> ConnectAsync(CancellationToken cancellationToken = default)
     {
@@ -42,6 +45,7 @@ internal sealed class DirectStdioTransport(StdioClientTransportOptions options) 
             start.Environment[name] = value;
 
         var process = Process.Start(start) ?? throw new IOException("Failed to start MCP server process.");
+        ProcessId = process.Id;
         try
         {
             // Drain stderr continuously so a chatty server never blocks on a full pipe.

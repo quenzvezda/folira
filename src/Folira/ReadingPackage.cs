@@ -6,7 +6,18 @@ using System.Xml.Linq;
 
 namespace Folira;
 
-public record RangeSelection([property: JsonPropertyName("sheet")] string Sheet, [property: JsonPropertyName("range")] string Range);
+// One {sheet, range} selection. sheet may be omitted (null) when the workbook has exactly one
+// worksheet. JSON binds through the parameterless constructor, so the input schema requires
+// range only.
+public record RangeSelection
+{
+    [JsonConstructor]
+    public RangeSelection() { }
+    [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
+    public RangeSelection(string? sheet, string range) { Sheet = sheet; Range = range; }
+    [JsonPropertyName("sheet")] public string? Sheet { get; init; }
+    [JsonPropertyName("range")] public required string Range { get; init; }
+}
 public record StoredCell(string Address, string? RawValue, string? Value, string ValueType, string? Formula, string? FormulaType, string? FormulaReference, string? SharedFormulaIndex, string Semantics, string? NumberFormat, string? Interpretation, string? InterpretationStatus,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DerivedFormula = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DerivedFormulaStatus = null);
@@ -72,7 +83,7 @@ public static class ReadingPackage
         if (actual is not (".xlsx" or ".docx" or ".pdf"))
             throw Contract.UnsupportedFormat(path, extension);
         throw new InputException($"This operation needs a {extension} path, not {actual}.",
-            "Workbooks (.xlsx) and Word documents (.docx) have separate tools; use the one for this file type, or a path ending in " + extension + ".");
+            "inspect, read, search and compare accept workbooks and Word documents; other tools are per file type: use the one for this file type, or a path ending in " + extension + ".");
     }
     internal static FoliraException Unsupported(string message) => new("unsupported_structure", message, "Use a supported explicit selection and inspect the documented extraction scope.");
     internal static string Text(IEnumerable<XElement> nodes) => string.Concat(nodes.Select(n => n.Value));

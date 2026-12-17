@@ -16,7 +16,7 @@ public static partial class PackageWriter
     public const int MaxAppendRows = 1000;
     public const int MaxAppendCells = 10_000;
 
-    static FoliraException AppendError(string code, string message, string hint = "Inspect the sheet with read_ranges or find_rows and correct the request; nothing was written.")
+    static FoliraException AppendError(string code, string message, string hint = "Inspect the sheet with read or find_rows and correct the request; nothing was written.")
         => new(code, message, hint);
 
     sealed record AppendColumn(int Column, string Header);
@@ -340,8 +340,7 @@ public static partial class PackageWriter
             rows = records.Length,
             columns = target.Keys.Select(k => new { header = k.Key, storedHeader = k.Value.Header, column = ReadingPackage.Column(k.Value.Column) }).ToArray(),
             filledFormulas = filled.OrderBy(f => f.Key).Select(f => new { column = ReadingPackage.Column(f.Key), header = target.Headers.GetValueOrDefault(f.Key), firstRowFormula = f.Value }).ToArray(),
-            styles = target.LastRow > target.HeaderRow ? "copied from row " + target.LastRow.ToString(CultureInfo.InvariantCulture) + "; cells with nothing above take their row or column style" : "the block had no data row to copy from; cells take their row or column style",
-            matching = "headers: " + TextMatch.Describe(headerMatch) + (headerRow is null ? "; detected headers scan rows 1..50" : "")
+            styles = target.LastRow > target.HeaderRow ? "copied from row " + target.LastRow.ToString(CultureInfo.InvariantCulture) + "; cells with nothing above take their row or column style" : "the block had no data row to copy from; cells take their row or column style"
         });
     }
 }

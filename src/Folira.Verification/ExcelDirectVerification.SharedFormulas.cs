@@ -108,7 +108,7 @@ public static partial class ExcelDirectVerification
         Check(Status(broken["K7"]).Contains("duplicate"), "duplicate masters for one index make followers unexpanded");
         Check(Status(Cells("Oversized", "A3")["A3"]).Contains("malformed"), "an oversized master outside the selection leaves its follower unexpanded instead of failing the read");
         Error(tools.ReadRanges(path, [new("Oversized", "A2")]), "item_limit", "selecting the oversized master itself keeps the existing item_limit refusal");
-        var found = Items(tools.FindRows(path, ["Calc"], "A", "4", ["A"], headerRow: 1));
+        var found = Items(tools.FindRows(path, ["Calc"], "A", "4", ["A"], headerRow: 1).Result);
         Check(found[0].GetProperty("matchCount").GetInt32() == 1, "lookup on a sheet with shared formulas still works");
 
         // (b) editing next to shared groups, verified without Office.

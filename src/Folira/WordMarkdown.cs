@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using ModelContextProtocol;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -27,8 +28,8 @@ public sealed class MarkdownSummary
     public int TrackedChanges { get; set; }
 }
 
-// Main-body DOCX → Markdown for reading long documents with a fraction of read_word's bytes.
-// Text follows read_word: deleted revision text and mc:Fallback duplicates are omitted,
+// Main-body DOCX → Markdown for reading long documents with a fraction of read's bytes.
+// Text follows read: deleted revision text and mc:Fallback duplicates are omitted,
 // field results are kept and instructions dropped. Headings use outline levels; list
 // markers come from numbering formats (labels are not evaluated); tables become pipe
 // tables whose merged-away cells are left empty; images are referenced by relationship ID.
@@ -50,7 +51,7 @@ public sealed partial class WordReader
             summary.Blocks++;
             BodyMarkdown(node, md, summary, ct);
             if (md.Length > MaxMarkdownCharacters)
-                throw new FoliraException("output_limit", "The Markdown text exceeds 32 million characters.", "Read the document in block ranges with read_word instead.");
+                throw new FoliraException("output_limit", "The Markdown text exceeds 32 million characters.", "Read the document in block ranges with read instead.");
         }
         summary.TrackedChanges = body.Descendants().Count(e => e.Name == W + "ins" || e.Name == W + "del" || e.Name == W + "moveFrom" || e.Name == W + "moveTo");
         return md.ToString().TrimEnd() + "\n";
@@ -331,26 +332,39 @@ public partial class Tools
 {
     [McpServerTool(Name = "export_word_markdown", Title = "Export Word as Markdown",
         ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Write a DOCX main body as Markdown to a new .md at an absent outputPath: headings, bold/italic, "
+    [Description("Write a Word (.docx/.docm/.doc) main body as Markdown to a new .md at an absent outputPath: headings, bold/italic, "
         + "links, lists, pipe tables (merged cells empty), images as relationship IDs for read_word_image. "
         + "Returns path, revision and counts, not the text; read the file to use it. Never overwrites.")]
-    public CallToolResult ExportWordMarkdown(string path, string outputPath, string? expectedRevision = null, CancellationToken cancellationToken = default)
-    {
-        string id = Guid.NewGuid().ToString("N");
-        try { return Contract.Result(id, ExportMarkdown(path, outputPath, expectedRevision, cancellationToken)); }
-        catch (Exception e) { return Contract.Result(id, error: e); }
-    }
+    // A .doc source is converted through Office first, as for the read tools (RouteAsync).
+    public Task<CallToolResult> ExportWordMarkdown(string path, string outputPath, string? expectedRevision = null, CancellationToken cancellationToken = default,
+        IProgress<ProgressNotificationValue>? progress = null)
+        => RouteAsync(progress, cancellationToken, [(path, expectedRevision)], () =>
+        {
+            MarkdownDestination(outputPath).Parent.Dispose();
+            if (FormatOf(path, ".docx, .docm and .doc") != ReadFormat.Word)
+                throw new InputException($"export_word_markdown exports Word documents (.docx, .docm, .doc), not {ReadFormats.Describe(ReadFormat.Workbook, path)}.");
+            return () => Guard(() => ExportMarkdown(path, outputPath, expectedRevision, cancellationToken));
+        });
 
-    object ExportMarkdown(string path, string outputPath, string? expectedRevision, CancellationToken ct)
+    (string Path, PathGuard Parent) MarkdownDestination(string outputPath)
     {
         string destination = policy.Authorize(outputPath);
         if (!Path.GetExtension(destination).Equals(".md", StringComparison.OrdinalIgnoreCase))
             throw new InputException("outputPath must end in .md.");
-        using var parent = PathGuard.Open(Path.GetDirectoryName(destination)!, true);
+        var parent = PathGuard.Open(Path.GetDirectoryName(destination)!, true);
         if (File.Exists(destination) || Directory.Exists(destination))
+        {
+            parent.Dispose();
             throw new FoliraException("output_exists", "Markdown output already exists; export never overwrites a file.", "Choose a new outputPath.");
-        Kind(policy.Authorize(path), ".docx");
-        using var source = policy.OpenSource(path, expectedRevision);
+        }
+        return (destination, parent);
+    }
+
+    object ExportMarkdown(string path, string outputPath, string? expectedRevision, CancellationToken ct)
+    {
+        var (destination, parent) = MarkdownDestination(outputPath);
+        using var parentGuard = parent;
+        using var source = OpenRead(path, expectedRevision);
         var summary = new MarkdownSummary();
         string markdown;
         using (var word = new WordReader(source.ContentPath)) markdown = word.Markdown(summary, ct);
@@ -363,18 +377,9 @@ public partial class Tools
         File.Move(staged, destination, false);
         return new
         {
-            source = source.Identity,
+            source = SourceOf(source),
             output = new { path = destination, revision = "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), mimeType = "text/markdown; charset=utf-8", bytes = bytes.Length, characters = markdown.Length },
-            summary = new { blocks = summary.Blocks, headings = summary.Headings, paragraphs = summary.Paragraphs, listItems = summary.ListItems, tables = summary.Tables, tableRows = summary.TableRows, mergedCells = summary.MergedCells, nestedTables = summary.NestedTables, images = summary.Images, linkedImages = summary.LinkedImages, emptyParagraphsSkipped = summary.EmptyParagraphsSkipped, unsupportedBlocks = summary.UnsupportedBlocks, trackedChanges = summary.TrackedChanges },
-            limitations = new[]
-            {
-                "Main body only; headers, footers, footnotes, endnotes and comments are read with read_word_parts",
-                "Text matches read_word: deleted revision text omitted, inserted text kept, field results shown and instructions dropped, numbering labels not evaluated (numbered items use 1.)",
-                "Headings come from outline levels (heading text is plain); bold/italic are direct run formatting only; internal bookmark links are plain text",
-                "Tables are pipe tables with the first row as header; cells covered by a horizontal or vertical merge are empty and nested tables are flattened to \"a ; b\" lines",
-                "Images are ![alt](relationshipId) for read_word_image; VML pictures, charts, text boxes and other drawings are not represented separately"
-            },
-            publication = "verified staged file, nonoverwrite publication; the Markdown is not read back into this response"
+            summary = new { blocks = summary.Blocks, headings = summary.Headings, paragraphs = summary.Paragraphs, listItems = summary.ListItems, tables = summary.Tables, tableRows = summary.TableRows, mergedCells = summary.MergedCells, nestedTables = summary.NestedTables, images = summary.Images, linkedImages = summary.LinkedImages, emptyParagraphsSkipped = summary.EmptyParagraphsSkipped, unsupportedBlocks = summary.UnsupportedBlocks, trackedChanges = summary.TrackedChanges }
         };
     }
 }

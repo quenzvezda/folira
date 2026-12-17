@@ -20,6 +20,23 @@ public sealed class IssueReporting(IssueReportStore? store, string? disabledBy, 
         upload = "never; local files only",
     };
 
+    // The capabilities view: the state without its fixed caps/upload policy (docs/TOOLS.md)
+    // and without empty fields.
+    public System.Text.Json.Nodes.JsonObject BriefState
+    {
+        get
+        {
+            var state = System.Text.Json.JsonSerializer.SerializeToNode(State)!.AsObject();
+            state.Remove("caps");
+            state.Remove("upload");
+            foreach (var key in state.Where(p => p.Value is null).Select(p => p.Key).ToArray())
+                state.Remove(key);
+            if (state["stored"] is System.Text.Json.Nodes.JsonObject stored && stored["error"] is null)
+                stored.Remove("error");
+            return state;
+        }
+    }
+
     public static IssueReporting Create(IssueReportOptions options, FilePolicy policy)
     {
         if (!options.Enabled) return new(null, options.DisabledBy, options);

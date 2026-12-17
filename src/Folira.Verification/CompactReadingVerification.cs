@@ -23,7 +23,7 @@ public static class CompactReadingVerification
         Check(value.IsError == true && doc.RootElement.GetProperty("error").GetProperty("code").GetString() == code, "compact structured refusal " + code);
     }
     static JsonElement Page(CallToolResult value) => Data(value).GetProperty("result");
-    static string? Next(JsonElement page) => page.GetProperty("pagination").GetProperty("next").GetString();
+    static string? Next(JsonElement page) => page.GetProperty("pagination").TryGetProperty("next", out var next) ? next.GetString() : null;
     static int TextBytes(CallToolResult value) => Encoding.UTF8.GetByteCount(value.Content.OfType<TextContentBlock>().First().Text);
     static string Revision(string path) { using var stream = File.OpenRead(path); return "sha256:" + Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(); }
     static void Replace(string path, string part, string xml) { using var zip = ZipFile.Open(path, ZipArchiveMode.Update); ReadingFixtures.Put(zip, part, xml); }
@@ -86,8 +86,8 @@ public static class CompactReadingVerification
             var cell = item.GetProperty("cell"); string address = cell.GetProperty("Address").GetString()!;
             string column = new(address.TakeWhile(char.IsLetter).ToArray()); int number = int.Parse(address[column.Length..]);
             var row = rows.Single(r => r.GetProperty("selection").GetInt32() == selection && r.GetProperty("row").GetInt32() == number);
-            int k = Array.IndexOf(meta.GetProperty("columns")[selection].GetProperty("columns").EnumerateArray().Select(c => c.GetString()).ToArray(), column);
-            TableParity(cell, row, k, column, meta.GetProperty("formats")); compared++;
+            int k = Array.IndexOf(meta.GetProperty("columns")[selection].EnumerateArray().Select(c => c.GetString()).ToArray(), column);
+            TableParity(cell, row, k, column, meta.TryGetProperty("formats", out var legend) ? legend : default); compared++;
         }
         Require(compared > 0, "table parity compared cells");
     }
@@ -114,15 +114,15 @@ public static class CompactReadingVerification
         string initial = Revision(sparse);
         using var tools = new Tools(new FilePolicy([directory])); RangeSelection[] selection = [new("Data", "A1:P12")];
         var detailed = tools.ReadRanges(sparse, selection, 200, format: "detailed", maxPageBytes: 220000);
-        var compact = tools.ReadRanges(sparse, selection, 200);
-        var filtered = tools.ReadRanges(sparse, selection, 200, skipBlanks: true);
+        var compact = tools.ReadRanges(sparse, selection, 200, format: "compact");
+        var filtered = tools.ReadRanges(sparse, selection, 200, format: "compact", skipBlanks: true);
         var dp = Page(detailed); var cp = Page(compact); var fp = Page(filtered);
         Check(stored == 37 && dp.GetProperty("items").GetArrayLength() == 192 && cp.GetProperty("items").GetArrayLength() == 192 && fp.GetProperty("items").GetArrayLength() == 37, "sparse192 coordinates preserve blanks by default and explicitly filter to37");
         Check(Next(cp) is null && Next(fp) is null, "sparse compact responses fit default page budget");
-        Check(!dp.GetProperty("metadata").TryGetProperty("compactDefaults", out _), "detailed metadata omits irrelevant compact-only defaults");
+        Check(new[] { dp, cp, fp }.All(p => !p.GetProperty("metadata").TryGetProperty("compactDefaults", out _) && !p.GetProperty("metadata").TryGetProperty("valueSemantics", out _) && !p.TryGetProperty("limitations", out _)), "range metadata carries no static field legends or limitations");
         int detailBytes = TextBytes(detailed), compactBytes = TextBytes(compact), filteredBytes = TextBytes(filtered);
         Check(compactBytes < detailBytes / 2 && filteredBytes < detailBytes / 4, "full contract text substantially smaller, not only item byte counter");
-        var meta = cp.GetProperty("metadata"); Check(meta.GetProperty("format").GetString() == "compact" && meta.GetProperty("selections")[0].GetProperty("sheet").GetString() == "Data", "default compact schema exposes shared selection/locator metadata");
+        var meta = cp.GetProperty("metadata"); Check(!meta.TryGetProperty("format", out _) && !meta.TryGetProperty("skipBlanks", out _) && meta.GetProperty("selections")[0].TryGetProperty("locatorPrefix", out _), "compact metadata exposes the shared locator prefix and no request echoes");
         foreach (var cell in cp.GetProperty("items").EnumerateArray())
         {
             Require(!cell.TryGetProperty("locator", out _) && !cell.TryGetProperty("sheet", out _), "compact avoids repeated sheet/locator");
@@ -134,8 +134,8 @@ public static class CompactReadingVerification
         var all = new List<string>(); string? cursor = null; int pageCount = 0;
         do
         {
-            var page = Page(tools.ReadRanges(sparse, selection, 200, cursor, maxPageBytes: 1024)); var items = page.GetProperty("items");
-            Check(page.GetProperty("pagination").GetProperty("itemJsonBytes").GetInt32() == Encoding.UTF8.GetByteCount(items.GetRawText()) && Encoding.UTF8.GetByteCount(items.GetRawText()) <= 1024, "byte page counts actual array braces/commas and respects1024");
+            var page = Page(tools.ReadRanges(sparse, selection, 200, cursor, format: "compact", maxPageBytes: 1024)); var items = page.GetProperty("items");
+            Check(Encoding.UTF8.GetByteCount(items.GetRawText()) <= 1024 && !page.GetProperty("pagination").TryGetProperty("itemJsonBytes", out _), "byte page counts actual array braces/commas and respects1024");
             all.AddRange(items.EnumerateArray().Select(x => x.GetProperty("cell").GetProperty("Address").GetString()!)); cursor = Next(page); pageCount++;
             Check(cursor is null || items.GetArrayLength() > 0, "continuation always makes progress");
         } while (cursor is not null);
@@ -148,25 +148,26 @@ public static class CompactReadingVerification
         Error(tools.ReadRanges(sparse, [new("Data", "A1:P11")], 2, cursor), "invalid_cursor");
         Error(tools.ReadRanges(sparse, selection, 2, cursor[..^3] + "aaa"), "invalid_cursor");
         using (var second = new Tools(new FilePolicy([directory]))) Error(second.ReadRanges(sparse, selection, 2, cursor), "invalid_cursor");
-        Check(Page(tools.ReadRanges(sparse, selection, 2, cursor, format: "compact", skipBlanks: false, maxPageBytes: 20000)).GetProperty("pagination").GetProperty("offset").GetInt32() == 2, "explicit defaults match omitted defaults in cursor binding");
+        Check(Page(tools.ReadRanges(sparse, selection, 2, cursor, format: "table", skipBlanks: false, maxPageBytes: 20000)).GetProperty("pagination").GetProperty("offset").GetInt32() == 2, "explicit defaults match omitted defaults in cursor binding");
+        Check(!first.GetProperty("pagination").TryGetProperty("offset", out _) && first.GetProperty("pagination").GetProperty("reason").GetString() == "item_count_limit", "first page omits offset 0 and states why it stopped");
         Error(tools.ReadRanges(sparse, selection, maxPageBytes: 1023), "invalid_input");
         Error(tools.ReadRanges(sparse, selection, maxPageBytes: 220001), "invalid_input");
         Error(tools.ReadRanges(sparse, selection, format: "unknown"), "invalid_input");
         string richRoot = Path.Combine(directory, "rich"); ReadingFixtures.Create(richRoot); string rich = Path.Combine(richRoot, "synthetic.xlsx");
         var legacyRich = Page(tools.ReadRanges(rich, [new("Data", "A2:J6")], 200, format: "detailed", maxPageBytes: 220000)).GetProperty("items");
-        var compactRich = Page(tools.ReadRanges(rich, [new("Data", "A2:J6")], 200)).GetProperty("items");
+        var compactRich = Page(tools.ReadRanges(rich, [new("Data", "A2:J6")], 200, format: "compact")).GetProperty("items");
         for (int i = 0; i < legacyRich.GetArrayLength(); i++) Parity(legacyRich[i].GetProperty("cell"), compactRich[i].GetProperty("cell"));
         Check(true, "compact retains typed/raw/formula/date semantics across every rich fixture cell");
         Table(tools, sparse, selection, rich);
         string edgeXml = $"<worksheet xmlns='{ns}'><sheetData><row r='1'><c r='A1'><v>0</v></c><c r='B1' t='b'><v>0</v></c><c r='C1' t='inlineStr'><is><t></t></is></c><c r='D1' t='e'><v>#DIV/0!</v></c><c r='E1'><f>1+1</f></c><c r='F1' s='1'/><c r='H1'/><c r='I1' t='inlineStr'><is><t></t></is></c><c r='J1'><f t='shared' si='1'/></c></row></sheetData></worksheet>";
         Replace(rich, "xl/worksheets/sheet5.xml", edgeXml);
-        var edge = Page(tools.ReadRanges(rich, [new("EmptyHidden", "A1:J1")], 200, skipBlanks: true)).GetProperty("items");
+        var edge = Page(tools.ReadRanges(rich, [new("EmptyHidden", "A1:J1")], 200, format: "compact", skipBlanks: true)).GetProperty("items");
         Check(edge.EnumerateArray().Select(x => x.GetProperty("cell").GetProperty("Address").GetString()).SequenceEqual(new[] { "A1", "B1", "C1", "D1", "E1", "I1", "J1" }), "skipBlanks retains zero false empty strings errors and uncached/shared formulas");
         var empty = Page(tools.ReadRanges(rich, [new("EmptyHidden", "F1:H1")], skipBlanks: true));
-        Check(empty.GetProperty("items").GetArrayLength() == 0 && Next(empty) is null && empty.GetProperty("pagination").GetProperty("itemJsonBytes").GetInt32() == 2, "all-blank filtered range has a final empty array, no loop");
+        Check(empty.GetProperty("items").GetArrayLength() == 0 && Next(empty) is null && !empty.GetProperty("pagination").GetProperty("hasMore").GetBoolean(), "all-blank filtered range has a final empty array, no loop");
         Replace(rich, "xl/worksheets/sheet5.xml", $"<worksheet xmlns='{ns}'><sheetData><row r='1'><c r='A1' t='inlineStr'><is><t>{new string('x', 2000)}</t></is></c></row></sheetData></worksheet>");
-        Error(tools.ReadRanges(rich, [new("EmptyHidden", "A1")], maxPageBytes: 1024), "item_limit");
-        var large = Page(tools.ReadRanges(rich, [new("EmptyHidden", "A1")], maxPageBytes: 4096));
+        Error(tools.ReadRanges(rich, [new("EmptyHidden", "A1")], format: "compact", maxPageBytes: 1024), "item_limit");
+        var large = Page(tools.ReadRanges(rich, [new("EmptyHidden", "A1")], format: "compact", maxPageBytes: 4096));
         Check(large.GetProperty("items")[0].GetProperty("cell").GetProperty("Value").GetString()!.Length == 2000 && Next(large) is null, "larger explicit budget returns entire oversized item without truncation");
         Replace(sparse, "xl/worksheets/sheet1.xml", new XDocument(new XElement(ns + "worksheet", new XElement(ns + "dimension", new XAttribute("ref", "A1:P12")), new XElement(ns + "sheetData", rows))).ToString());
         Error(tools.ReadRanges(sparse, selection, 2, cursor), "stale_revision");
@@ -177,14 +178,14 @@ public static class CompactReadingVerification
     }
     static void Table(Tools tools, string sparse, RangeSelection[] selection, string rich)
     {
-        var compact = TextBytes(tools.ReadRanges(sparse, selection, 200, maxPageBytes: 220000));
+        var compact = TextBytes(tools.ReadRanges(sparse, selection, 200, format: "compact", maxPageBytes: 220000));
         var tableResult = tools.ReadRanges(sparse, selection, 200, format: "table", maxPageBytes: 220000);
         var table = Page(tableResult); var items = table.GetProperty("items");
         Check(items.GetArrayLength() == 12 && items[0].GetProperty("values").GetArrayLength() == 16 && items[0].GetProperty("row").GetInt32() == 1 && items[11].GetProperty("values").EnumerateArray().All(v => v.ValueKind == JsonValueKind.Null), "table returns one item per selected row with a value per column, blanks as null");
         Check(items[1].GetProperty("values")[3].ValueKind == JsonValueKind.Number && items[1].GetProperty("values")[3].GetInt32() == 3 && items[0].GetProperty("values")[0].GetString() == "Synthetic A1", "table values are typed JSON numbers and strings");
         Check(TextBytes(tableResult) < compact / 2, $"table contract text is under half of compact ({TextBytes(tableResult)} vs {compact})");
         var meta = table.GetProperty("metadata");
-        Check(meta.GetProperty("format").GetString() == "table" && !meta.TryGetProperty("compactDefaults", out _) && meta.GetProperty("table").GetProperty("columns")[0].GetProperty("columns").GetArrayLength() == 16, "table metadata names the columns once instead of per cell");
+        Check(!meta.TryGetProperty("compactDefaults", out _) && !meta.GetProperty("table").TryGetProperty("semantics", out _) && meta.GetProperty("table").GetProperty("columns")[0].GetArrayLength() == 16, "table metadata names the columns once instead of per cell");
         var filtered = Page(tools.ReadRanges(sparse, selection, 200, format: "table", skipBlanks: true)).GetProperty("items");
         Check(filtered.EnumerateArray().Select(r => r.GetProperty("row").GetInt32()).SequenceEqual([1, 2, 3]), "table skipBlanks omits rows without stored values or formulas");
         var detailed = Page(tools.ReadRanges(sparse, selection, 200, format: "detailed", skipBlanks: true, maxPageBytes: 220000)).GetProperty("items");
@@ -197,7 +198,7 @@ public static class CompactReadingVerification
         } while (cursor is not null && pages < 50);
         Check(pages > 1 && rows.SequenceEqual(Enumerable.Range(1, 12)), "table byte pages cover every row exactly once");
         var first = Page(tools.ReadRanges(sparse, selection, 2, format: "table")); cursor = Next(first)!;
-        Error(tools.ReadRanges(sparse, selection, 2, cursor), "invalid_cursor");
+        Error(tools.ReadRanges(sparse, selection, 2, cursor, format: "compact"), "invalid_cursor");
         Check(Page(tools.ReadRanges(sparse, selection, 2, cursor, format: "table")).GetProperty("items")[0].GetProperty("row").GetInt32() == 3, "table cursor is bound to the table format and resumes by row");
         RangeSelection[] richSelection = [new("Data", "A1:J8"), new("Data", "B2:D4")];
         var richDetailed = Page(tools.ReadRanges(rich, richSelection, 200, format: "detailed", maxPageBytes: 220000)).GetProperty("items");
@@ -214,9 +215,22 @@ public static class CompactReadingVerification
     {
         var info = Office.StartInfo("serve", "--root", directory);
         await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira compact output", Command = info.FileName, Arguments = info.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" } }));
-        var tools = await client.ListToolsAsync(); string schema = tools.Single(t => t.Name == "read_ranges").JsonSchema.GetRawText();
+        var tools = await client.ListToolsAsync(); string schema = tools.Single(t => t.Name == "read").JsonSchema.GetRawText();
         Check(new[] { "format", "skipBlanks", "maxPageBytes" }.All(schema.Contains), "SDK discovers compact/blank/budget options");
-        var response = await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = source, ["ranges"] = new[] { new RangeSelection("Data", "A2:B2") } });
-        Check(Page(response).GetProperty("metadata").GetProperty("format").GetString() == "compact", "actual SDK omitted format uses compact default");
+        var response = await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = source, ["ranges"] = new[] { new RangeSelection("Data", "A2:B2") } });
+        var page = Page(response);
+        Check(page.GetProperty("items")[0].TryGetProperty("values", out _) && page.GetProperty("metadata").TryGetProperty("table", out _), "actual SDK omitted format uses the table default");
+        string text = response.Content.OfType<TextContentBlock>().First().Text;
+        var one = await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = source, ["ranges"] = new[] { new RangeSelection("Data", "A2:A2") } });
+        string oneText = one.Content.OfType<TextContentBlock>().First().Text;
+        Console.WriteLine($"MEASURE: one-cell read response {oneText.Length} characters");
+        Check(one.IsError != true && oneText.Length <= 500, $"envelope size: a one-cell read response stays within 500 characters ({oneText.Length})");
+        using var envelope = JsonDocument.Parse(oneText);
+        var root = envelope.RootElement;
+        Check(root.EnumerateObject().Select(p => p.Name).SequenceEqual(["success", "data"]) && root.GetProperty("data").GetProperty("source").EnumerateObject().Select(p => p.Name).SequenceEqual(["revision"]),
+            "success envelope is {success, data} with source {revision}: no requestId, null error, path echo or read session");
+        Check(root.GetProperty("data").GetProperty("result").GetProperty("pagination").EnumerateObject().Select(p => p.Name).SequenceEqual(["returned", "hasMore"]),
+            "a complete page reports only returned and hasMore");
+        Check(text.Length > 0 && !text.Contains("limitations") && !text.Contains("byteScope") && !text.Contains("Semantics"), "range responses carry no static prose");
     }
 }

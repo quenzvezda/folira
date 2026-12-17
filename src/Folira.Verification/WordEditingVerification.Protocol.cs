@@ -10,11 +10,12 @@ public static partial class WordEditingVerification
         var start = Office.StartInfo("serve", "--root", directory);
         await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira Word wave 2 test", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
         var list = await client.ListToolsAsync();
-        string[] names = ["replace_word_text", "fill_word_template", "edit_word", "read_word"];
+        string[] names = ["replace_word_text", "fill_word_template", "edit_word", "read"];
         Check(names.All(n => list.Any(t => t.Name == n)), "official SDK discovers replace_word_text and fill_word_template");
-        var lengths = names.Select(n => list.Single(t => t.Name == n).Description!.Length).ToArray();
+        // read now serves workbooks too; selftest bounds every description at 360 characters.
+        var lengths = names.Where(n => n != "read").Select(n => list.Single(t => t.Name == n).Description!.Length).ToArray();
         Check(lengths.All(l => l <= 350), "Word tool descriptions stay short (" + string.Join(", ", lengths) + " characters)");
-        Check(list.Single(t => t.Name == "read_word").JsonSchema.ToString().Contains("\"includeRevisions\"") && list.Single(t => t.Name == "fill_word_template").JsonSchema.ToString().Contains("\"values\""), "schemas expose includeRevisions and template values");
+        Check(list.Single(t => t.Name == "read").JsonSchema.ToString().Contains("\"includeRevisions\"") && list.Single(t => t.Name == "fill_word_template").JsonSchema.ToString().Contains("\"values\""), "schemas expose includeRevisions and template values");
 
         string path = Path.Combine(directory, "sdk-wave2.docx");
         Data(await client.CallToolAsync("create_word", new Dictionary<string, object?>
@@ -50,7 +51,7 @@ public static partial class WordEditingVerification
             ["expectedRevision"] = Revision(replaced),
             ["edits"] = new object[] { new { locator = L(2) + "/row/2/cell/2", replacement = new { type = "paragraph", text = "43" } } },
         }));
-        var read = Data(await client.CallToolAsync("read_word", new Dictionary<string, object?> { ["path"] = cell, ["includeRevisions"] = true })).GetProperty("result").GetProperty("items");
+        var read = Data(await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = cell, ["includeRevisions"] = true })).GetProperty("result").GetProperty("items");
         Check(read[0].GetProperty("text").GetString() == "Dear Ada, see Beta and Beta." && read[1].GetProperty("rows")[1].GetProperty("cells")[1].GetProperty("blocks")[0].GetProperty("text").GetString() == "43", "fill, replace and cell edit chain over the SDK");
     }
 }

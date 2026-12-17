@@ -78,6 +78,8 @@ public sealed partial class NativeExcel : IDisposable
     }
     internal Func<CancellationToken, Task>? BeforePublication { get; set; }
     internal int? WorkerPid => worker?.Id;
+    // The capabilities view: whether Office is running and holding workbooks for this server.
+    public object BriefState => new { lane = Office.Busy ? "busy-or-quarantined" : "idle", running = worker is not null, quarantined, cachedWorkbooks = snapshots.Count, lastCleanup };
     public object State => new { running = worker is not null, quarantined, cachedWorkbooks = snapshots.Count, maxCachedWorkbooks = 2, idleSeconds = idle.TotalSeconds, sourceLocksBetweenCalls = false, lastCleanup, workerMemory = Memory(worker) };
     static object? Memory(Process? process)
     {
@@ -89,6 +91,10 @@ public sealed partial class NativeExcel : IDisposable
     static FoliraException Error(string code, string message) => new(code, message, "Inspect capabilities; close the native cache or retry after recovery. Sources are unchanged; after failed writes inspect the requested outputPath before retrying.");
     void Sweep()
     {
+        // Take the shared lane only when idle cleanup is due: a sweep holding it, however
+        // briefly, refuses a conversion or render that tries the lane at that moment
+        // (immediately when LaneWait is zero). The checks are repeated under the lane.
+        if (worker is null || Stopwatch.GetElapsedTime(lastUse) < idle) return;
         if (!Office.Lane.Wait(0)) return;
         try
         {
@@ -243,7 +249,7 @@ public sealed partial class NativeExcel : IDisposable
                     {
                         using var package = ReadingPackage.Open(snapshot.Path);
                         _ = ReadingPackage.Load(package, "xl/workbook.xml");
-                        output = new { path = destination, revision = verified.Revision, calculation = "fresh native CalculateFullRebuild; external cached values were not refreshed" };
+                        output = new { path = destination, revision = verified.Revision };
                     }
                     budget.Token.ThrowIfCancellationRequested();
                     NativeProgress.Report("Publishing the recalculated workbook");
@@ -251,7 +257,9 @@ public sealed partial class NativeExcel : IDisposable
                     snapshots.Remove(snapshot); snapshot.Artifacts.Dispose();
                 }
                 Capabilities.Record("excel", true);
-                return new { source = source.Identity, output, native = result, cache = new { reused, cachedWorkbooks = snapshots.Count, maxCachedWorkbooks = 2, idleSeconds = idle.TotalSeconds, sourceLocksBetweenCalls = false }, semantics = destination is null ? "native Value2 from manual-calculation snapshot; formulas may be stale; direct raw XML and stored caches remain available through read_ranges" : "fresh internal formula calculation; external links/data are not refreshed", externalValues = "potentially stale; UpdateLinks=0, no explicit refresh; relative references may be unresolved in native read snapshots; macros/connections/XLM refused; Office is not a network sandbox", publication = "no overwrite; output path is returned only after verified successful save and atomic move" };
+                // calculation: stored = values as Excel loaded them, without recalculation (formulas
+                // may be stale); fresh = full recalculation of the published copy. Links are never refreshed.
+                return new { source = source.Identity, output, calculation = destination is null ? "stored" : "fresh", native = result, cache = new { reused, cachedWorkbooks = snapshots.Count } };
             }
             // Keep leases until actual recovery: do not abandon the in-flight Task on timeout.
             Task<object> task = Operation();
@@ -358,8 +366,8 @@ public partial class Tools
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Read an XLSX range through a Folira-owned Excel: in-memory values and formulas and, with "
         + "appearance=true, displayed text, effective formats, merges and view. Starts Excel on demand; "
-        + "prefer read_ranges for stored values. Values are not freshly recalculated; use "
-        + "recalculate_workbook for that. Paged like read_ranges; continuations never restart Excel.")]
+        + "prefer read for stored values. Values are not freshly recalculated; use "
+        + "recalculate_workbook for that. Paged like read; continuations never restart Excel.")]
     public async Task<CallToolResult> ReadNativeRange(string path, string sheet, string range, bool appearance = false, string? expectedRevision = null, CancellationToken cancellationToken = default, [OutputFormats] string format = "compact", bool skipBlanks = false, [PageSize] int pageSize = 200, [PageBytes] int maxPageBytes = 20000, string? continuation = null, bool numberFormatHints = false,
         IProgress<ProgressNotificationValue>? progress = null)
     {
@@ -394,6 +402,14 @@ public partial class Tools
         }
         catch (Exception e) { return Contract.Result(id, error: e); }
     }
+    // Not a tool: the idle timer closes the owned Excel. Verification closes it earlier to
+    // observe cleanup.
+    internal async Task<CallToolResult> CloseNativeSession(CancellationToken cancellationToken = default)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        try { return Contract.Result(id, await nativeExcel.CloseAsync(cancellationToken)); }
+        catch (Exception e) { return Contract.Result(id, error: e); }
+    }
     [McpServerTool(Name = "recalculate_workbook", Title = "Recalculate workbook copy",
         ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Fully recalculate an XLSX with native Excel and publish the result to a new outputPath; the "
@@ -406,16 +422,6 @@ public partial class Tools
         using var progressScope = NativeProgress.Begin(progress);
         string id = Guid.NewGuid().ToString("N");
         try { return Contract.Result(id, await nativeExcel.ReadAsync(path, sheet, range, false, expectedRevision, cancellationToken, outputPath)); }
-        catch (Exception e) { return Contract.Result(id, error: e); }
-    }
-    [McpServerTool(Name = "close_native_session", Title = "Close Excel session",
-        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Close cached Excel workbooks and the Folira-owned Excel application. Releases snapshots; never "
-        + "attaches to user-owned Office. Separate from direct read sessions.")]
-    public async Task<CallToolResult> CloseNativeSession(CancellationToken cancellationToken = default)
-    {
-        string id = Guid.NewGuid().ToString("N");
-        try { return Contract.Result(id, await nativeExcel.CloseAsync(cancellationToken)); }
         catch (Exception e) { return Contract.Result(id, error: e); }
     }
 }

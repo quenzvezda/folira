@@ -112,7 +112,7 @@ public static class RenderVerification
         var oldest = Data(await tools.RenderPages(pdf, [1], 64, 64));
         for (int i = 1; i <= 16; i++) Data(await tools.RenderPages(pdf, [1], 64 + i, 64));
         Error(await tools.GetRenderArtifact(Artifact(oldest)), "artifact_unavailable");
-        Check(JsonSerializer.SerializeToElement(tools.GetCapabilities()).GetProperty("data").GetProperty("renderCache").GetProperty("entries").GetInt32() == 16 && JsonSerializer.SerializeToElement(tools.GetCapabilities()).GetProperty("data").GetProperty("renderCache").GetProperty("bytes").GetInt64() <= RenderService.MaxCacheBytes, "render cache enforces entry and aggregate byte bounds");
+        Check(JsonSerializer.SerializeToElement(tools.GetCapabilities()).GetProperty("data").GetProperty("diagnostics").GetProperty("renderCache").GetProperty("entries").GetInt32() == 16 && JsonSerializer.SerializeToElement(tools.GetCapabilities()).GetProperty("data").GetProperty("diagnostics").GetProperty("renderCache").GetProperty("bytes").GetInt64() <= RenderService.MaxCacheBytes, "render cache enforces entry and aggregate byte bounds");
         Data(await tools.ClearRenderCache());
         var tamper = Data(await tools.RenderPages(pdf, [1], 64, 64));
         string png = Directory.GetFiles(policy.InternalDirectories.ToArray().Single(), "page-0.png").Single(); File.WriteAllBytes(png, [1, 2, 3]);
@@ -150,12 +150,11 @@ public static class RenderVerification
     {
         var start = Office.StartInfo("serve", "--root", directory);
         await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira M5 test", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
-        var list = await client.ListToolsAsync(); Check(new[] { "render_pages", "render_range", "get_render_artifact", "export_pdf", "clear_render_cache" }.All(name => list.Any(t => t.Name == name)), "official SDK discovers all M5 tools");
+        var list = await client.ListToolsAsync(); Check(new[] { "render_pages", "render_range", "get_render_artifact", "export_pdf" }.All(name => list.Any(t => t.Name == name)) && !list.Any(t => t.Name == "clear_render_cache"), "official SDK discovers all M5 tools; cache clearing is not a tool");
         Check(list.Single(t => t.Name == "render_pages").JsonSchema.ToString().Contains("pages") && list.Single(t => t.Name == "render_range").JsonSchema.ToString().Contains("sheet"), "official SDK page/range schemas expose explicit selection");
         var rendered = Data(await client.CallToolAsync("render_pages", new Dictionary<string, object?> { ["path"] = pdf, ["pages"] = new[] { 3, 1 }, ["maxWidth"] = 700, ["maxHeight"] = 500 }));
         var image = await client.CallToolAsync("get_render_artifact", new Dictionary<string, object?> { ["artifactId"] = Artifact(rendered) }); Data(image); Check(image.Content.OfType<ImageContentBlock>().Single().MimeType == "image/png", "official SDK retrieves one inline PNG for selected page");
-        Data(await client.CallToolAsync("clear_render_cache")); Error(await client.CallToolAsync("get_render_artifact", new Dictionary<string, object?> { ["artifactId"] = Artifact(rendered) }), "artifact_unavailable");
-        Check(Data(await client.CallToolAsync("capabilities")).GetProperty("renderCache").GetProperty("entries").GetInt32() == 0, "SDK clear capabilities shows bounded empty cache without Office activation");
+        Check(Data(await client.CallToolAsync("capabilities")).GetProperty("diagnostics").GetProperty("renderCache").GetProperty("entries").GetInt32() == 1, "SDK capabilities diagnostics show the one cached render without Office activation");
     }
     static async Task Native(Tools tools, string directory)
     {

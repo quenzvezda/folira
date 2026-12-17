@@ -15,11 +15,20 @@ Folira is a local Model Context Protocol (MCP) server for Excel and Word files o
 | Calculate and review | With desktop Excel or Word installed, recalculate formulas, restructure sheets, rows and columns, inspect native display values, preview Word pages or Excel ranges, and export to PDF. |
 | Preview PDFs | Render selected PDF pages as images using Windows. |
 
-Folira targets saved `.xlsx` and `.docx` files and supports a bounded set of document features. Direct reads, searches, comparisons, formula-free authoring and editing, and PDF previews run without starting Office. Tools carry MCP annotations that mark read-only and destructive operations. See the [tool reference](docs/TOOLS.md) for supported inputs and limits.
+Folira targets saved `.xlsx` and `.docx` files and supports a bounded set of document features. Direct reads, searches, comparisons, formula-free authoring and editing, and PDF previews run without starting Office. The same four read tools (`inspect`, `read`, `search`, `compare`) serve workbooks and Word documents, and with `find_rows` they also read more formats:
+
+| Format | How it is read |
+| --- | --- |
+| `.xlsx`, `.docx` | Directly; every tool. |
+| `.xlsm`, `.docm` | Directly, without Office; macros are never read or run. Read tools and `export_word_markdown` only. |
+| `.xls`, `.xlsb`, `.doc` | A Folira-owned Excel or Word converts a private copy to `.xlsx`/`.docx`; the original is never opened by Office. Read tools and `export_word_markdown` only; needs desktop Office. |
+| `.csv`, `.tsv` | Directly, as one text-only sheet. Read tools only. |
+
+Tools carry MCP annotations that mark read-only and destructive operations, and `serve --toolsets read` (or any subset of `read`, `write`, `native`, `render`, `support`) offers only the tools a client needs. See the [tool reference](docs/TOOLS.md) for supported inputs and limits.
 
 ## Get started
 
-1. Build and extract the portable Windows x64 ZIP using the [installation guide](docs/INSTALL.md). The ZIP includes the .NET runtime. Microsoft Office desktop is required for native Office features.
+1. Build and extract the portable Windows x64 ZIP using the [installation guide](docs/INSTALL.md). The ZIP includes the .NET runtime. Microsoft Office desktop is required for native Office features and for reading `.xls`, `.xlsb` and `.doc`.
 2. Run the commands below from the extracted directory. Replace the example path with an existing folder you want the client to access.
 3. Apply the launch descriptor in a [compatible MCP client](docs/CLIENT-COMPATIBILITY.md). Try asking: “Open `tracker.xlsx`, find `CASE-001` in the `Key` column on the `Cases` sheet, and show me its status and cell references.”
 

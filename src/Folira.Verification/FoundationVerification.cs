@@ -63,11 +63,6 @@ public static class FoundationVerification
             Check(open.IsError != true && source.GetProperty("revision").GetString() == revision && source.GetProperty("openElsewhere").GetString() == SourceLease.OpenElsewhereNote,
                 "a file open in another program is read from a private copy of its saved version and says so");
             Check(!policy.InternalDirectories.Any(), "the private copy of an open file is removed after the read");
-            var session = Json(tools.OpenReadSession(path)).GetProperty("data");
-            string sessionId = session.GetProperty("sessionId").GetString()!;
-            Check(session.GetProperty("source").TryGetProperty("openElsewhere", out _) && tools.ReadRanges(path, [new RangeSelection("Data", "A1:B2")], sessionId: sessionId).IsError != true,
-                "a read session on a file open elsewhere reads its private copy");
-            tools.CloseReadSession(sessionId);
             Check(Code(await tools.EditWorkbook(path, path, revision, new WorkbookInput([new SheetInput("Data", [new CellInput("A1", text: "changed")])]), overwrite: true)) == "file_busy",
                 "a file open in another program is never replaced in place");
         }
@@ -108,9 +103,9 @@ public static class FoundationVerification
             Check(Code(await tools.RenderRange(path, "Data", "A1:D10")) == "backend_unavailable", "missing backend actionable");
             var start = Office.StartInfo("serve", "--root", root);
             await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" } }));
-            var read = await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = path, ["ranges"] = new[] { new RangeSelection("Data", "A1:D3") } });
+            var read = await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = path, ["ranges"] = new[] { new RangeSelection("Data", "A1:D3") } });
             Check(read.IsError != true, "Office-disabled MCP startup/direct read");
-            var denied = await client.CallToolAsync("read_ranges", new Dictionary<string, object?> { ["path"] = Path.Combine(sibling, "synthetic.xlsx"), ["ranges"] = new[] { new RangeSelection("Data", "A1:D3") } });
+            var denied = await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = Path.Combine(sibling, "synthetic.xlsx"), ["ranges"] = new[] { new RangeSelection("Data", "A1:D3") } });
             Check(Code(denied) == "out_of_root", "MCP policy error envelope");
             var doctor = Office.StartInfo("doctor", "--test-office");
             using var dp = Process.Start(doctor)!; string output = await dp.StandardOutput.ReadToEndAsync(); await dp.WaitForExitAsync();

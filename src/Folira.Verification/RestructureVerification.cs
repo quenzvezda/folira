@@ -320,7 +320,7 @@ public static class RestructureVerification
             Check(insert.GetProperty("baselineFormulaErrorCount").GetInt64() == 1 && insert.GetProperty("introducedFormulaErrorCount").GetInt64() == 0, "pre-existing error is not reported as introduced");
             var existing = insert.GetProperty("formulaErrors").EnumerateArray().Single();
             Check(existing.GetProperty("address").GetString() == "B5" && existing.GetProperty("error").GetString() == "#DIV/0!" && !existing.GetProperty("introduced").GetBoolean(), "pre-existing error location and classification");
-            Check(insertData.GetProperty("preservation").GetString()!.Contains("normalized") && Revision(source) == revision, "result discloses package normalization; source unchanged");
+            Check(insertData.GetProperty("calculation").GetString() == "fresh" && !insertData.TryGetProperty("preservation", out _) && Revision(source) == revision, "result marks the recalculated output as fresh (normalization is documented); source unchanged");
 
             // Deleting a referenced row introduces #REF! with its location.
             string deleted = Path.Combine(directory, "row-deleted.xlsx");

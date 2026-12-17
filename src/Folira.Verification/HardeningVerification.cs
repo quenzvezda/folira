@@ -36,9 +36,9 @@ public static class HardeningVerification
     {
         bool excel = Path.GetExtension(path) == ".xlsx"; string revision = Revision(path);
         var clock = Stopwatch.StartNew();
-        Error(await Call(client, excel ? "inspect_workbook" : "read_word", ("path", path)), "unsupported_container", "direct compound refusal");
-        if (excel) Error(await Call(client, "read_ranges", ("path", path), ("ranges", new[] { new RangeSelection("Data", "A1:C2") })), "unsupported_container", "typed range compound refusal");
-        Error(excel ? await Call(client, "search_values", ("path", path), ("query", "ITEM")) : await Call(client, "read_word_outline", ("path", path)), "unsupported_container", "secondary reader compound refusal");
+        Error(await Call(client, excel ? "inspect" : "read", ("path", path)), "unsupported_container", "direct compound refusal");
+        if (excel) Error(await Call(client, "read", ("path", path), ("ranges", new[] { new RangeSelection("Data", "A1:C2") })), "unsupported_container", "typed range compound refusal");
+        Error(excel ? await Call(client, "search", ("path", path), ("query", "ITEM")) : await Call(client, "inspect", ("path", path)), "unsupported_container", "secondary reader compound refusal");
         Error(await Call(client, "create_working_copy", ("path", path), ("outputPath", Path.Combine(directory, "refused-copy" + Path.GetExtension(path))), ("expectedRevision", revision)), "unsupported_container", "copy validation compound refusal");
         if (excel)
         {
@@ -80,14 +80,14 @@ public static class HardeningVerification
             string workbookProtected = Path.Combine(directory, "workbook-protected.xlsx"); File.Copy(book, workbookProtected);
             Part(workbookProtected, "xl/workbook.xml", x => x.Root!.Element(ReadingPackage.S + "sheets")!.AddBeforeSelf(new XElement(ReadingPackage.S + "workbookProtection", new XAttribute("lockStructure", "1"))));
             string workbookProtectedRevision = Revision(workbookProtected); originals[workbookProtected] = workbookProtectedRevision;
-            Data(await Call(client, "inspect_workbook", ("path", workbookProtected)));
-            Data(await Call(client, "read_ranges", ("path", workbookProtected), ("ranges", new[] { new RangeSelection("Data", "A1:C2") })));
+            Data(await Call(client, "inspect", ("path", workbookProtected)));
+            Data(await Call(client, "read", ("path", workbookProtected), ("ranges", new[] { new RangeSelection("Data", "A1:C2") })));
             Error(await Call(client, "edit_workbook", ("path", workbookProtected), ("outputPath", Path.Combine(directory, "structure-edit.xlsx")), ("expectedRevision", workbookProtectedRevision), ("changes", Book())), "unsupported_edit", "workbook structure protection edit refused");
             Error(await Call(client, "create_workbook", ("outputPath", Path.Combine(directory, "structure-template.xlsx")), ("templatePath", workbookProtected), ("expectedTemplateRevision", workbookProtectedRevision), ("workbook", Book())), "unsupported_edit", "workbook structure protection template refused");
             Check(Revision(workbookProtected) == workbookProtectedRevision && !File.Exists(Path.Combine(directory, "structure-edit.xlsx")) && !File.Exists(Path.Combine(directory, "structure-template.xlsx")), "workbook protected source unchanged and no transformed outputs");
             evidence.Add(new { fixture = Path.GetFileName(workbookProtected), directRead = "pass", editAndTemplateRefusal = "unsupported_edit" });
             string sheetRevision = Revision(sheet); originals[sheet] = sheetRevision;
-            Data(await Call(client, "read_ranges", ("path", sheet), ("ranges", new[] { new RangeSelection("Data", "A1:C2") })));
+            Data(await Call(client, "read", ("path", sheet), ("ranges", new[] { new RangeSelection("Data", "A1:C2") })));
             Error(await Call(client, "edit_workbook", ("path", sheet), ("outputPath", Path.Combine(directory, "protected-edit.xlsx")), ("expectedRevision", sheetRevision), ("changes", Book())), "unsupported_edit", "sheet editing protection refused separately from encryption");
             foreach (string marker in new[] { "documentProtection", "writeProtection" })
             {
@@ -99,7 +99,7 @@ public static class HardeningVerification
                 Part(restricted, "[Content_Types].xml", x => x.Root!.Add(new XElement(x.Root.Name.Namespace + "Override", new XAttribute("PartName", "/word/settings.xml"), new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"))));
                 Part(restricted, "word/_rels/document.xml.rels", x => x.Root!.Add(new XElement(ReadingPackage.P + "Relationship", new XAttribute("Id", "settings"), new XAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings"), new XAttribute("Target", "settings.xml"))));
                 string revision = Revision(restricted); originals[restricted] = revision;
-                var block = Data(await Call(client, "read_word", ("path", restricted))).GetProperty("result").GetProperty("items")[0].GetProperty("locator").GetString()!;
+                var block = Data(await Call(client, "read", ("path", restricted))).GetProperty("result").GetProperty("items")[0].GetProperty("locator").GetString()!;
                 Error(await Call(client, "edit_word", ("path", restricted), ("outputPath", Path.Combine(directory, marker + "-edit.docx")), ("expectedRevision", revision), ("edits", new[] { new WordEdit(block, new("paragraph", "Refused")) })), "unsupported_edit", "Word " + marker + " edit refused");
                 Error(await Call(client, "create_word", ("outputPath", Path.Combine(directory, marker + "-template.docx")), ("templatePath", restricted), ("expectedTemplateRevision", revision), ("document", new WordInput([new("paragraph", "Refused")]))), "unsupported_edit", "Word " + marker + " template refused");
                 Check(Revision(restricted) == revision && !File.Exists(Path.Combine(directory, marker + "-edit.docx")) && !File.Exists(Path.Combine(directory, marker + "-template.docx")), "Word protected sources unchanged and no transformed outputs");
@@ -120,7 +120,6 @@ public static class HardeningVerification
                 }
                 // Protection restricts edits, not reads/rendering of a saved source.
                 Data(await Call(client, "read_native_range", ("path", sheet), ("sheet", "Data"), ("range", "A1:C2")));
-                Data(await Call(client, "close_native_session"));
                 Data(await Call(client, "render_pages", ("path", Path.Combine(directory, "documentProtection.docx")), ("pages", new[] { 1 })));
                 Check(Revision(sheet) == sheetRevision, "native read-only operations preserve editing protection source");
             }
@@ -134,7 +133,7 @@ public static class HardeningVerification
                     for (int i = 0; i < 25; i++)
                     {
                         int n = batch * 25 + i; string path = books[(n / 10) % 3];
-                        Data(await Call(client, "read_ranges", ("path", path), ("ranges", new[] { new RangeSelection("Data", "A1:C2") })));
+                        Data(await Call(client, "read", ("path", path), ("ranges", new[] { new RangeSelection("Data", "A1:C2") })));
                         Data(await Call(client, "render_pages", ("path", pdf), ("pages", new[] { n % 3 + 1 }), ("maxWidth", 160 + n % 40 * 2), ("maxHeight", 160)));
                         if (office)
                         {
@@ -146,7 +145,7 @@ public static class HardeningVerification
                         }
                         await Task.Delay(600); // Bounded multi-minute evidence; no forced collection.
                     }
-                    var caps = Data(await Call(client, "capabilities")); var cache = caps.GetProperty("renderCache"); var nativeState = caps.GetProperty("nativeExcel");
+                    var caps = Data(await Call(client, "capabilities")).GetProperty("diagnostics"); var cache = caps.GetProperty("renderCache"); var nativeState = caps.GetProperty("nativeExcel");
                     Check(cache.GetProperty("entries").GetInt32() <= 16 && cache.GetProperty("bytes").GetInt64() <= RenderService.MaxCacheBytes && nativeState.GetProperty("cachedWorkbooks").GetInt32() <= 2, "sustained cache bounds batch " + (batch + 1));
                     if (office)
                     {
@@ -166,7 +165,6 @@ public static class HardeningVerification
                     evidence.Add(new { idleElapsedMs = idle.Elapsed.TotalMilliseconds, exactOfficeExited = nativeIdentity!.Exited(), exactWorkerExited = workerIdentity!.Exited(), native = caps.GetProperty("nativeExcel") });
                 }
             }
-            Data(await Call(client, "clear_render_cache")); Check(Data(await Call(client, "capabilities")).GetProperty("renderCache").GetProperty("entries").GetInt32() == 0, "completed render cache clears");
             Check(originals.All(p => Revision(p.Key) == p.Value), "all tracked synthetic originals unchanged");
         }
         Check(!Directory.GetDirectories(directory, ".folira-*").Any(), "stdio exit removes completed staging/cache directories");

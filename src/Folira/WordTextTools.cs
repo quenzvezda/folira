@@ -46,7 +46,7 @@ public static partial class PackageWriter
             {
                 bool Inside(WordTextSplice.Paragraph p) => p.Locator == locator || p.Locator.StartsWith(locator + "/", StringComparison.Ordinal);
                 int at = last ? paragraphs.FindLastIndex(p => Inside(p)) : paragraphs.FindIndex(p => Inside(p));
-                return at >= 0 ? at : throw TextInput($"Locator {locator} names no paragraph of this revision; use a read_word body locator.");
+                return at >= 0 ? at : throw TextInput($"Locator {locator} names no paragraph of this revision; use a read body locator.");
             }
             int from = fromLocator is null ? 0 : Position(fromLocator, false), to = toLocator is null ? paragraphs.Count - 1 : Position(toLocator, true);
             if (from > to)
@@ -115,9 +115,9 @@ public static partial class PackageWriter
             var matches = WordTextSplice.Find(paragraphs, text => Occurrences(text, find, comparison), MaxTextMatches);
             var unsafeMatches = matches.Where(m => m.Problem is not null).ToList();
             if (matches.Count == 0)
-                throw new FoliraException("no_match", "The text was not found in the selected scope; nothing was published.", "Check the text with find_word_text.");
+                throw new FoliraException("no_match", "The text was not found in the selected scope; nothing was published.", "Check the text with search.");
             if (expectedCount is not null && matches.Count != expectedCount)
-                throw new FoliraException("match_count_mismatch", $"Found {matches.Count} matches ({unsafeMatches.Count} not safely replaceable), expected {expectedCount}; nothing was published.", "Inspect the matches with find_word_text, then adjust the text, scope or expectedCount.");
+                throw new FoliraException("match_count_mismatch", $"Found {matches.Count} matches ({unsafeMatches.Count} not safely replaceable), expected {expectedCount}; nothing was published.", "Inspect the matches with search, then adjust the text, scope or expectedCount.");
             if (mode == "first" && matches[0].Problem is { } problem)
                 throw new FoliraException("unsafe_match", $"The first match ({At(matches[0])}) cannot be replaced in place: {problem}.", "Edit that paragraph in Word or narrow the scope.");
             var chosen = (mode == "first" ? matches.Take(1) : matches.Where(m => m.Problem is null)).Select(m => (m, replace)).ToList();
@@ -126,7 +126,6 @@ public static partial class PackageWriter
             var skipped = mode == "first" ? [] : unsafeMatches;
             return (chosen, new
             {
-                matching = match == "ignoreCase" ? "ordinal case-insensitive within one paragraph's extracted text" : "exact ordinal within one paragraph's extracted text",
                 matchCount = matches.Count,
                 replacedCount = chosen.Count,
                 skippedCount = skipped.Count,
@@ -134,7 +133,6 @@ public static partial class PackageWriter
                 listTruncated = chosen.Count > MaxListedMatches || skipped.Count > MaxListedMatches,
                 replacements = Replaced(chosen),
                 skipped = skipped.Take(MaxListedMatches).Select(Skipped).ToArray(),
-                semantics = "locators and offsets address the source revision; block structure is unchanged, so locators also hold in the output; outputOffset is the position in the output paragraph text",
             });
         });
     }
@@ -177,7 +175,6 @@ public static partial class PackageWriter
                     "Supply the missing values, fix the placeholders in Word, or set allowUnresolved=true.");
             return (chosen, new
             {
-                placeholderSyntax = "{{key}}, key = letter or _ then letters, digits, _ . - (spaces inside the braces allowed)",
                 found = found.Count,
                 replacedCount = chosen.Count,
                 keys = found.Where(f => values.ContainsKey(f.Key)).GroupBy(f => f.Key, StringComparer.Ordinal).Select(g => new { key = g.Key, count = g.Count(), replaced = g.Count(f => f.Match.Problem is null) }).ToArray(),
@@ -186,7 +183,6 @@ public static partial class PackageWriter
                 skipped = skipped.Take(MaxListedMatches).Select(s => Skipped(s.Match)).ToArray(),
                 listTruncated = chosen.Count > MaxListedMatches || skipped.Count > MaxListedMatches,
                 replacements = Replaced(chosen),
-                scope = "main body including table cells, headers and footers; footnotes, endnotes, comments, text boxes and content controls are not filled",
             });
         });
     }

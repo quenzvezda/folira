@@ -110,19 +110,19 @@ public static class ReportKinds
         "invalid_input", "invalid_path", "file_not_found", "access_denied", "out_of_root", "internal_path",
         "stale_revision", "source_changed", "output_exists", "overwrite_required", "conflicting_edits",
         "not_checkpoint", "not_regular_file", "delete_refused", "sheet_not_found", "page_out_of_range",
-        "invalid_cursor", "continuation_expired", "session_expired", "session_mismatch",
+        "invalid_cursor", "continuation_expired", "conversion_changed",
         "artifact_unavailable", "stale_artifact", "artifact_changed", "cancelled", "native_cancelled",
-        "roots_required", "invalid_root", "invalid_source_limit",
+        "roots_required", "invalid_root", "invalid_source_limit", "invalid_toolsets",
     };
 
     // Unsupported content, limits, unavailable or failed backends and recovery states.
     static readonly HashSet<string> product = new(StringComparer.Ordinal)
     {
-        "unsupported_container", "unsupported_format", "unsupported_edit", "unsupported_native_content", "unsupported_path_formula",
+        "unsupported_container", "password_protected", "conversion_refused", "unsupported_format", "unsupported_edit", "unsupported_native_content", "unsupported_path_formula",
         "unsupported_relative_link", "unsupported_structure", "unsupported_volume", "external_relationship",
         "reparse_point", "offline_file", "file_busy", "sheet_not_visible",
         "selection_limit", "item_limit", "output_limit", "scan_limit", "part_limit", "image_limit",
-        "image_dimensions", "pdf_limit", "render_cache_limit", "session_limit", "invalid_document", "invalid_pdf",
+        "image_dimensions", "pdf_limit", "render_cache_limit", "invalid_document", "invalid_pdf",
         "unexpected_page_count", "date_serial_out_of_range",
         "backend_unavailable", "office_busy", "native_busy", "activation_failed", "native_failed", "native_timeout",
         "native_cleanup_delayed", "worker_failed", "worker_protocol_failed", "cleanup_failed", "cleanup_unknown",

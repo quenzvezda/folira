@@ -59,14 +59,14 @@ public static partial class ReadingVerification
         Check(cells["B6"].GetProperty("Interpretation").GetString()!.Contains("12:00:00") && cells["C3"].GetProperty("Interpretation").GetString() == "12:00:00" && cells["C4"].GetProperty("Interpretation").GetString() == "129600", "date fractions, time-only and duration kept distinct");
         Check(cells["C5"].GetProperty("Interpretation").ValueKind == JsonValueKind.Null && cells["C5"].GetProperty("InterpretationStatus").GetString() == "unsupported_number_format" && cells["C6"].GetProperty("Interpretation").ValueKind == JsonValueKind.Null, "color codes and quoted date-like literals do not produce false dates");
         Check(cells["D4"].GetProperty("FormulaType").GetString() == "shared" && cells["D4"].GetProperty("SharedFormulaIndex").GetString() == "2" && cells["D4"].GetProperty("DerivedFormula").GetString() == "B4*2" && cells["D4"].GetProperty("Semantics").GetString()!.Contains("not stored text") && cells["D5"].GetProperty("Semantics").GetString()!.Contains("absent"), "shared followers derive labelled formulas and absent formula caches explicit");
-        var cross = Items(tools.FindRows(x, ["Data", "Shifted"], "Key", "CASE-001", ["Status", "Owner"]));
+        var cross = Items(tools.FindRows(x, ["Data", "Shifted"], "Key", "CASE-001", ["Status", "Owner"]).Result);
         Check(cross.GetArrayLength() == 4 && cross.EnumerateArray().Where(i => i.TryGetProperty("summary", out _)).Select(i => i.GetProperty("headerRow").GetInt32()).SequenceEqual([1, 4]), "same business key across shifted headers and columns");
-        Check(Items(tools.FindRows(x, ["Ambiguous"], "Key", "CASE-001", ["Status"]))[0].GetProperty("status").GetString() == "ambiguous_header", "ambiguous detected header rows reported");
-        Check(Items(tools.FindRows(x, ["DuplicateHeader"], "Key", "CASE-001", ["Status"], 1))[0].GetProperty("status").GetString() == "ambiguous_header", "duplicate header names reported even with explicit row");
-        Check(Items(tools.FindRows(x, ["Ambiguous"], "Key", "CASE-001", ["Status"], 3)).GetArrayLength() == 2, "explicit header row resolves shifted header ambiguity");
-        var duplicates = Items(tools.FindRows(x, ["Data"], "Key", "CASE-DUP", ["Date"]));
+        Check(Items(tools.FindRows(x, ["Ambiguous"], "Key", "CASE-001", ["Status"]).Result)[0].GetProperty("status").GetString() == "ambiguous_header", "ambiguous detected header rows reported");
+        Check(Items(tools.FindRows(x, ["DuplicateHeader"], "Key", "CASE-001", ["Status"], 1).Result)[0].GetProperty("status").GetString() == "ambiguous_header", "duplicate header names reported even with explicit row");
+        Check(Items(tools.FindRows(x, ["Ambiguous"], "Key", "CASE-001", ["Status"], 3).Result).GetArrayLength() == 2, "explicit header row resolves shifted header ambiguity");
+        var duplicates = Items(tools.FindRows(x, ["Data"], "Key", "CASE-DUP", ["Date"]).Result);
         Check(duplicates[0].GetProperty("status").GetString() == "duplicate_key" && duplicates[0].GetProperty("matchCount").GetInt32() == 2, "duplicate key count known before row pagination");
-        Check(Items(tools.FindRows(x, ["Data"], "Missing", "CASE-001", ["Status"]))[0].GetProperty("status").GetString() == "header_not_found", "missing header explicit");
+        Check(Items(tools.FindRows(x, ["Data"], "Missing", "CASE-001", ["Status"]).Result)[0].GetProperty("status").GetString() == "header_not_found", "missing header explicit");
         var comments = Items(tools.ReadComments(x, "Data"));
         Check(comments.GetArrayLength() == 2 && comments[0].GetProperty("type").GetString() == "legacy_note" && comments[0].GetProperty("text").GetString() == "Review note" && comments[1].GetProperty("type").GetString() == "threaded_comment" && comments[1].GetProperty("supported").GetBoolean() && comments[1].GetProperty("text").GetString() == "Threaded synthetic text" && comments[1].GetProperty("authorStatus").GetString() == "persons_part_absent", "legacy notes distinct from threaded comments");
         RangeSelection[] ranges = [new("Data", "A2:C3"), new("Shifted", "B4:D5")];
@@ -76,11 +76,11 @@ public static partial class ReadingVerification
         {
             var page = Result(tools.ReadRanges(x, ranges, 3, cursor, format: "detailed", maxPageBytes: 220000));
             locators.AddRange(page.GetProperty("result").GetProperty("items").EnumerateArray().Select(i => i.GetProperty("locator").GetString()!));
-            cursor = page.GetProperty("result").GetProperty("pagination").GetProperty("next").GetString();
+            cursor = page.GetProperty("result").GetProperty("pagination").Next();
         } while (cursor is not null);
         Check(locators.Count == 12 && locators.Distinct().Count() == 12, "multiple range pages cover blanks exactly once");
         var first = Result(tools.ReadRanges(x, ranges, 1, format: "detailed", maxPageBytes: 220000));
-        cursor = first.GetProperty("result").GetProperty("pagination").GetProperty("next").GetString()!;
+        cursor = first.GetProperty("result").GetProperty("pagination").Next()!;
         Error(tools.ReadRanges(x, ranges, 1, cursor[..^2] + "aa", format: "detailed", maxPageBytes: 220000), "invalid_cursor");
         using (var otherServer = new Tools(policy))
             Error(otherServer.ReadRanges(x, ranges, 1, cursor, format: "detailed", maxPageBytes: 220000), "invalid_cursor");
@@ -98,7 +98,7 @@ public static partial class ReadingVerification
         Error(tools.ReadRanges(x, ranges, 1, cursor, format: "detailed", maxPageBytes: 220000), "stale_revision");
         var bytePage = Result(tools.ReadRanges(x, [new("EmptyHidden", "A1:E1")], 200, format: "detailed", maxPageBytes: 220000));
         Check(bytePage.GetProperty("result").GetProperty("pagination").GetProperty("reason").GetString() == "page_byte_limit" && bytePage.GetProperty("result").GetProperty("items")[0].GetProperty("cell").GetProperty("Value").GetString()!.Length == 60000, "byte limit returns whole raw strings with explicit continuation");
-        var byteNext = bytePage.GetProperty("result").GetProperty("pagination").GetProperty("next").GetString();
+        var byteNext = bytePage.GetProperty("result").GetProperty("pagination").Next();
         Check(Items(tools.ReadRanges(x, [new("EmptyHidden", "A1:E1")], 200, byteNext, format: "detailed", maxPageBytes: 220000)).GetArrayLength() + bytePage.GetProperty("result").GetProperty("items").GetArrayLength() == 5, "byte-bounded continuation recovers all five complete strings");
         byte[] afterFixtureChange = SHA256.HashData(File.ReadAllBytes(x));
         string oversized = Path.Combine(directory, "oversized.xlsx");
@@ -114,18 +114,18 @@ public static partial class ReadingVerification
         Check(imageBlock.GetProperty("text").GetString()!.Contains("\t") && imageBlock.GetProperty("text").GetString()!.Contains("\n") && !imageBlock.GetProperty("images")[1].GetProperty("supported").GetBoolean(), "Word tabs/breaks and linked image refusal explicit");
         Check(blocks.EnumerateArray().Any(i => i.GetProperty("type").GetString() == "unsupported"), "unsupported Word content control reported");
         string wr = word.GetProperty("source").GetProperty("revision").GetString()!;
-        var image = tools.ReadWordImage(w, "image1", wr);
+        var image = tools.ReadWordImage(w, "image1", wr).Result;
         Result(image);
         Check(image.Content.OfType<ImageContentBlock>().Single().DecodedData.Length > 8, "original embedded PNG returned inline");
-        Error(tools.ReadWordImage(w, "external1", wr), "unsupported_structure");
-        Error(tools.ReadWordImage(w, "image1", "sha256:stale"), "stale_revision");
+        Error(tools.ReadWordImage(w, "external1", wr).Result, "unsupported_structure");
+        Error(tools.ReadWordImage(w, "image1", "sha256:stale").Result, "stale_revision");
         Check(Items(tools.CompareRanges(x, new("Data", "B2"), x4, new("Data", "B2"), "value")).GetArrayLength() == 0, "equivalent calendar dates compare equal across1900/1904 systems");
         Check(Items(tools.CompareRanges(x, new("Data", "B2"), x4, new("Data", "B2"), "raw")).GetArrayLength() == 1, "raw date serial difference recoverable");
         Check(Items(tools.CompareRanges(x, new("Data", "B7"), x, new("Data", "B8"), "value")).GetArrayLength() == 0 && Items(tools.CompareRanges(x, new("Data", "B7"), x, new("Data", "B8"), "raw")).GetArrayLength() == 1, "numeric1 and1.0 value equality distinct from raw lexical equality");
         Check(Items(tools.CompareRanges(x, new("Data", "D3"), x, new("Data", "D4"), "formula")).GetArrayLength() == 1, "stored formula metadata comparison");
         Check(Items(tools.CompareWord(w, wc)).GetArrayLength() == 2 && Items(tools.CompareWord(w, w)).GetArrayLength() == 0, "selected Word heading/table differences and equal extraction");
         var compareFirst = Result(tools.CompareWord(w, wc, pageSize: 1));
-        string compareCursor = compareFirst.GetProperty("result").GetProperty("pagination").GetProperty("next").GetString()!;
+        string compareCursor = compareFirst.GetProperty("result").GetProperty("pagination").Next()!;
         Check(Items(tools.CompareWord(w, wc, pageSize: 1, continuation: compareCursor)).GetArrayLength() == 1, "comparison continuation binds both source revisions");
         using (var z = ZipFile.Open(wc, ZipArchiveMode.Update))
         {
@@ -172,7 +172,7 @@ public static partial class ReadingVerification
         Check(Locators(all).SequenceEqual(["1", "2", "3", "4", "5", "6", "7"]) && Locators(kept).SequenceEqual(["1", "2", "5", "6", "7"]),
             "skipEmpty omits empty and whitespace-only paragraphs, keeps page breaks and empty headings, and leaves locators unchanged");
         var firstPage = Result(tools.ReadWord(path, pageSize: 2, skipEmpty: true));
-        string next = firstPage.GetProperty("result").GetProperty("pagination").GetProperty("next").GetString()!;
+        string next = firstPage.GetProperty("result").GetProperty("pagination").Next()!;
         Check(Locators(Items(tools.ReadWord(path, pageSize: 2, skipEmpty: true, continuation: next))).SequenceEqual(["5", "6"]), "skipEmpty continuation resumes after the last returned block");
         Error(tools.ReadWord(path, pageSize: 2, continuation: next), "invalid_cursor");
 
@@ -183,51 +183,22 @@ public static partial class ReadingVerification
         Check(all.EnumerateArray().Last().GetProperty("text").GetString() == special, "relaxed escaping round-trips the exact text");
     }
 
+    // Read sessions were removed: every read holds the source for one call only, hashing it
+    // before and after, and releases it afterwards, also when cancelled.
     static async Task SessionChecksAsync(FilePolicy policy, Tools tools, string x, string w)
     {
         long before = SourceLease.HashPasses;
-        string sid = Result(tools.OpenReadSession(x)).GetProperty("sessionId").GetString()!;
-        Check(SourceLease.HashPasses == before + 1, "session establishes one cryptographic revision");
-        WriterBlocked(x, true);
-        Result(tools.ReadRanges(x, [new("Data", "A2:B3")], sessionId: sid, format: "detailed", maxPageBytes: 220000));
-        Result(tools.ReadRanges(x, [new("Data", "A3:B4")], sessionId: sid, format: "detailed", maxPageBytes: 220000));
-        Check(SourceLease.HashPasses == before + 1, "repeated session operations reuse validated held-handle SHA256 without hashing");
-        Error(tools.ReadWord(w, sessionId: sid), "session_mismatch");
-        string other = Result(tools.OpenReadSession(w)).GetProperty("sessionId").GetString()!;
-        Error(tools.OpenReadSession(x), "session_limit");
-        Result(tools.CloseReadSession(other));
-        Result(tools.CloseReadSession(sid));
+        Result(tools.ReadRanges(x, [new("Data", "A2:B3")], format: "detailed", maxPageBytes: 220000));
+        Check(SourceLease.HashPasses == before + 2, "every read hashes the source before and after the operation");
         WriterBlocked(x, false);
-        Error(tools.ReadRanges(x, [new("Data", "A2")], sessionId: sid, format: "detailed", maxPageBytes: 220000), "session_expired");
-        using (var shortSessions = new ReadSessions(policy, TimeSpan.FromMilliseconds(100)))
-        {
-            string shortId = JsonSerializer.SerializeToElement(shortSessions.Open(x, null)).GetProperty("sessionId").GetString()!;
-            WriterBlocked(x, true);
-            await Task.Delay(700);
-            WriterBlocked(x, false);
-            bool expired = false;
-            try
-            {
-                shortSessions.Use(x, null, shortId, default, (_, _) => true);
-            }
-            catch (FoliraException e) { expired = e.Code == "session_expired"; }
-            Check(expired, "absolute timer expiry releases lock without a new operation");
-        }
-        using (var concurrentSessions = new ReadSessions(policy))
-        {
-            string id = JsonSerializer.SerializeToElement(concurrentSessions.Open(x, null)).GetProperty("sessionId").GetString()!;
-            int active = 0, peak = 0;
-            await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() => concurrentSessions.Use(x, null, id, default, (_, _) => { int n = Interlocked.Increment(ref active); peak = Math.Max(peak, n); Thread.Sleep(20); Interlocked.Decrement(ref active); return true; }))));
-            Check(peak == 1, "read session concurrency serialized");
-            using var cts = new CancellationTokenSource();
-            cts.Cancel();
-            try
-            {
-                concurrentSessions.Use(x, null, id, cts.Token, (_, _) => true);
-            }
-            catch (OperationCanceledException) { }
-            WriterBlocked(x, false);
-        }
+        Result(tools.ReadWord(w));
+        WriterBlocked(w, false);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Error(tools.ReadRanges(x, [new("Data", "A2:B3")], cancellationToken: cts.Token), "cancelled");
+        WriterBlocked(x, false);
+        Check(!policy.InternalDirectories.Any(), "no read leaves a held source or private copy behind");
+        await Task.CompletedTask;
     }
     static async Task ProtocolChecksAsync(string directory, string x, string w)
     {
@@ -235,26 +206,24 @@ public static partial class ReadingVerification
         await using (var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira M2 test", Command = info.FileName, Arguments = info.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) })))
         {
             var list = await client.ListToolsAsync();
-            Check(new[] { "read_ranges", "find_rows", "read_word", "compare_ranges", "compare_word", "read_word_image", "export_word_markdown", "open_read_session", "close_read_session", "inspect_workbook", "read_comments" }.All(name => list.Any(t => t.Name == name)), "MCP discovery includes complete M2 tool surface");
-            string rangeSchema = list.Single(t => t.Name == "read_ranges").JsonSchema.GetRawText();
+            Check(new[] { "inspect", "read", "search", "find_rows", "compare", "read_word_image", "export_word_markdown" }.All(name => list.Any(t => t.Name == name)), "MCP discovery includes the merged read tool surface");
+            Check(!list.Any(t => t.Name is "read_ranges" or "read_comments" or "read_word" or "read_word_parts" or "read_word_outline" or "inspect_workbook" or "search_values" or "find_word_text" or "compare_ranges" or "compare_word"), "old per-format read tool names are gone, without aliases");
+            Check(!list.Any(t => t.Name is "open_read_session" or "close_read_session" or "close_native_session" or "clear_render_cache"), "removed session and cache tools are not advertised");
+            string rangeSchema = list.Single(t => t.Name == "read").JsonSchema.GetRawText();
             Check(rangeSchema.Contains("\"sheet\"") && rangeSchema.Contains("\"range\""), "discovered range schema declares explicit lowercase sheet/range properties");
             var arguments = new Dictionary<string, object?> { ["path"] = x, ["ranges"] = new[] { new { sheet = "Data", range = "A2:B3" }, new { sheet = "Shifted", range = "B4:D5" } }, ["pageSize"] = 2 };
-            var first = Result(await client.CallToolAsync("read_ranges", arguments));
-            string next = first.GetProperty("result").GetProperty("pagination").GetProperty("next").GetString()!;
+            var first = Result(await client.CallToolAsync("read", arguments));
+            string next = first.GetProperty("result").GetProperty("pagination").Next()!;
             arguments["continuation"] = next;
-            Check(Result(await client.CallToolAsync("read_ranges", arguments)).GetProperty("result").GetProperty("pagination").GetProperty("offset").GetInt32() == 2, "actual MCP object-array range schema and continuation");
+            Check(Result(await client.CallToolAsync("read", arguments)).GetProperty("result").GetProperty("pagination").GetProperty("offset").GetInt32() == 2, "actual MCP object-array range schema and continuation");
             Check(Items(await client.CallToolAsync("find_rows", new Dictionary<string, object?> { ["path"] = x, ["sheets"] = new[] { "Data", "Shifted" }, ["keyHeader"] = "Key", ["key"] = "CASE-001", ["columns"] = new[] { "Status", "Owner" } })).GetArrayLength() == 4, "actual MCP cross-sheet business-key lookup");
-            var word = Result(await client.CallToolAsync("read_word", new Dictionary<string, object?> { ["path"] = w }));
+            var word = Result(await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = w }));
             var image = await client.CallToolAsync("read_word_image", new Dictionary<string, object?> { ["path"] = w, ["relationshipId"] = "image1", ["expectedRevision"] = word.GetProperty("source").GetProperty("revision").GetString() });
             Check(image.IsError != true && image.Content.OfType<ImageContentBlock>().Single().MimeType == "image/png", "actual MCP embedded image retrieval");
-            var session = Result(await client.CallToolAsync("open_read_session", new Dictionary<string, object?> { ["path"] = x }));
-            arguments.Remove("continuation");
-            arguments["sessionId"] = session.GetProperty("sessionId").GetString();
-            Result(await client.CallToolAsync("read_ranges", arguments));
-            WriterBlocked(x, true);
+            await MergedToolsAsync(client, directory, x, w);
+            WriterBlocked(x, false);
         }
-        WriterBlocked(x, false);
-        Check(true, "MCP host shutdown disposes read session and source lock");
+        await ToolsetsAsync(directory, x);
     }
     static async Task BenchmarkAsync(string directory, FilePolicy policy)
     {
@@ -262,7 +231,7 @@ public static partial class ReadingVerification
         Fixture.Create(large, 100000);
         string path = Path.Combine(large, "synthetic.xlsx");
         using var tools = new Tools(policy);
-        double[] stateless = new double[5], reuse = new double[5];
+        double[] stateless = new double[5];
         RangeSelection[] range = [new("Data", "A99990:L99999")];
         long startHashes = SourceLease.HashPasses;
         var timer = Stopwatch.StartNew();
@@ -275,20 +244,7 @@ public static partial class ReadingVerification
             stateless[i] = timer.Elapsed.TotalMilliseconds;
         }
         long statelessHashes = SourceLease.HashPasses - startHashes;
-        timer.Restart();
-        var session = Result(tools.OpenReadSession(path));
-        double openMs = timer.Elapsed.TotalMilliseconds;
-        long heldHashes = SourceLease.HashPasses;
-        string id = session.GetProperty("sessionId").GetString()!;
-        for (int i = 0; i < reuse.Length; i++)
-        {
-            timer.Restart();
-            Result(tools.ReadRanges(path, range, 200, sessionId: id, format: "detailed", maxPageBytes: 220000));
-            reuse[i] = timer.Elapsed.TotalMilliseconds;
-        }
-        long reusedHashes = SourceLease.HashPasses - heldHashes;
-        Result(tools.CloseReadSession(id));
-        Check(statelessHashes == 12 && reusedHashes == 0, "measured stateless hashing versus locked-session reuse");
+        Check(statelessHashes == 12, "measured stateless hashing: two SHA256 passes per read");
         object report = new
         {
             fixture = new
@@ -296,16 +252,12 @@ public static partial class ReadingVerification
                 rows = 100000,
                 columns = 12,
                 bytes = new FileInfo(path).Length,
-                revision = session.GetProperty("source").GetProperty("revision").GetString()
+                revision = Result(tools.ReadRanges(path, range, 1)).GetProperty("source").GetProperty("revision").GetString()
             },
-            method = "Same process; OS cache not flushed; same reader/JIT already exercised by semantic tests; selected end rows parsed each call; no native cache or document parse cache; session holds source read lock",
+            method = "Same process; OS cache not flushed; same reader/JIT already exercised by semantic tests; selected end rows parsed each call; no native cache or document parse cache; read sessions removed, every read hashes before and after",
             firstLargeFixtureReadMs = first,
             statelessRangeMs = stateless,
-            sessionOpenMs = openMs,
-            sessionRangeMs = reuse,
             statelessHashPasses = statelessHashes,
-            sessionOpenHashPasses = 1,
-            sessionReadHashPasses = reusedHashes,
             sourcePreserved = "read-only; source hash identified in report",
             workingSetBytes = Process.GetCurrentProcess().WorkingSet64
         };

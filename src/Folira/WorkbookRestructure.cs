@@ -34,7 +34,7 @@ public static class WorkbookRestructure
     }
 
     static FoliraException Invalid(int index, string reason) =>
-        new("invalid_operation", $"Operation {index}: {reason}.", "Use the documented restructure_workbook operation schema; inspect_workbook lists sheet names.");
+        new("invalid_operation", $"Operation {index}: {reason}.", "Use the documented restructure_workbook operation schema; inspect lists sheet names.");
 
     static bool ValidSheetName(string? name) =>
         name is { Length: >= 1 and <= 31 }
@@ -225,8 +225,6 @@ public static class WorkbookRestructure
 
 public partial class Tools
 {
-    const string RestructurePreservation = "Native Excel save of a disposable copy: Excel adjusts formulas, defined names, tables, conditional formats, validation and chart references itself. The saved package XML may be normalized (shared strings, styles, part names, extension elements); there is no byte-level or general feature-preservation guarantee. A normalized package can contain structures outside edit_workbook's targeted-edit subset, which edit_workbook then refuses.";
-
     [McpServerTool(Name = "restructure_workbook", Title = "Restructure workbook",
         ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Apply ordered sheet, row, column, merge and AutoFit operations to an XLSX in native Excel on a "
@@ -246,9 +244,10 @@ public partial class Tools
             var restructure = JsonSerializer.SerializeToNode(native)!.AsObject();
             restructure.Remove("success");
             restructure.Remove("commandId");
-            result["calculation"] = "Native Excel CalculateFullRebuild before and after the operations; formula caches in the output are fresh internal results. External values are not refreshed.";
+            // Native Excel recalculated the copy before and after the operations; docs/TOOLS.md
+            // describes how its save normalizes the package.
+            result["calculation"] = "fresh";
             result["restructure"] = restructure;
-            result["preservation"] = RestructurePreservation;
             return result;
         }, progress);
 }

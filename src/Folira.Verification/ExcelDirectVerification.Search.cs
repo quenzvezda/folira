@@ -37,8 +37,8 @@ public static partial class ExcelDirectVerification
             "omitted sheets search every worksheet (hidden included) and per-sheet counts precede matches in worksheet order");
         Check(all.GetProperty("items").EnumerateArray().Single(i => i.TryGetProperty("address", out var a) && a.GetString() == "C4").GetProperty("cell").GetProperty("FormulaType").GetString() == "normal",
             "formula caches are searched and the cell keeps its formula metadata");
-        Check(Summaries(all)[0].GetProperty("matching").GetString()!.Contains("not recalculated") && all.GetProperty("limitations").EnumerateArray().Any(l => l.GetString()!.Contains("formula text are not searched")),
-            "value search states the stored/cached scope in summary and limitations");
+        Check(!Summaries(all)[0].TryGetProperty("matching", out _) && !all.TryGetProperty("limitations", out _) && ServerGuide.Instructions.Contains("reads never recalculate"),
+            "the stored/cached value scope is stated once in the server instructions, not repeated per response");
         var date = Search("2026-11-26", sheets: ["Orders"]);
         var dateMatch = date.GetProperty("items")[1];
         Check(Summaries(date)[0].GetProperty("matchCount").GetInt32() == 1 && dateMatch.GetProperty("address").GetString() == "D2" && dateMatch.GetProperty("matchedOn").GetString() == "interpretation",

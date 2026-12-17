@@ -19,8 +19,8 @@ public sealed partial class WordReader
         => (document.Root?.Element(W + "body") ?? throw new InvalidDataException("Word body missing")).Elements().Where(n => n.Name != W + "sectPr");
 
     /// <summary>
-    /// Every block in document order with its read_word locator, descending into table
-    /// cells with the same nesting bound as read_word.
+    /// Every block in document order with its read locator, descending into table
+    /// cells with the same nesting bound as read.
     /// </summary>
     static IEnumerable<(string Locator, XElement Node)> Walk(IEnumerable<XElement> nodes, string prefix, int depth = 0)
     {
@@ -49,7 +49,7 @@ public sealed partial class WordReader
         }
     }
 
-    /// <summary>Containers searched by find_word_text: the body, optionally related parts.</summary>
+    /// <summary>Containers searched by search: the body, optionally related parts.</summary>
     IEnumerable<(string Prefix, string Area, IEnumerable<XElement> Nodes)> SearchContainers(bool includeParts)
     {
         yield return (BodyPrefix, "body", BodyElements());
@@ -94,14 +94,12 @@ public sealed partial class WordReader
         yield return new
         {
             summary = true,
-            matching = ignoreCase ? "ordinal case-insensitive (simple case folding) within one paragraph's extracted text" : "exact ordinal within one paragraph's extracted text",
             matchCount = total,
             returnedMatches = matches.Count,
             maxMatches,
             matchesTruncated = total > matches.Count,
             searchedParagraphs = paragraphs,
-            unsupportedBlocksNotSearched = unsupported,
-            scope = includeParts ? "main body including table cells, then headers/footers/footnotes/endnotes/comments" : "main body including table cells"
+            unsupportedBlocksNotSearched = unsupported
         };
         foreach (var match in matches)
             yield return match;
@@ -162,8 +160,7 @@ public sealed partial class WordReader
             bodyBlocks = blocks,
             headingCount = headings.Count,
             maxLevel,
-            unresolvedStyleChains = styleProblems,
-            scope = "top-level main-body paragraphs; headings inside tables are not listed; use block with read_word startBlock"
+            unresolvedStyleChains = styleProblems
         };
         foreach (var heading in headings)
             yield return heading;
@@ -172,14 +169,9 @@ public sealed partial class WordReader
 
 public partial class Tools
 {
-    [McpServerTool(Name = "find_word_text", Title = "Find text in Word document",
-        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Search DOCX paragraph text and return paragraph locators with bounded context; editLocator names "
-        + "the block to pass to edit_word, and replace_word_text changes matches in place. match exact "
-        + "(default) or ignoreCase; matches never span paragraphs. scope=all adds headers, footers, notes "
-        + "and comments. The first item has the complete matchCount.")]
-    public CallToolResult FindWordText(string path, string query, [WordTextMatches] string match = "exact", int contextChars = 60, int maxMatches = 100, [WordScopes] string scope = "body", [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
-        => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
+    // The Word branch of the search tool (ReadTools.cs); not an MCP tool itself.
+    public CallToolResult FindWordText(string path, string query, [WordTextMatches] string match = "exact", int contextChars = 60, int maxMatches = 100, [WordScopes] string scope = "body", [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default)
+        => ReadPage(path, expectedRevision, continuation, pageSize, new
         {
             operation = "word-find",
             query,
@@ -187,7 +179,7 @@ public partial class Tools
             contextChars,
             maxMatches,
             scope
-        }, ["Searches extracted paragraph text: deleted revision text excluded, fields not evaluated, numbering labels not included", "Unsupported top-level blocks (for example content controls) are counted, not searched", "Offsets are UTF-16 positions in the paragraph text returned by read_word"], cancellationToken, p => WordSearchItems(p, query, match, contextChars, maxMatches, scope, cancellationToken));
+        }, cancellationToken, p => WordSearchItems(p, query, match, contextChars, maxMatches, scope, cancellationToken));
 
     static IEnumerable<object> WordSearchItems(string path, string query, string match, int contextChars, int maxMatches, string scope, CancellationToken ct)
     {
@@ -209,18 +201,13 @@ public partial class Tools
             yield return item;
     }
 
-    [McpServerTool(Name = "read_word_outline", Title = "Read Word outline",
-        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("List the headings of a DOCX main body with locator, block number (use as read_word startBlock), "
-        + "level, style and text. Use it to navigate a long document before reading blocks. Levels come "
-        + "from direct outline levels, then the paragraph style chain; maxLevel filters deeper headings. "
-        + "The first item summarizes counts.")]
-    public CallToolResult ReadWordOutline(string path, int maxLevel = 9, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, string? sessionId = null, CancellationToken cancellationToken = default)
-        => ReadPage(path, expectedRevision, sessionId, continuation, pageSize, new
+    // The Word branch of the inspect tool (ReadTools.cs); not an MCP tool itself.
+    public CallToolResult ReadWordOutline(string path, int maxLevel = 9, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default)
+        => ReadPage(path, expectedRevision, continuation, pageSize, new
         {
             operation = "word-outline",
             maxLevel
-        }, ["Headings from outline levels only; numbering labels and TOC fields are not evaluated", "Headings inside tables, content controls and related parts are not listed"], cancellationToken, p => OutlineItems(p, maxLevel, cancellationToken));
+        }, cancellationToken, p => OutlineItems(p, maxLevel, cancellationToken), inspect: true);
 
     static IEnumerable<object> OutlineItems(string path, int maxLevel, CancellationToken ct)
     {

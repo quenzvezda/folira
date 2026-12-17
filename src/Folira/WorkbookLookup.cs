@@ -67,7 +67,7 @@ public sealed partial class WorkbookReader
     // The original exact lookup stays on Find; this path serves explicit loose header/key
     // matching and additional AND filters. With exact modes and no filters it produces
     // the same items as Find (checked by excel-direct-test).
-    const string EmptyColumns = "columns must name 1..32 headers whose values to return; an empty list would return rows without values. Use read_ranges to read whole rows.";
+    const string EmptyColumns = "columns must name 1..32 headers whose values to return; an empty list would return rows without values. Use read to read whole rows.";
     public IEnumerable<object> FindMatching(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct,
         string keyType = "stored", string format = "compact", string headerMatch = "exact", string keyMatch = "exact", ColumnFilter[]? filters = null)
     {
@@ -77,8 +77,8 @@ public sealed partial class WorkbookReader
             throw new InputException("Lookup bounds: sheets 1..16 names, keyHeader 1..128 characters, key up to 64000 characters, columns 1..32 names of 1..128 characters.");
         if (keyType is not ("stored" or "date"))
             throw new InputException("keyType must be stored or date.");
-        if (format is not ("compact" or "detailed"))
-            throw new InputException("format must be compact or detailed.");
+        if (format is not ("compact" or "detailed" or "table"))
+            throw new InputException("format must be table, compact or detailed.");
         TextMatch.Validate(headerMatch, TextMatch.HeaderModes, "headerMatch");
         TextMatch.Validate(keyMatch, TextMatch.ValueModes, "keyMatch");
         if (keyType == "date" && keyMatch != "exact")
@@ -152,19 +152,7 @@ public sealed partial class WorkbookReader
             {
                 if (!RowMatches(row.Cells))
                     continue;
-                var values = outputColumns.Select(header =>
-                {
-                    int column = ColumnOf(header);
-                    var cell = row.Cells.SingleOrDefault(c => Address(c.Address).Col == column) ?? Blank(Column(column) + row.Row);
-                    return new { header, cell = format == "compact" ? (object)CompactCell(cell) : cell };
-                }).ToArray();
-                yield return new
-                {
-                    sheet,
-                    row = row.Row,
-                    locator = Sheet(sheet).Part + "#row:" + row.Row,
-                    values
-                };
+                yield return LookupRow(sheet, row.Row, row.Cells, outputColumns.Select(header => (header, ColumnOf(header))), format);
             }
         }
     }
@@ -218,7 +206,6 @@ public sealed partial class WorkbookReader
                 status,
                 headerRow,
                 matchCount = matches,
-                matching = keyType == "stored" ? "exact ordinal decoded stored/cached values; not displayed text" : "whole calendar day from supported stored/cache date interpretations or timezone-free ISO date cells; no timezone conversion; formula caches may be stale",
                 summary = true
             };
         return new

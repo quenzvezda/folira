@@ -10,6 +10,7 @@ param(
     [ValidateRange(1, [long]::MaxValue)][long]$MaxSourceBytes,
     [ValidateSet('dogfood','strict')][string]$ReportPrivacy,
     [switch]$NoReports,
+    [ValidateSet('read','write','native','render','support')][string[]]$Toolsets,
     [string]$ProjectDirectory,
     [string]$ClaudeExecutable
 )
@@ -38,6 +39,8 @@ if ($PSBoundParameters.ContainsKey('MaxSourceBytes')) {
 }
 if ($NoReports) { $serverArgs.Add('--no-reports') }
 if ($PSBoundParameters.ContainsKey('ReportPrivacy')) { $serverArgs.Add('--report-privacy'); $serverArgs.Add($ReportPrivacy) }
+# Tool sets the server lists; omitted means all. folira.exe config below validates the value.
+if ($PSBoundParameters.ContainsKey('Toolsets')) { $serverArgs.Add('--toolsets'); $serverArgs.Add(($Toolsets | Select-Object -Unique) -join ',') }
 $config = [ordered]@{ type='stdio'; command=$Executable; args=$serverArgs.ToArray() }
 $descriptor = [pscustomobject]@{ server='folira'; scope=$Scope; workingDirectory=$workDirectory; configuration=$config; lifecycle='one stdio process per client/session; user scope shares registration, not a server process' }
 if (-not $PSCmdlet.ShouldProcess("Claude Code $Scope registration", 'Add or update only the folira MCP entry')) { $descriptor; return }

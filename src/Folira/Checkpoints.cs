@@ -208,7 +208,7 @@ public partial class Tools
                 File.Copy(source!, output, false);
                 return Task.CompletedTask;
             });
-            return new { restore = result, checkpoint = new { path = checkpoint, retention = "retained; restore copies the checkpoint and never moves or deletes it" } };
+            return new { restore = result, checkpoint = new { path = checkpoint } };
         });
 
     [McpServerTool(Name = "delete_checkpoint", Title = "Delete checkpoint",

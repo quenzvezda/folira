@@ -39,7 +39,9 @@ public static class NativeCompactVerification
         Check(compact["native"]!["items"]!.AsArray().Count == 192 && filtered["native"]!["items"]!.AsArray().Count == 37, "native compact preserves coordinates and skip retains zero false empty error uncached formula");
         var ci = compact["native"]!["items"]!.AsArray();
         Check(ci[0]!["nativeValue"]!.GetValue<double>() == 0 && !ci[1]!["nativeValue"]!.GetValue<bool>() && ci[2]!["nativeValue"]!.GetValue<string>() == "" && ci[3]!["nativeValue"]!["error"]!.GetValue<string>() == "#DIV/0!" && ci[4]!["formula"]!.GetValue<string>() == "=1+1", "native value types/formula remain exact");
-        Check(ci[0]!["display"]!["text"]!.GetValue<string>() == "#######" && compact["native"]!["schema"]!["columnWidths"]!["A"]!.GetValue<double>() == 9.14 && compact["native"]!["schema"]!["rowHeights"]!["1"]!.GetValue<int>() == 15, "native literal display and shared dimensions preserved");
+        Check(ci[0]!["display"]!["text"]!.GetValue<string>() == "#######" && compact["native"]!["columnWidths"]!["A"]!.GetValue<double>() == 9.14 && compact["native"]!["rowHeights"]!["1"]!.GetValue<int>() == 15, "native literal display and shared dimensions preserved");
+        Check(compact["native"]!["schema"] is null && compact["native"]!["limitations"] is null && compact["target"] is null && detailed["native"]!["items"]!.AsArray().All(i => i!["semantics"] is null && i["display"]!["colorEncoding"] is null),
+            "native output carries no static schema legend, limitations, request echo or per-cell semantics text");
         foreach (var item in ci)
         {
             var address = item!["address"]!.GetValue<string>(); var original = detailed["native"]!["items"]!.AsArray().Single(x => x!["address"]!.GetValue<string>() == address)!;
@@ -57,7 +59,7 @@ public static class NativeCompactVerification
         do
         {
             var p = Project(bytes: 4096, next: cursor); var ni = p["native"]!["items"]!.AsArray(); var pagination = p["native"]!["pagination"]!;
-            Check(Encoding.UTF8.GetByteCount(ni.ToJsonString(Contract.OutputJson)) == pagination["itemJsonBytes"]!.GetValue<int>() && pagination["itemJsonBytes"]!.GetValue<int>() <= 4096, "native actual array byte bounds");
+            Check(Encoding.UTF8.GetByteCount(ni.ToJsonString(Contract.OutputJson)) <= 4096 && pagination["itemJsonBytes"] is null, "native actual array byte bounds");
             addresses.AddRange(ni.Select(x => x!["address"]!.GetValue<string>())); cursor = pagination["next"]?.GetValue<string>(); pageCount++;
         } while (cursor is not null);
         Check(addresses.Count == 192 && addresses.Distinct().Count() == 192 && pageCount > 1, "native byte pages recover each address once");
@@ -104,24 +106,27 @@ public static class NativeCompactVerification
         await using var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira native compact", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "0" }, ShutdownTimeout = TimeSpan.FromSeconds(20) }));
         var args = new Dictionary<string, object?> { ["path"] = source, ["sheet"] = "Data", ["range"] = "A1:D5", ["appearance"] = true, ["pageSize"] = 5 };
         var first = Data(await client.CallToolAsync("read_native_range", args));
-        Check(first.GetProperty("native").GetProperty("responseFormat").GetString() == "compact", "live SDK native default compact");
+        Check(!first.GetProperty("native").GetProperty("items")[0].TryGetProperty("sheet", out _) && first.GetProperty("calculation").GetString() == "stored", "live SDK native default compact, marked as not recalculated");
         var owner = JsonSerializer.Deserialize<OwnedIdentity>(first.GetProperty("native").GetProperty("officeIdentity").GetRawText())!;
-        string firstCursor = first.GetProperty("native").GetProperty("pagination").GetProperty("next").GetString()!;
+        string firstCursor = first.GetProperty("native").GetProperty("pagination").Next()!;
         string observationId = first.GetProperty("native").GetProperty("observation").GetProperty("id").GetString()!;
-        Data(await client.CallToolAsync("close_native_session", new Dictionary<string, object?>()));
-        Check(owner.Exited(), "original Excel owner exited before requesting any continuation");
+        // close_native_session was removed: wait for the server's own idle cleanup instead.
+        var idle = System.Diagnostics.Stopwatch.StartNew();
+        while (idle.Elapsed < TimeSpan.FromSeconds(60) && (!owner.Exited() || Data(await client.CallToolAsync("capabilities", new Dictionary<string, object?>())).GetProperty("nativeExcel").GetProperty("running").GetBoolean()))
+            await Task.Delay(500);
+        Check(owner.Exited(), "original Excel owner exited by idle cleanup before requesting any continuation");
         var addresses = new List<string>(); JsonElement data = first;
         while (true)
         {
             addresses.AddRange(data.GetProperty("native").GetProperty("items").EnumerateArray().Select(i => i.GetProperty("address").GetString()!));
-            string? next = data.GetProperty("native").GetProperty("pagination").GetProperty("next").GetString(); if (next is null) break;
+            string? next = data.GetProperty("native").GetProperty("pagination").Next(); if (next is null) break;
             args["continuation"] = next; data = Data(await client.CallToolAsync("read_native_range", args));
             var observation = data.GetProperty("native").GetProperty("observation");
             Check(observation.GetProperty("reused").GetBoolean() && observation.GetProperty("id").GetString() == observationId, "live page reuses the exact original observation");
         }
         Check(addresses.Count == 20 && addresses.Distinct().Count() == 20, "live SDK native continuation covers requested rectangle");
         var caps = Data(await client.CallToolAsync("capabilities", new Dictionary<string, object?>()));
-        Check(!caps.GetProperty("nativeExcel").GetProperty("running").GetBoolean(), "continuations did not restart Excel after explicit close");
+        Check(!caps.GetProperty("nativeExcel").GetProperty("running").GetBoolean(), "continuations did not restart Excel after idle cleanup");
         args["continuation"] = Guid.NewGuid().ToString("N") + firstCursor[32..];
         var tampered = await client.CallToolAsync("read_native_range", args);
         using (var envelope = JsonDocument.Parse(tampered.Content.OfType<TextContentBlock>().First().Text))
@@ -131,7 +136,7 @@ public static class NativeCompactVerification
         args["path"] = changedSource;
         args.Remove("continuation");
         var changing = Data(await client.CallToolAsync("read_native_range", args));
-        args["continuation"] = changing.GetProperty("native").GetProperty("pagination").GetProperty("next").GetString();
+        args["continuation"] = changing.GetProperty("native").GetProperty("pagination").Next();
         await File.AppendAllTextAsync(changedSource, "changed");
         var stale = await client.CallToolAsync("read_native_range", args);
         using (var envelope = JsonDocument.Parse(stale.Content.OfType<TextContentBlock>().First().Text))
@@ -140,9 +145,11 @@ public static class NativeCompactVerification
         args.Remove("continuation"); args["format"] = "detailed"; args["pageSize"] = 200; args["maxPageBytes"] = 220000;
         var detail = Data(await client.CallToolAsync("read_native_range", args));
         Check(detail.GetProperty("native").GetProperty("items")[0].GetProperty("display").TryGetProperty("columnWidth", out _), "live detailed mode preserves full appearance");
-        Data(await client.CallToolAsync("close_native_session", new Dictionary<string, object?>()));
         var finalOwner = JsonSerializer.Deserialize<OwnedIdentity>(detail.GetProperty("native").GetProperty("officeIdentity").GetRawText())!;
-        Check(finalOwner.Exited(), "live native output exact owner exited after close");
+        await client.DisposeAsync();
+        var exit = System.Diagnostics.Stopwatch.StartNew();
+        while (!finalOwner.Exited() && exit.Elapsed < TimeSpan.FromSeconds(30)) await Task.Delay(250);
+        Check(finalOwner.Exited(), "live native output exact owner exited when the server shut down");
         Check(SHA256.HashData(File.ReadAllBytes(source)).SequenceEqual(originalHash), "live native compact reads preserve source bytes");
     }
 }

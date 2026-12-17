@@ -151,7 +151,12 @@ public sealed class DocumentWrites(FilePolicy policy, NativeExcel native) : IDis
             using (var final = policy.OpenSource(destination, revision)) final.Verify();
             ct.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(disposed, this);
-            return new { source = source is null ? null : new { path = source, revision = sourceRevision }, output = new { path = destination, revision }, checkpoint = checkpoint is null ? null : new { path = checkpoint, revision = expectedRevision, retention = "retained until explicitly deleted by the user; ordinary document tools can read/copy it" }, publication = same ? "exclusive handle-bound checkpoint rename, then nonoverwrite publication; brief path gap, no atomic compare-and-swap claim" : "verified staged file, nonoverwrite publication", calculation = extension == ".xlsx" ? "When formulas exist: successful native full recalculation followed by verified scalar cache transplantation into the original supported package; external values are not refreshed" : null };
+            // Publication and calculation rules are the same for every write: docs/TOOLS.md.
+            var result = new Dictionary<string, object?>();
+            if (source is not null) result["source"] = new { revision = sourceRevision };
+            result["output"] = new { path = destination, revision };
+            if (checkpoint is not null) result["checkpoint"] = new { path = checkpoint, revision = expectedRevision };
+            return result;
         }
         catch (Exception e) when (checkpointed || committed)
         {
@@ -226,7 +231,7 @@ public partial class Tools
         => WriteGuard(() => Writes.Write(outputPath, ".docx", templatePath, expectedTemplateRevision, false, cancellationToken, (source, output) => { PackageWriter.Word(policy, source, output, document, null); return Task.CompletedTask; }));
     [McpServerTool(Name = "edit_word", Title = "Edit Word document",
         ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Edit DOCX body blocks by read_word locator, including table cells (.../row/R/cell/C replaces a whole cell). action replace (default), delete, insertBefore/insertAfter (blocks); locators address the source revision. expectedRevision+outputPath required; overwrite=true keeps a checkpoint. Untargeted content preserved; unsafe targets refused.")]
+    [Description("Edit DOCX body blocks by read locator, including table cells (.../row/R/cell/C replaces a whole cell). action replace (default), delete, insertBefore/insertAfter (blocks); locators address the source revision. expectedRevision+outputPath required; overwrite=true keeps a checkpoint. Untargeted content preserved; unsafe targets refused.")]
     public Task<CallToolResult> EditWord(string path, string outputPath, string expectedRevision, WordEdit[] edits, bool overwrite = false, CancellationToken cancellationToken = default)
         => WriteGuard(() => Writes.Write(outputPath, ".docx", path, expectedRevision, overwrite, cancellationToken, (source, output) => { PackageWriter.Word(policy, source, output, null, edits); return Task.CompletedTask; }));
 }

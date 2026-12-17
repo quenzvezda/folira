@@ -61,13 +61,13 @@ public static class DateLookupVerification
         string p = Path.Combine(directory, "dates1900.xlsx"), p4 = Path.Combine(directory, "dates1904.xlsx");
         Fixture(p, false); Fixture(p4, true); string before = Hash(p), before4 = Hash(p4);
         using var tools = new Tools(new FilePolicy([directory]));
-        JsonElement Find(string path, string key = "2026-11-26", string[]? sheets = null, int? header = null, string keyType = "date") => Items(tools.FindRows(path, sheets ?? ["Data"], "Date", key, ["Label"], headerRow: header, keyType: keyType));
+        JsonElement Find(string path, string key = "2026-11-26", string[]? sheets = null, int? header = null, string keyType = "date") => Items(tools.FindRows(path, sheets ?? ["Data"], "Date", key, ["Label"], headerRow: header, keyType: keyType).Result);
         foreach (string path in new[] { p, p4 })
         {
             var items = Find(path); var summary = items[0];
             Check(summary.GetProperty("status").GetString() == "duplicate_key" && summary.GetProperty("matchCount").GetInt32() == 5, "typed dates count all five supported matches before pagination: " + Path.GetFileName(path));
             Check(items.EnumerateArray().Skip(1).Select(i => i.GetProperty("row").GetInt32()).SequenceEqual([2, 3, 6, 7, 13]), "serial/fraction/local-ISO/cached-formula match; text/numeric/time/duration/unsupported/uncached/timezone cells excluded");
-            Check(summary.GetProperty("matching").GetString()!.Contains("formula caches may be stale"), "date lookup reports cache freshness semantics");
+            Check(!summary.TryGetProperty("matching", out _) && ServerGuide.Instructions.Contains("formula results can be stale"), "cache freshness is stated once in the server instructions, not per lookup");
         }
         var priorCulture = CultureInfo.CurrentCulture;
         try
@@ -85,8 +85,8 @@ public static class DateLookupVerification
         Check(Find(p, sheets: ["Ambiguous"], header: 3)[0].GetProperty("matchCount").GetInt32() == 1, "explicit header resolves date lookup ambiguity");
         Check(Find(p, sheets: ["DuplicateHeader"], header: 1)[0].GetProperty("status").GetString() == "ambiguous_header", "date lookup preserves duplicate header refusal");
         foreach (string invalid in new[] { "1900-02-29", "2026-02-30", "2026-1-26", "26-Nov-2026", "2026-11-26T00:00:00", " 2026-11-26", "2026-11-26Z" })
-            Error(tools.FindRows(p, ["Data"], "Date", invalid, ["Label"], keyType: "date"), "invalid_input");
-        Error(tools.FindRows(p, ["Data"], "Date", "2026-11-26", ["Label"], keyType: "Date"), "invalid_input");
+            Error(tools.FindRows(p, ["Data"], "Date", invalid, ["Label"], keyType: "date").Result, "invalid_input");
+        Error(tools.FindRows(p, ["Data"], "Date", "2026-11-26", ["Label"], keyType: "Date").Result, "invalid_input");
         var start = Office.StartInfo("serve", "--root", directory);
         await using (var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira typed date verification", Command = start.FileName, Arguments = start.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) })))
         {
@@ -94,20 +94,27 @@ public static class DateLookupVerification
             var args = new Dictionary<string, object?> { ["path"] = p, ["sheets"] = new[] { "Data" }, ["keyHeader"] = "Date", ["key"] = "2026-11-26", ["columns"] = new[] { "Label" }, ["keyType"] = "date", ["pageSize"] = 2 };
             var first = Data(await client.CallToolAsync("find_rows", args));
             var fullArgs = new Dictionary<string, object?>(args) { ["columns"] = new[] { "Date", "Label" } };
+            var table = Data(await client.CallToolAsync("find_rows", fullArgs)).GetProperty("result");
+            fullArgs["format"] = "compact";
             var compact = Data(await client.CallToolAsync("find_rows", fullArgs)).GetProperty("result");
             fullArgs["format"] = "detailed";
             var detailed = Data(await client.CallToolAsync("find_rows", fullArgs)).GetProperty("result");
             var compactRow = compact.GetProperty("items")[1];
             var detailedRow = detailed.GetProperty("items")[1];
-            Check(compact.GetProperty("metadata").GetProperty("format").GetString() == "compact" &&
-                compactRow.GetProperty("locator").GetString() == detailedRow.GetProperty("locator").GetString(), "SDK compact lookup default preserves the matched row locator");
+            Check(compactRow.GetProperty("locator").GetString() == detailedRow.GetProperty("locator").GetString(), "SDK compact lookup preserves the matched row locator");
             var compactDate = compactRow.GetProperty("values")[0].GetProperty("cell");
             var detailedDate = detailedRow.GetProperty("values")[0].GetProperty("cell");
             Check(compactDate.GetProperty("Interpretation").GetString() == detailedDate.GetProperty("Interpretation").GetString() &&
                 compactDate.GetProperty("Value").GetString() == detailedDate.GetProperty("Value").GetString() &&
                 !compactDate.TryGetProperty("Semantics", out _) && detailedDate.TryGetProperty("Semantics", out _) &&
-                compact.GetProperty("pagination").GetProperty("itemJsonBytes").GetInt32() < detailed.GetProperty("pagination").GetProperty("itemJsonBytes").GetInt32(), "compact SDK search keeps the typed date and reduces item bytes");
-            string cursor = first.GetProperty("result").GetProperty("pagination").GetProperty("next").GetString()!;
+                compact.GetProperty("items").GetRawText().Length < detailed.GetProperty("items").GetRawText().Length, "compact SDK search keeps the typed date and reduces item bytes");
+            var tableRow = table.GetProperty("items")[1];
+            var tableNote = tableRow.GetProperty("notes").GetProperty("Date");
+            Check(tableRow.GetProperty("row").GetInt32() == detailedRow.GetProperty("row").GetInt32() && tableRow.GetProperty("values").GetProperty("Date").GetString() == detailedDate.GetProperty("Interpretation").GetString() &&
+                tableNote.GetProperty("Value").GetString() == detailedDate.GetProperty("Value").GetString() && tableNote.GetProperty("InterpretationStatus").GetString() == detailedDate.GetProperty("InterpretationStatus").GetString() &&
+                tableRow.GetProperty("values").GetProperty("Label").ValueKind == JsonValueKind.String && table.GetProperty("items").GetRawText().Length < compact.GetProperty("items").GetRawText().Length,
+                "SDK find_rows defaults to table: the date shows its interpretation, the note keeps the stored serial and interpretation status, and items are smaller than compact");
+            string cursor = first.GetProperty("result").GetProperty("pagination").Next()!;
             Error(await client.CallToolAsync("find_rows", new Dictionary<string, object?>(args) { ["continuation"] = cursor, ["format"] = "detailed" }), "invalid_cursor");
             var changed = new Dictionary<string, object?>(args) { ["continuation"] = cursor, ["keyType"] = "stored" };
             Error(await client.CallToolAsync("find_rows", changed), "invalid_cursor");
@@ -120,13 +127,13 @@ public static class DateLookupVerification
                 args["continuation"] = next;
                 var page = Data(await client.CallToolAsync("find_rows", args)).GetProperty("result");
                 rows.AddRange(page.GetProperty("items").EnumerateArray().Where(i => i.TryGetProperty("row", out _)).Select(i => i.GetProperty("row").GetInt32()));
-                next = page.GetProperty("pagination").GetProperty("next").GetString();
+                next = page.GetProperty("pagination").Next();
             } while (next is not null);
             Check(rows.SequenceEqual([2, 3, 6, 7, 13]), "SDK pagination returns every typed-date match exactly once");
             args.Remove("continuation"); args["expectedRevision"] = "sha256:stale";
             Error(await client.CallToolAsync("find_rows", args), "stale_revision");
             args.Remove("expectedRevision"); string changing = Path.Combine(directory, "changing.xlsx"); File.Copy(p, changing); args["path"] = changing;
-            var changingPage = Data(await client.CallToolAsync("find_rows", args)); args["continuation"] = changingPage.GetProperty("result").GetProperty("pagination").GetProperty("next").GetString();
+            var changingPage = Data(await client.CallToolAsync("find_rows", args)); args["continuation"] = changingPage.GetProperty("result").GetProperty("pagination").Next();
             using (var zip = ZipFile.Open(changing, ZipArchiveMode.Update)) { using var reader = new StreamReader(zip.GetEntry("xl/worksheets/sheet1.xml")!.Open()); string xml = reader.ReadToEnd(); reader.Dispose(); ReadingFixtures.Put(zip, "xl/worksheets/sheet1.xml", xml.Replace(">Serial<", ">Changed<")); }
             Error(await client.CallToolAsync("find_rows", args), "stale_revision");
         }

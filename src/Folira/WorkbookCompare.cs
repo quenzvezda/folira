@@ -1,6 +1,6 @@
 namespace Folira;
 
-// compare_ranges in formula mode compares the effective formula of each cell: stored text
+// compare in formula mode compares the effective formula of each cell: stored text
 // for normal formulas and shared masters, the derived text for shared followers. A filled
 // down group therefore equals the same formulas stored individually. Followers that cannot
 // be derived, and array/data-table formulas, keep the stored metadata comparison.
@@ -30,9 +30,9 @@ public sealed partial class WorkbookReader
 
     static object FormulaDifference(WorkbookReader left, RangeSelection a, string leftAddress, StoredCell leftCell, WorkbookReader right, RangeSelection b, string rightAddress, StoredCell rightCell) => new
     {
-        left = new { sheet = a.Sheet, address = leftAddress, locator = left.Sheet(a.Sheet).Part + "#" + leftAddress, cell = leftCell },
-        right = new { sheet = b.Sheet, address = rightAddress, locator = right.Sheet(b.Sheet).Part + "#" + rightAddress, cell = rightCell },
+        left = new { sheet = a.Sheet, address = leftAddress, locator = left.Sheet(a.Sheet!).Part + "#" + leftAddress, cell = leftCell },
+        right = new { sheet = b.Sheet, address = rightAddress, locator = right.Sheet(b.Sheet!).Part + "#" + rightAddress, cell = rightCell },
         mode = "formula",
-        comparedFormulas = new { left = ComparedFormula(leftCell), right = ComparedFormula(rightCell), semantics = "effective formula text; derived=true marks a shared follower's formula translated from its master, not stored text" }
+        comparedFormulas = new { left = ComparedFormula(leftCell), right = ComparedFormula(rightCell) }
     };
 }
