@@ -33,7 +33,7 @@ public static class Contract
             : extension is ".xls" or ".xlsm" or ".xlsb"
             ? "Reading .xlsm, .xls and .xlsb files is supported by inspect, read, search, find_rows and compare. To change, render or recalculate the data, save it in Excel as an Excel Workbook (.xlsx) and use that copy."
             : extension is ".doc" or ".docm"
-            ? "Reading .docm and .doc files is supported by inspect, read, search, compare and read_word_image. To change or render the document, save it in Word as a Word Document (.docx) and use that copy."
+            ? "Reading .docm and .doc files is supported by inspect, read, search, compare, read_word_image and export_word_markdown. To change or render the document, save it in Word as a Word Document (.docx) and use that copy."
             : extension is ".htm" or ".html"
             ? "Open it in Excel and save it as an Excel Workbook (.xlsx), then retry; files exported as .xls are often HTML tables."
             : extension is ".rtf" or ".odt"
@@ -51,7 +51,7 @@ public static class Contract
     internal static void CheckSourceSize(long length, long limit)
     {
         if (length > limit)
-            throw new FoliraException("invalid_document", FormattableString.Invariant($"File exceeds the configured limit of {limit} bytes."), "Use a smaller file or raise --max-source-bytes in the MCP server launch arguments.");
+            throw new FoliraException("source_limit", FormattableString.Invariant($"File exceeds the configured limit of {limit} bytes."), "Use a smaller file or raise --max-source-bytes in the MCP server launch arguments; capabilities shows limits.sourceBytes.");
     }
     public static CallToolResult Result(string requestId, object? data = null, Exception? error = null, ImageContentBlock? image = null)
     {

@@ -121,7 +121,7 @@ public static class ReportKinds
         "unsupported_container", "password_protected", "conversion_refused", "unsupported_format", "unsupported_edit", "unsupported_native_content", "unsupported_path_formula",
         "unsupported_relative_link", "unsupported_structure", "unsupported_volume", "external_relationship",
         "reparse_point", "offline_file", "file_busy", "sheet_not_visible",
-        "selection_limit", "item_limit", "output_limit", "scan_limit", "part_limit", "image_limit",
+        "selection_limit", "item_limit", "output_limit", "scan_limit", "part_limit", "source_limit", "image_limit",
         "image_dimensions", "pdf_limit", "render_cache_limit", "invalid_document", "invalid_pdf",
         "unexpected_page_count", "date_serial_out_of_range",
         "backend_unavailable", "office_busy", "native_busy", "activation_failed", "native_failed", "native_timeout",

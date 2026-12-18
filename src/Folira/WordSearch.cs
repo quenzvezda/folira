@@ -114,20 +114,22 @@ public sealed partial class WordReader
         if (end < text.Length && char.IsLowSurrogate(text[end]))
             end++;
         int slash = locator.IndexOf("/row/", StringComparison.Ordinal);
-        return new
+        // editLocator stays null outside the body (documented); headingLevel is omitted for paragraphs.
+        var found = new Dictionary<string, object?>
         {
-            locator,
-            area,
-            editLocator = area == "body" ? slash < 0 ? locator : locator[..slash] : null,
-            blockType = level is null ? "paragraph" : "heading",
-            headingLevel = level + 1,
-            offset = at,
-            length,
-            textLength = text.Length,
-            before = text[start..at],
-            match = text.Substring(at, length),
-            after = text[(at + length)..end]
+            ["locator"] = locator,
+            ["area"] = area,
+            ["editLocator"] = area == "body" ? slash < 0 ? locator : locator[..slash] : null,
+            ["blockType"] = level is null ? "paragraph" : "heading"
         };
+        if (level is not null) found["headingLevel"] = level + 1;
+        found["offset"] = at;
+        found["length"] = length;
+        found["textLength"] = text.Length;
+        found["before"] = text[start..at];
+        found["match"] = text.Substring(at, length);
+        found["after"] = text[(at + length)..end];
+        return found;
     }
 
     public IEnumerable<object> HeadingOutline(int maxLevel, CancellationToken ct)
@@ -145,14 +147,15 @@ public sealed partial class WordReader
                 styleProblems++;
             if (level is null || level + 1 > maxLevel)
                 continue;
-            headings.Add(new
+            var heading = new Dictionary<string, object?>
             {
-                locator = BodyPrefix + blocks,
-                block = blocks,
-                level = level + 1,
-                styleId = (string?)node.Element(W + "pPr")?.Element(W + "pStyle")?.Attribute(W + "val"),
-                text = ParagraphText(node)
-            });
+                ["locator"] = BodyPrefix + blocks,
+                ["block"] = blocks,
+                ["level"] = level + 1
+            };
+            if ((string?)node.Element(W + "pPr")?.Element(W + "pStyle")?.Attribute(W + "val") is { } styleId) heading["styleId"] = styleId;
+            heading["text"] = ParagraphText(node);
+            headings.Add(heading);
         }
         yield return new
         {

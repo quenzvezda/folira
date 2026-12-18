@@ -21,11 +21,18 @@ public sealed partial class WorkbookReader
     {
         if (cell.FormulaType is null)
             return null;
+        // text stays (null: no formula text available); status is omitted when there is none.
+        var compared = new Dictionary<string, object?>();
         if (cell.FormulaType == "shared" && cell.FormulaReference is null)
-            return cell.DerivedFormula is null
-                ? new { text = (string?)null, derived = false, status = cell.DerivedFormulaStatus }
-                : new { text = (string?)cell.DerivedFormula, derived = true, status = cell.DerivedFormulaStatus };
-        return new { text = (string?)cell.Formula, derived = false, status = (string?)null };
+        {
+            compared["text"] = cell.DerivedFormula;
+            compared["derived"] = cell.DerivedFormula is not null;
+            if (cell.DerivedFormulaStatus is not null) compared["status"] = cell.DerivedFormulaStatus;
+            return compared;
+        }
+        compared["text"] = cell.Formula;
+        compared["derived"] = false;
+        return compared;
     }
 
     static object FormulaDifference(WorkbookReader left, RangeSelection a, string leftAddress, StoredCell leftCell, WorkbookReader right, RangeSelection b, string rightAddress, StoredCell rightCell) => new

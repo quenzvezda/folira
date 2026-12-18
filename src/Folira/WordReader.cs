@@ -125,16 +125,17 @@ public sealed partial class WordReader : IDisposable
                 throw Unsupported("One paragraph has more than 32 drawing images.");
             var images = node.Descendants(A + "blip").Select((e, i) => Image(e, locator + "/image/" + (i + 1))).ToArray();
             var unsupported = node.Descendants().Where(e => e.Name.LocalName is "object" or "pict" or "fldChar" or "instrText" or "del" or "ins" or "smartTag" or "txbxContent" or "sdt").Select(e => e.Name.LocalName).Distinct();
-            var paragraph = new
+            // headingLevel and styleId are omitted when the paragraph has none.
+            var paragraph = new Dictionary<string, object?>
             {
-                locator,
-                type = outline is not null ? "heading" : "paragraph",
-                headingLevel = outline + 1,
-                styleId = style,
-                text = ParagraphText(node),
-                images,
-                unsupported = (styleProblem is null ? unsupported : unsupported.Append(styleProblem)).ToArray()
+                ["locator"] = locator,
+                ["type"] = outline is not null ? "heading" : "paragraph"
             };
+            if (outline is not null) paragraph["headingLevel"] = outline + 1;
+            if (style is not null) paragraph["styleId"] = style;
+            paragraph["text"] = ParagraphText(node);
+            paragraph["images"] = images;
+            paragraph["unsupported"] = (styleProblem is null ? unsupported : unsupported.Append(styleProblem)).ToArray();
             object result = IncludeRuns ? WithRuns(paragraph, node) : paragraph;
             return IncludeRevisions ? WithRevisions(result, node, locator) : result;
         }
@@ -153,13 +154,14 @@ public sealed partial class WordReader : IDisposable
                     if (++cells > 10000)
                         throw Unsupported("A Word table exceeds 10000 cells.");
                     string loc = locator + "/row/" + (ri + 1) + "/cell/" + (ci + 1);
-                    return new
+                    var cell = new Dictionary<string, object?>
                     {
-                        locator = loc,
-                        gridSpan = (int?)tc.Element(W + "tcPr")?.Element(W + "gridSpan")?.Attribute(W + "val") ?? 1,
-                        verticalMerge = tc.Element(W + "tcPr")?.Element(W + "vMerge") is { } merge ? (string?)merge.Attribute(W + "val") ?? "continue" : null,
-                        blocks = tc.Elements().Where(n => n.Name != W + "tcPr").Select((n, i) => Block(n, loc + "/block/" + (i + 1), depth + 1)).ToArray()
+                        ["locator"] = loc,
+                        ["gridSpan"] = (int?)tc.Element(W + "tcPr")?.Element(W + "gridSpan")?.Attribute(W + "val") ?? 1
                     };
+                    if (tc.Element(W + "tcPr")?.Element(W + "vMerge") is { } merge) cell["verticalMerge"] = (string?)merge.Attribute(W + "val") ?? "continue";
+                    cell["blocks"] = tc.Elements().Where(n => n.Name != W + "tcPr").Select((n, i) => Block(n, loc + "/block/" + (i + 1), depth + 1)).ToArray();
+                    return cell;
                 }).ToArray()
                 };
             }).ToArray();

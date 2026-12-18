@@ -232,5 +232,32 @@ public static class CompactReadingVerification
         Check(root.GetProperty("data").GetProperty("result").GetProperty("pagination").EnumerateObject().Select(p => p.Name).SequenceEqual(["returned", "hasMore"]),
             "a complete page reports only returned and hasMore");
         Check(text.Length > 0 && !text.Contains("limitations") && !text.Contains("byteScope") && !text.Contains("Semantics"), "range responses carry no static prose");
+
+        // Metadata and summary fields without a value are omitted, not sent as null.
+        static string? NullProperty(JsonElement element, string path = "")
+        {
+            if (element.ValueKind == JsonValueKind.Object)
+                foreach (var property in element.EnumerateObject())
+                {
+                    string where = path + "/" + property.Name;
+                    if (property.Value.ValueKind == JsonValueKind.Null) return where;
+                    if (NullProperty(property.Value, where) is { } found) return found;
+                }
+            else if (element.ValueKind == JsonValueKind.Array)
+                foreach (var item in element.EnumerateArray())
+                    if (NullProperty(item, path) is { } found) return found;
+            return null;
+        }
+        var noMatch = Page(await client.CallToolAsync("search", new Dictionary<string, object?> { ["path"] = source, ["query"] = "no-such-text-in-this-workbook" }));
+        var noMatchItems = noMatch.GetProperty("items");
+        Check(noMatchItems.GetArrayLength() >= 1 && noMatchItems.EnumerateArray().All(i => i.TryGetProperty("summary", out _) && i.GetProperty("matchCount").GetInt32() == 0) && NullProperty(noMatch) is null,
+            "a workbook search without a match carries no null-valued property (reason and headerRow are omitted): " + (NullProperty(noMatch) ?? "none"));
+        string? sample = page.GetProperty("items")[0].GetProperty("values")[0] is { ValueKind: not JsonValueKind.Null } cellValue ? cellValue.ToString() : null;
+        if (sample is { Length: > 0 })
+        {
+            var hit = Page(await client.CallToolAsync("search", new Dictionary<string, object?> { ["path"] = source, ["query"] = sample }));
+            Check(hit.GetProperty("items").EnumerateArray().Any(i => i.TryGetProperty("matchedOn", out _)) && NullProperty(hit) is null,
+                "a workbook search with matches and no headerRow carries no null-valued property (header is omitted): " + (NullProperty(hit) ?? "none"));
+        }
     }
 }

@@ -61,17 +61,7 @@ public sealed partial class WorkbookReader
                     buffer.Add(SearchMatch(sheet, part, row.Row, row.Cells, cell, on, headers, contextCells, contextChars));
                 }
             int listed = Math.Min(count, remaining);
-            yield return new
-            {
-                sheet,
-                summary = true,
-                matchCount = count,
-                replaceableCount = replaceable,
-                listed,
-                truncated = listed < count,
-                reason = listed < count ? "max_matches" : null,
-                headerRow
-            };
+            yield return SearchSummary(sheet, count, replaceable, listed, headerRow);
             if (listed == 0)
                 continue;
             remaining -= listed;
@@ -99,18 +89,39 @@ public sealed partial class WorkbookReader
         }
     }
 
-    object SearchMatch(string sheet, string part, int row, List<StoredCell> cells, StoredCell cell, string on, Dictionary<int, string>? headers, int contextCells, int contextChars) => new
+    // Fields without a value (no headerRow, no truncation, no header for the column) are omitted.
+    static object SearchSummary(string sheet, int count, int replaceable, int listed, int? headerRow)
     {
-        sheet,
-        address = cell.Address,
-        row,
-        locator = part + "#" + cell.Address,
-        rowLocator = part + "#row:" + row,
-        header = headers is null ? null : Header(headers, Address(cell.Address).Col, contextChars),
-        matchedOn = on,
-        cell = CompactCell(cell),
-        rowContext = RowContext(cells, cell, headers, contextCells, contextChars)
-    };
+        var summary = new Dictionary<string, object?>
+        {
+            ["sheet"] = sheet,
+            ["summary"] = true,
+            ["matchCount"] = count,
+            ["replaceableCount"] = replaceable,
+            ["listed"] = listed,
+            ["truncated"] = listed < count
+        };
+        if (listed < count) summary["reason"] = "max_matches";
+        if (headerRow is not null) summary["headerRow"] = headerRow;
+        return summary;
+    }
+
+    object SearchMatch(string sheet, string part, int row, List<StoredCell> cells, StoredCell cell, string on, Dictionary<int, string>? headers, int contextCells, int contextChars)
+    {
+        var match = new Dictionary<string, object?>
+        {
+            ["sheet"] = sheet,
+            ["address"] = cell.Address,
+            ["row"] = row,
+            ["locator"] = part + "#" + cell.Address,
+            ["rowLocator"] = part + "#row:" + row
+        };
+        if (headers is not null && Header(headers, Address(cell.Address).Col, contextChars) is { } header) match["header"] = header;
+        match["matchedOn"] = on;
+        match["cell"] = CompactCell(cell);
+        match["rowContext"] = RowContext(cells, cell, headers, contextCells, contextChars);
+        return match;
+    }
 
     // The original two-pass listing, kept as the parity reference for verification.
     internal IEnumerable<object> SearchValuesTwoPass(string[]? sheets, string query, string match, int? headerRow, int contextCells, int contextChars, int maxMatches, CancellationToken ct)
@@ -132,17 +143,7 @@ public sealed partial class WorkbookReader
                 replaceable += row.Cells.Count(c => Replaceable(c, MatchedOn(c, query, match)));
             }
             int listed = Math.Min(count, remaining);
-            yield return new
-            {
-                sheet,
-                summary = true,
-                matchCount = count,
-                replaceableCount = replaceable,
-                listed,
-                truncated = listed < count,
-                reason = listed < count ? "max_matches" : null,
-                headerRow
-            };
+            yield return SearchSummary(sheet, count, replaceable, listed, headerRow);
             if (listed == 0)
                 continue;
             remaining -= listed;
@@ -154,19 +155,7 @@ public sealed partial class WorkbookReader
                     string? on = MatchedOn(cell, query, match);
                     if (on is null)
                         continue;
-                    int column = Address(cell.Address).Col;
-                    yield return new
-                    {
-                        sheet,
-                        address = cell.Address,
-                        row = row.Row,
-                        locator = part + "#" + cell.Address,
-                        rowLocator = part + "#row:" + row.Row,
-                        header = headers is null ? null : Header(headers, column, contextChars),
-                        matchedOn = on,
-                        cell = CompactCell(cell),
-                        rowContext = RowContext(row.Cells, cell, headers, contextCells, contextChars)
-                    };
+                    yield return SearchMatch(sheet, part, row.Row, row.Cells, cell, on, headers, contextCells, contextChars);
                     if (++emitted == listed)
                         break;
                 }

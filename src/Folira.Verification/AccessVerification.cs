@@ -87,7 +87,7 @@ public static class AccessVerification
         string oversized = Path.Combine(a, "oversized.xlsx");
         File.Copy(source, oversized);
         using (var file = File.OpenWrite(oversized)) file.SetLength(limit + 1);
-        Refused(() => { using var target = new RevisionTarget(oversized, revision, limit); }, "invalid_document");
+        Refused(() => { using var target = new RevisionTarget(oversized, revision, limit); }, "source_limit");
         var sizedStart = Office.StartInfo("serve", "--root", a, "--max-source-bytes", limitArgument);
         await using (var client = await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira configured source limit", Command = sizedStart.FileName, Arguments = sizedStart.ArgumentList.ToArray() })))
         {
@@ -95,7 +95,7 @@ public static class AccessVerification
             Check(caps.GetProperty("limits").GetProperty("sourceBytes").GetInt64() == limit, "actual stdio advertises configured source limit");
             Data(await client.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = source }));
             var refused = await client.CallToolAsync("inspect", new Dictionary<string, object?> { ["path"] = oversized });
-            Error(refused, "invalid_document");
+            Error(refused, "source_limit");
             using var problem = JsonDocument.Parse(refused.Content.OfType<TextContentBlock>().First().Text);
             Check(problem.RootElement.GetProperty("error").GetProperty("message").GetString()!.Contains(limitArgument + " bytes", StringComparison.Ordinal), "oversized source error reports configured limit");
         }
