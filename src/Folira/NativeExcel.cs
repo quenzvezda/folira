@@ -245,7 +245,7 @@ public sealed partial class NativeExcel : IDisposable
                     if (BeforePublication is not null) await BeforePublication(budget.Token);
                     // Worker closes the recalculated copy before publication. Verify its
                     // package/revision and publish without replacement on the same volume.
-                    using (var verified = new SourceLease(snapshot.Path, null, policy.MaxSourceBytes))
+                    using (var verified = new SourceLease(snapshot.Path, null, policy.InternalSourceBytes))
                     {
                         using var package = ReadingPackage.Open(snapshot.Path);
                         _ = ReadingPackage.Load(package, "xl/workbook.xml");

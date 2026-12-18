@@ -71,7 +71,7 @@ internal sealed class CheckpointDeletion : IDisposable
     public uint Links { get; }
     public string Method { get; private set; } = "";
 
-    public CheckpointDeletion(string path, string expectedRevision, long maxSourceBytes)
+    public CheckpointDeletion(string path, string expectedRevision, FilePolicy policy)
     {
         var handle = CreateFile(LongPath.Win32(path), DeleteAccess | GenericRead, 0, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
         if (handle.IsInvalid)
@@ -91,7 +91,7 @@ internal sealed class CheckpointDeletion : IDisposable
             Links = info.Links;
             stream = new FileStream(handle, FileAccess.Read);
             Bytes = stream.Length;
-            Contract.CheckSourceSize(Bytes, maxSourceBytes);
+            policy.LargeFiles.Check(path, stream, SourceUse.Read);
             Revision = "sha256:" + Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
             if (Revision != expectedRevision)
                 throw new FoliraException("stale_revision", "The checkpoint revision differs from expectedRevision.", "List checkpoints again and confirm the current revision before deleting.");
@@ -228,7 +228,7 @@ public partial class Tools
             string revision, method;
             long bytes;
             uint links;
-            using (var target = new CheckpointDeletion(checkpoint, expectedRevision, policy.MaxSourceBytes))
+            using (var target = new CheckpointDeletion(checkpoint, expectedRevision, policy))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 target.MarkForDeletion();
@@ -273,7 +273,7 @@ public partial class Tools
         {
             long bytes = stream.Length;
             var lastWriteUtc = File.GetLastWriteTimeUtc(stream.SafeFileHandle);
-            if (bytes > policy.MaxSourceBytes) return (new { path = entry.FullName, status = "exceeds_source_limit", bytes, lastWriteUtc }, 0);
+            if (!policy.LargeFiles.Allowed(entry.FullName, bytes, lastWriteUtc, SourceUse.Read)) return (new { path = entry.FullName, status = "exceeds_source_limit", bytes, lastWriteUtc }, 0);
             if (bytes > remainingBytes && !first) return (null, 0);
             string revision = "sha256:" + Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
             return (new { path = entry.FullName, status = "ok", bytes, lastWriteUtc, revision }, bytes);

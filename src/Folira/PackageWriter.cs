@@ -587,7 +587,7 @@ public static partial class PackageWriter
             Require(++imageCount <= 16 && block.imagePath is not null && block.expectedImageRevision is not null && block.widthInches is >= .1 and <= 10 && block.heightInches is >= .1 and <= 10, "Image path/revision and dimensions .1..10inches; max16images");
             Require(block.widthInches * 1440 <= availableWidth && block.heightInches * 1440 <= availableHeight, "Image exceeds section content area");
             string path = policy.Authorize(block.imagePath!);
-            using var lease = new SourceLease(path, block.expectedImageRevision, policy.MaxSourceBytes);
+            using var lease = new SourceLease(path, block.expectedImageRevision, policy, SourceUse.Process);
             Require(lease.Stream.Length <= 8_000_000, "Image max8MB");
             using var memory = new MemoryStream(); lease.Stream.CopyTo(memory); byte[] bytes = memory.ToArray(); lease.Verify();
             bool png = bytes.Length > 8 && bytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });

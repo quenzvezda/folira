@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Serialization;
 
@@ -32,24 +33,51 @@ public sealed record CsvOptions
 // field, so a quote inside an unquoted field (5" pipe) is literal text returned as stored. Ambiguous
 // quoting (text after a closing quote, a quote left open) is refused with its record number, never repaired.
 // Opening scans the whole file once, so the limits and the quoting check hold for every request,
-// however small its range; reads stream the file again and never hold it in memory.
+// however small its range; reads stream the file again and never hold it in memory. The scan of
+// a held revision is kept in CsvScans with a sparse index of record byte offsets, so later calls
+// on that revision skip the scan and a range read seeks to the indexed record before its first row.
 internal sealed class DelimitedText
 {
     internal const string SheetName = "csv";
-    internal const int MaxRecords = 1_048_576, MaxFields = 10_000_000, MaxColumns = 16384, MaxFieldChars = 64000;
+    internal const int MaxColumns = 16384, MaxFieldChars = 64000, IndexInterval = 1024;
+    internal const int RecordLimit = 100_000_000;
+    internal const long FieldLimit = 2_000_000_000;
+    // The scan limits in force; verification lowers them to reach the refusals with small fixtures.
+    internal static int MaxRecords = RecordLimit;
+    internal static long MaxFields = FieldLimit;
+    // Complete validation passes run in this process (verification observes the cache with it).
+    internal static long Scans;
     const int SampleChars = 65536, SampleRecords = 200;
     static readonly char[] Candidates = [',', ';', '\t', '|'];
 
+    // What one complete pass learned about one revision; immutable once the pass completed.
+    internal sealed class Layout
+    {
+        public required Encoding Encoding { get; init; }
+        public required int Preamble { get; init; }
+        public required bool SepLine { get; init; }
+        public required char Delimiter { get; init; }
+        // How the delimiter and encoding were chosen: detected from the content, given by the file
+        // (sep= line, byte order mark), assumed (extension default or fallback) or the csv override.
+        public required string DelimiterSource { get; init; }
+        public required string EncodingName { get; init; }
+        public required string EncodingSource { get; init; }
+        public int Records { get; set; }
+        public long Cells { get; set; }
+        public int MinRow { get; set; }
+        public int MaxRow { get; set; }
+        public int MinColumn { get; set; } = int.MaxValue;
+        public int MaxColumn { get; set; }
+        // Offsets[k]: byte position of record k * IndexInterval + 1, always outside quoted fields.
+        public List<long> Offsets { get; } = [];
+    }
+
     readonly string path;
-    readonly Encoding encoding;
-    readonly int preamble;
-    readonly bool sepLine;
-    public char Delimiter { get; }
-    public int Records { get; private set; }
-    int cells, minRow, maxRow, minColumn = int.MaxValue, maxColumn;
-    // How the delimiter and encoding were chosen: detected from the content, given by the file
-    // (sep= line, byte order mark), assumed (extension default or fallback) or the csv override.
-    readonly string delimiterSource, encodingName, encodingSource;
+    readonly Layout layout;
+    public char Delimiter => layout.Delimiter;
+    public int Records => layout.Records;
+    // True when this instance reused a cached scan instead of reading the whole file.
+    internal bool Cached { get; }
 
     internal static bool Is(string path) => Path.GetExtension(path).ToLowerInvariant() is ".csv" or ".tsv";
 
@@ -57,10 +85,23 @@ internal sealed class DelimitedText
     {
         this.path = path;
         options?.Validate();
-        (encoding, encodingName, encodingSource, preamble) = ChooseEncoding(path, options?.Encoding, ct);
+        string? key = CsvScans.Key(path, options);
+        if (key is not null && CsvScans.Get(key) is { } known)
+        {
+            layout = known;
+            Cached = true;
+            return;
+        }
+        layout = Analyze(path, options, ct);
+        if (key is not null) CsvScans.Add(key, layout);
+    }
+
+    static Layout Analyze(string path, CsvOptions? options, CancellationToken ct)
+    {
+        var (encoding, encodingName, encodingSource, preamble) = ChooseEncoding(path, options?.Encoding, ct);
         string sample;
         bool complete;
-        using (var reader = OpenText())
+        using (var reader = OpenText(path, encoding, preamble))
         {
             var buffer = new char[SampleChars];
             int read;
@@ -72,18 +113,30 @@ internal sealed class DelimitedText
         char? sep = SepLine(sample);
         if (sep is not null)
         {
-            sepLine = true;
             int end = 5;
             if (end < sample.Length && sample[end] == '\r') end++;
             if (end < sample.Length && sample[end] == '\n') end++;
             sample = sample[end..];
         }
-        if (options?.DelimiterChar is char given) (Delimiter, delimiterSource) = (given, "override");
-        else if (sep is char declared) (Delimiter, delimiterSource) = (declared, "sepLine");
-        else if (Path.GetExtension(path).Equals(".tsv", StringComparison.OrdinalIgnoreCase)) (Delimiter, delimiterSource) = ('\t', "extension");
-        else if (Detect(sample, complete) is char found) (Delimiter, delimiterSource) = (found, "detected");
-        else (Delimiter, delimiterSource) = (',', "assumed");
-        Scan(ct);
+        char delimiter;
+        string delimiterSource;
+        if (options?.DelimiterChar is char given) (delimiter, delimiterSource) = (given, "override");
+        else if (sep is char declared) (delimiter, delimiterSource) = (declared, "sepLine");
+        else if (Path.GetExtension(path).Equals(".tsv", StringComparison.OrdinalIgnoreCase)) (delimiter, delimiterSource) = ('\t', "extension");
+        else if (Detect(sample, complete) is char found) (delimiter, delimiterSource) = (found, "detected");
+        else (delimiter, delimiterSource) = (',', "assumed");
+        var layout = new Layout
+        {
+            Encoding = encoding,
+            EncodingName = encodingName,
+            EncodingSource = encodingSource,
+            Preamble = preamble,
+            SepLine = sep is not null,
+            Delimiter = delimiter,
+            DelimiterSource = delimiterSource,
+        };
+        Scan(path, layout, ct);
+        return layout;
     }
 
     static (Encoding, string, string, int) ChooseEncoding(string path, string? requested, CancellationToken ct)
@@ -108,6 +161,7 @@ internal sealed class DelimitedText
         // No byte order mark: strict UTF-8 when the whole file decodes as UTF-8, else Windows-1252.
         var decoder = new UTF8Encoding(false, true).GetDecoder();
         byte[] buffer = ArrayPool<byte>.Shared.Rent(1 << 20);
+        var progress = new ScanProgress();
         try
         {
             using var stream = Open(path);
@@ -115,6 +169,7 @@ internal sealed class DelimitedText
             while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
             {
                 ct.ThrowIfCancellationRequested();
+                progress.Report(() => FormattableString.Invariant($"Checking the encoding of the CSV file: {stream.Position / 1_000_000} of {stream.Length / 1_000_000} MB"));
                 decoder.GetCharCount(buffer, 0, read, false);
             }
             decoder.GetCharCount(buffer, 0, 0, true);
@@ -140,11 +195,46 @@ internal sealed class DelimitedText
 
     static FileStream Open(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
 
-    StreamReader OpenText()
+    // Text from a byte position: the end of the byte order mark or a record start, which is
+    // always a character boundary. The reader never looks for a byte order mark itself.
+    static StreamReader OpenText(string path, Encoding encoding, long position)
     {
         var stream = Open(path);
-        stream.Position = preamble;
+        stream.Position = position;
         return new StreamReader(stream, encoding, false, 1 << 16);
+    }
+
+    // Bytes that chars took in the file: one per char in Windows-1252, two in UTF-16. UTF-8 counts
+    // each char of a surrogate pair as two bytes, so that a pair split across two buffers adds up
+    // to its four bytes; strict decoding guarantees the text was valid UTF-8.
+    static Func<ReadOnlySpan<char>, long> ByteCounter(string encodingName) => encodingName switch
+    {
+        "utf-16le" or "utf-16be" => chars => 2L * chars.Length,
+        "windows-1252" => chars => chars.Length,
+        _ => chars =>
+        {
+            if (chars.IsEmpty) return 0;
+            long bytes = Encoding.UTF8.GetByteCount(chars);
+            if (char.IsHighSurrogate(chars[^1])) bytes--;
+            if (char.IsLowSurrogate(chars[0])) bytes--;
+            return bytes;
+        }
+        ,
+    };
+
+    // Coarse progress for long scans, at most once a second (NativeProgress forwards it when the
+    // request carried a progress token).
+    sealed class ScanProgress
+    {
+        readonly long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        long reported;
+        public void Report(Func<string> message)
+        {
+            long seconds = (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
+            if (seconds <= reported) return;
+            reported = seconds;
+            NativeProgress.Report(message());
+        }
     }
 
     // Excel's "sep=;" first line names the delimiter and is not a record.
@@ -215,40 +305,51 @@ internal sealed class DelimitedText
         return counts;
     }
 
-    // One complete pass: quoting, binary content and the limits are checked for the whole file.
-    void Scan(CancellationToken ct)
+    // One complete pass: quoting, binary content and the limits are checked for the whole file,
+    // and the byte offset of every IndexInterval-th record start is kept for seeking.
+    static void Scan(string path, Layout layout, CancellationToken ct)
     {
-        using var reader = OpenText();
-        var parser = new Parser(reader, Delimiter, encodingName);
-        if (sepLine) parser.SkipLine();
+        Interlocked.Increment(ref Scans);
+        using var reader = OpenText(path, layout.Encoding, layout.Preamble);
+        var parser = new Parser(reader, layout.Delimiter, layout.EncodingName, layout.Preamble, 0);
+        if (layout.SepLine) parser.SkipLine();
+        layout.Offsets.Add(parser.Offset);
         var fields = new List<(int Column, string? Text)>();
+        var progress = new ScanProgress();
         long total = 0;
         while (parser.Next(fields, false, null, out int count))
         {
             ct.ThrowIfCancellationRequested();
             int row = parser.Record;
             if (row > MaxRecords)
-                throw new FoliraException("scan_limit", $"The file has more than {MaxRecords} records, the worksheet row limit; no partial result is claimed.", "Split the file into smaller files.");
+                throw new FoliraException("scan_limit", FormattableString.Invariant($"The file has more than {MaxRecords} records; no partial result is claimed."), "Split the file into smaller files.");
             total += count;
             if (total > MaxFields)
-                throw new FoliraException("scan_limit", $"The file has more than {MaxFields} fields; no partial result is claimed.", "Split the file into smaller files.");
+                throw new FoliraException("scan_limit", FormattableString.Invariant($"The file has more than {MaxFields} fields; no partial result is claimed."), "Split the file into smaller files.");
             foreach (var (column, _) in fields)
             {
-                cells++;
-                if (minRow == 0) minRow = row;
-                maxRow = row;
-                minColumn = Math.Min(minColumn, column);
-                maxColumn = Math.Max(maxColumn, column);
+                layout.Cells++;
+                if (layout.MinRow == 0) layout.MinRow = row;
+                layout.MaxRow = row;
+                layout.MinColumn = Math.Min(layout.MinColumn, column);
+                layout.MaxColumn = Math.Max(layout.MaxColumn, column);
+            }
+            if (row % IndexInterval == 0)
+            {
+                layout.Offsets.Add(parser.Offset);
+                progress.Report(() => FormattableString.Invariant($"Checking the CSV file: {row:N0} records"));
             }
         }
-        Records = parser.Record;
+        layout.Records = parser.Record;
     }
 
     public IEnumerable<(int Row, List<StoredCell> Cells)> Rows(int minRow, int maxRow, ISet<int>? selectedColumns, CancellationToken ct)
     {
-        using var reader = OpenText();
-        var parser = new Parser(reader, Delimiter, encodingName);
-        if (sepLine) parser.SkipLine();
+        // The nearest indexed record at or before minRow; the scan already validated what is skipped.
+        int k = Math.Clamp((Math.Max(minRow, 1) - 1) / IndexInterval, 0, layout.Offsets.Count - 1);
+        long start = layout.Offsets[k];
+        using var reader = OpenText(path, layout.Encoding, start);
+        var parser = new Parser(reader, layout.Delimiter, layout.EncodingName, start, k * IndexInterval);
         var fields = new List<(int Column, string? Text)>();
         while (true)
         {
@@ -277,11 +378,11 @@ internal sealed class DelimitedText
             var dialect = new Dictionary<string, object?>
             {
                 ["delimiter"] = Delimiter == '\t' ? "\t" : Delimiter.ToString(),
-                ["delimiterSource"] = delimiterSource,
-                ["encoding"] = encodingName,
-                ["encodingSource"] = encodingSource,
+                ["delimiterSource"] = layout.DelimiterSource,
+                ["encoding"] = layout.EncodingName,
+                ["encodingSource"] = layout.EncodingSource,
             };
-            if (sepLine) dialect["sepLine"] = true;
+            if (layout.SepLine) dialect["sepLine"] = true;
             return dialect;
         }
     }
@@ -291,28 +392,36 @@ internal sealed class DelimitedText
         ["sheet"] = SheetName,
         ["state"] = "visible",
         ["locator"] = SheetName,
-        ["storedCellArea"] = cells == 0 ? null : $"{ReadingPackage.Column(minColumn)}{minRow}:{ReadingPackage.Column(maxColumn)}{maxRow}",
-        ["storedCellCount"] = cells,
+        ["storedCellArea"] = layout.Cells == 0 ? null : $"{ReadingPackage.Column(layout.MinColumn)}{layout.MinRow}:{ReadingPackage.Column(layout.MaxColumn)}{layout.MaxRow}",
+        ["storedCellCount"] = layout.Cells,
         ["records"] = Records,
         ["csv"] = Dialect,
     };
 
-    // RFC 4180 records over a buffered character stream. Record and field numbers in errors are
-    // 1-based; a record may span several lines when a quoted field holds line breaks.
-    sealed class Parser(TextReader reader, char delimiter, string encodingName)
+    // RFC 4180 records over a buffered character stream that starts at byte position start, the
+    // beginning of record startRecord + 1. Record and field numbers in errors are 1-based; a record
+    // may span several lines when a quoted field holds line breaks. Offset is the byte position of
+    // the next unread character, so between records it is where the next record starts.
+    sealed class Parser(TextReader reader, char delimiter, string encodingName, long start, int startRecord)
     {
         readonly char[] buffer = new char[1 << 16];
         readonly StringBuilder field = new();
         // A quote opens a quoted section only at the start of a field; inside an unquoted field it is plain text.
         readonly SearchValues<char> stops = SearchValues.Create([delimiter, '\r', '\n', '\0']);
         readonly SearchValues<char> quoteOrNul = SearchValues.Create(['"', '\0']);
+        readonly Func<ReadOnlySpan<char>, long> bytes = ByteCounter(encodingName);
         int position, length;
-        public int Record { get; private set; }
+        // Bytes of the characters before buffer[0].
+        long consumed = start;
+        public int Record { get; private set; } = startRecord;
+        public long Offset => consumed + bytes(buffer.AsSpan(0, position));
 
         bool Fill()
         {
             if (position < length)
                 return true;
+            consumed += bytes(buffer.AsSpan(0, length));
+            length = 0;
             try { length = reader.Read(buffer, 0, buffer.Length); }
             catch (DecoderFallbackException) { throw NotValid(encodingName, $"near record {Record + 1}"); }
             position = 0;
@@ -430,4 +539,70 @@ internal sealed class DelimitedText
             }
         }
     }
+}
+
+// The complete scans of recently read CSV/TSV revisions. A scan is cached only for a file read
+// through a held SourceLease, keyed by the original path, its SHA256 revision (hashed on every
+// call) and the csv override, so a cached scan never describes another revision. At most 8
+// entries; an entry unused for 10 minutes, an older revision of the same file and everything at
+// server shutdown are dropped. A scan that failed or was cancelled is never stored.
+internal static class CsvScans
+{
+    internal const int MaxEntries = 8;
+    internal static readonly TimeSpan Idle = TimeSpan.FromMinutes(10);
+    sealed class Entry(string path, DelimitedText.Layout layout)
+    {
+        public string Path { get; } = path;
+        public DelimitedText.Layout Layout { get; } = layout;
+        public long Used = Stopwatch.GetTimestamp();
+    }
+    static readonly object gate = new();
+    static readonly Dictionary<string, Entry> entries = new(StringComparer.Ordinal);
+    static Timer? timer;
+    // Calls served from the cache (verification).
+    internal static long Hits;
+
+    internal static int Count { get { lock (gate) return entries.Count; } }
+
+    // null when the file is not read through a held lease (no revision to bind the scan to).
+    internal static string? Key(string contentPath, CsvOptions? options)
+    {
+        if (SourceLease.Held(contentPath) is not { } source) return null;
+        return source.Path.ToUpperInvariant() + "|" + source.Revision + "|" + (options?.DelimiterChar is char d ? ((int)d).ToString(System.Globalization.CultureInfo.InvariantCulture) : "") + "|" + options?.Encoding;
+    }
+
+    internal static DelimitedText.Layout? Get(string key)
+    {
+        lock (gate)
+        {
+            Expire();
+            if (!entries.TryGetValue(key, out var entry)) return null;
+            entry.Used = Stopwatch.GetTimestamp();
+            Interlocked.Increment(ref Hits);
+            return entry.Layout;
+        }
+    }
+
+    internal static void Add(string key, DelimitedText.Layout layout)
+    {
+        string path = key[..key.IndexOf('|')], revision = key.Split('|')[1];
+        lock (gate)
+        {
+            Expire();
+            foreach (var old in entries.Where(e => e.Value.Path == path && !e.Key.StartsWith(path + "|" + revision + "|", StringComparison.Ordinal)).Select(e => e.Key).ToArray())
+                entries.Remove(old);
+            entries[key] = new Entry(path, layout);
+            while (entries.Count > MaxEntries)
+                entries.Remove(entries.MinBy(e => e.Value.Used).Key);
+            timer ??= new Timer(_ => { lock (gate) Expire(); }, null, 60_000, 60_000);
+        }
+    }
+
+    static void Expire()
+    {
+        foreach (var key in entries.Where(e => Stopwatch.GetElapsedTime(e.Value.Used) >= Idle).Select(e => e.Key).ToArray())
+            entries.Remove(key);
+    }
+
+    internal static void Clear() { lock (gate) entries.Clear(); }
 }

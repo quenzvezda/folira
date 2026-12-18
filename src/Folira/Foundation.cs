@@ -103,13 +103,19 @@ public sealed class FilePolicy
     public string[] Roots { get; }
     public string[] Denied { get; }
     public bool LocalAccess { get; }
+    // Files up to this size are processed without asking; LargeFiles handles larger ones.
     public long MaxSourceBytes { get; }
+    public LargeFiles LargeFiles { get; }
+    // Server-owned files (converted snapshots, staged outputs, renamed checkpoints) derive from a
+    // source that already passed LargeFiles; they are bounded by the processing ceiling only.
+    internal long InternalSourceBytes => LargeFiles.HardProcess;
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> internalPaths = new(StringComparer.OrdinalIgnoreCase);
     public FilePolicy(IEnumerable<string> roots) : this(false, roots, []) { }
     public FilePolicy(bool localAccess, IEnumerable<string> allow, IEnumerable<string> deny, long maxSourceBytes = Contract.DefaultMaxSourceBytes)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxSourceBytes);
         MaxSourceBytes = maxSourceBytes;
+        LargeFiles = new LargeFiles(maxSourceBytes);
         LocalAccess = localAccess;
         Roots = allow.Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         Denied = deny.Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -153,7 +159,7 @@ public sealed class FilePolicy
     {
         path = Authorize(path);
         if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx" or ".pdf")) throw Contract.UnsupportedFormat(path, ".xlsx, .docx and .pdf");
-        return new SourceLease(path, expectedRevision, MaxSourceBytes, this);
+        return new SourceLease(path, expectedRevision, this, SourceUse.Process);
     }
     // The read tools (inspect, read, search, find_rows, compare, read_word_image) also read
     // delimited text, macro-enabled and legacy files (ReadFormats); write, native and render
@@ -162,13 +168,22 @@ public sealed class FilePolicy
     {
         path = Authorize(path);
         _ = ReadFormats.Of(path);
-        return new SourceLease(path, expectedRevision, MaxSourceBytes, this);
+        // Legacy files are copied and converted through Office, so they are processed, not just read.
+        return new SourceLease(path, expectedRevision, this, LegacyConversions.Needed(path) ? SourceUse.Process : SourceUse.Read);
     }
     public SourceLease OpenSource(string path, string? expectedRevision = null)
     {
         path = Authorize(path);
         if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx")) throw Contract.UnsupportedFormat(path, ".xlsx and .docx");
-        return new SourceLease(path, expectedRevision, MaxSourceBytes, this);
+        return new SourceLease(path, expectedRevision, this, SourceUse.Process);
+    }
+    // A file this request wrote itself (a staged output, the renamed checkpoint, the published
+    // output): checked against the processing ceiling, never asked about.
+    internal SourceLease OpenOwnedSource(string path, string? expectedRevision = null)
+    {
+        path = Authorize(path);
+        if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsx" or ".docx")) throw Contract.UnsupportedFormat(path, ".xlsx and .docx");
+        return new SourceLease(path, expectedRevision, InternalSourceBytes, this);
     }
 }
 
@@ -239,7 +254,7 @@ public sealed class PathGuard : IDisposable
     // that copy held like any source. The original is opened with read, write and delete
     // sharing only for the copy itself, so the other program can keep saving; an identity
     // or version change during the copy is refused instead of returning a mixed snapshot.
-    internal static FileStream Snapshot(string path, string target, long maxSourceBytes)
+    internal static FileStream Snapshot(string path, string target, Action<FileStream> checkSize)
     {
         SafeFileHandle h;
         try { h = OpenChecked(path, 7); }
@@ -250,7 +265,7 @@ public sealed class PathGuard : IDisposable
         using (var from = new FileStream(h, FileAccess.Read))
         {
             string before = Fingerprint(from);
-            Contract.CheckSourceSize(from.Length, maxSourceBytes);
+            checkSize(from);
             using (var copy = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 from.CopyTo(copy);
@@ -273,6 +288,15 @@ public sealed class SourceLease : IDisposable
     readonly PathGuard guard;
     readonly ArtifactLease? snapshot;
     internal static long HashPasses;
+    // Leases open now: while one holds a file, the file cannot change, so its revision describes
+    // what is read from ContentPath (CsvScans binds cached scans to it).
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<SourceLease, byte> held = new();
+    internal static (string Path, string Revision)? Held(string contentPath)
+    {
+        foreach (var lease in held.Keys)
+            if (lease.ContentPath.Equals(contentPath, StringComparison.OrdinalIgnoreCase)) return (lease.Path, lease.Revision);
+        return null;
+    }
     public FileStream Stream { get; }
     // The public identity of the source: paths, cache keys and responses use this.
     public string Path { get; }
@@ -296,7 +320,13 @@ public sealed class SourceLease : IDisposable
     // revision, plus what was read when the source is open in another program.
     public object Identity => OpenElsewhere ? new { revision = Revision, openElsewhere = OpenElsewhereNote } : (object)new { revision = Revision };
     internal const string OpenElsewhereNote = "The file is open in another program; Folira read a private copy of its last saved version. Unsaved changes in that program are not included.";
+    // A fixed byte limit: internal files and callers without a policy.
     public SourceLease(string path, string? expected, long maxSourceBytes = Contract.DefaultMaxSourceBytes, FilePolicy? policy = null)
+        : this(path, expected, policy, (_, stream) => Contract.CheckSourceSize(stream.Length, maxSourceBytes)) { }
+    // A user's file: up to the configured limit, or larger once the user approved it (LargeFiles).
+    internal SourceLease(string path, string? expected, FilePolicy policy, SourceUse use)
+        : this(path, expected, policy, (checkedPath, stream) => policy.LargeFiles.Check(checkedPath, stream, use)) { }
+    SourceLease(string path, string? expected, FilePolicy? policy, Action<string, FileStream> checkSize)
     {
         Path = path;
         ContentPath = path;
@@ -308,9 +338,10 @@ public sealed class SourceLease : IDisposable
             {
                 snapshot = new ArtifactLease(policy);
                 ContentPath = System.IO.Path.Combine(snapshot.DirectoryPath, "source" + System.IO.Path.GetExtension(path).ToLowerInvariant());
-                Stream = PathGuard.Snapshot(path, ContentPath, maxSourceBytes);
+                Stream = PathGuard.Snapshot(path, ContentPath, original => checkSize(path, original));
             }
-            Contract.CheckSourceSize(Stream.Length, maxSourceBytes);
+            // A snapshot was checked on the original's handle, whose identity approvals name.
+            if (snapshot is null) checkSize(path, Stream);
             Interlocked.Increment(ref HashPasses);
             Revision = "sha256:" + Convert.ToHexString(SHA256.HashData(Stream)).ToLowerInvariant();
             CallTrace.Note(path, Revision, Stream.Length);
@@ -318,6 +349,7 @@ public sealed class SourceLease : IDisposable
             if (expected is not null && expected != Revision) throw new FoliraException("stale_revision", "The document revision changed.", "Read the current document and use its returned revision.");
         }
         catch { Stream?.Dispose(); snapshot?.Dispose(); guard.Dispose(); throw; }
+        held.TryAdd(this, 0);
     }
     public void Verify()
     {
@@ -326,7 +358,7 @@ public sealed class SourceLease : IDisposable
         if (Revision != "sha256:" + Convert.ToHexString(SHA256.HashData(Stream)).ToLowerInvariant()) throw new FoliraException("source_changed", "The source changed during processing.", "Retry with the current saved revision.");
         Stream.Position = 0;
     }
-    public void Dispose() { Stream.Dispose(); snapshot?.Dispose(); guard.Dispose(); }
+    public void Dispose() { held.TryRemove(this, out _); Stream.Dispose(); snapshot?.Dispose(); guard.Dispose(); }
 }
 
 public sealed class ArtifactLease : IDisposable

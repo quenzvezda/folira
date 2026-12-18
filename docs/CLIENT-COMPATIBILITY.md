@@ -16,7 +16,7 @@ Desktop writes and revisions, client cancellation, and adverse lifecycle handlin
 
 ## Configure a local stdio client
 
-Substitute the extracted executable and an existing narrow document root. Set `--max-source-bytes` in the server's `args` to override the default of 128,000,000 bytes for that entry. The examples set 250,000,000 bytes. Restart the client or start a new session to apply the change. Use `capabilities` and check `limits.sourceBytes` to confirm the effective limit.
+Substitute the extracted executable and an existing narrow document root. Set `--max-source-bytes` in the server's `args` to override the default of 128,000,000 bytes for that entry. A larger file is processed only after the user confirms it in the client (MCP form elicitation); a client without elicitation refuses it instead ([large files](ACCESS.md#large-files)). The examples set 250,000,000 bytes. Restart the client or start a new session to apply the change. Use `capabilities` and check `limits.sourceBytes` to confirm the effective limit.
 
 Codex uses a TOML server entry (or equivalent invocation overrides):
 

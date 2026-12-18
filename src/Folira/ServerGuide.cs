@@ -19,7 +19,7 @@ public static class ServerGuide
         text.Append("Folira ").Append(write ? "reads and edits" : "works with")
             .Append(" local Excel workbooks (.xlsx spreadsheets").Append(read ? "; read only: .xlsm, .xls, .xlsb, and .csv/.tsv as one text sheet csv" : "")
             .Append(") and Word documents (.docx").Append(read ? "; read only: .docm, .doc" : "").Append(").");
-        if (read) text.Append(" Reading never changes the file; Office converts a private copy of .xls/.xlsb/.doc to read it.");
+        if (read) text.Append(" Reading never changes the file; Office converts a private copy of .xls/.xlsb/.doc.");
         string? office = (render, native) switch
         {
             (true, true) => "Rendering, PDF export and native Excel tools",
@@ -30,31 +30,32 @@ public static class ServerGuide
         if (office is not null) text.Append(' ').Append(office).Append(" use a Folira-owned Office.");
         text.Append('\n');
         if (read)
-            text.Append("Flow: inspect (sheets and stored-cell area, or Word heading outline) -> find_rows (rows by key "
+            text.Append("Flow: inspect (sheets and stored-cell area, or Word headings) -> find_rows (rows by key "
                 + "under a header) or search (any cell or paragraph text) -> read (ranges or Word blocks; part reads "
                 + "comments, headers, footers, notes). compare diffs two ranges or documents.\n");
         if (read || native)
-            text.Append("Paging: while result.pagination.hasMore is true, repeat the call with continuation=pagination.next, "
+            text.Append("Paging: while result.pagination.hasMore, repeat the call with continuation=pagination.next, "
                 + "other arguments unchanged.\n");
         text.Append("source.revision is the saved file's SHA256: pass it as expectedRevision on follow-up reads and every edit; "
             + "a changed file is refused, never mixed. Locators hold within one revision.\n");
+        if (read || write || native || render)
+            text.Append("Above the size limit Folira asks the user; if declined (source_limit), retry only if the user asks.\n");
         if (read || native)
-            text.Append("Values are as last saved, formula results included; reads never recalculate, so formula results "
-                + "can be stale.");
+            text.Append("Values are as last saved; reads never recalculate, so formula results can be stale.");
         if (native)
             text.Append(" Native reads show calculation:\"stored\"; after recalculate_workbook, \"fresh\".");
         if (read || native) text.Append('\n');
         if (read)
             text.Append("Table format (default for read and find_rows): typed values (null = blank, JSON numbers, booleans, text, "
-                + "errors as {\"error\":code}); date/time numbers show their ISO interpretation, not the serial. "
+                + "errors as {\"error\":code}); date/time numbers show as ISO text, not serials. "
                 + "notes[column] holds formulas, and the stored ValueType/Value where a value is not exactly as stored. "
                 + "In read, formats[k] indexes metadata.table.formats; interpretationStatus unsupported_number_format: "
-                + "the number is left as stored, possibly a date serial. "
+                + "the number is as stored, maybe a date serial. "
                 + "metadata.table.columns[selection][k] is the column letter of values[k]. format compact gives every cell field.\n");
         if (write)
             text.Append("Edits: write to a new outputPath (create_working_copy copies a file) with expectedRevision; overwriting "
                 + "the source needs overwrite=true and keeps a checkpoint (list_checkpoints, restore_checkpoint). "
-                + "External links are never refreshed.\n");
+                + "External links are not refreshed.\n");
         if (toolsets.Contains(Toolsets.Support))
             text.Append("Use report_issue for a Folira bug or a confusing result.");
         return text.ToString().TrimEnd('\n');

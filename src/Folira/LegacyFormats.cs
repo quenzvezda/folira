@@ -377,7 +377,7 @@ public sealed class LegacyConversions : IDisposable
                     throw Failure(root.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String ? code.GetString()! : "native_failed", extension, facts);
             }
             File.Delete(input);
-            var content = new SourceLease(output, null, policy.MaxSourceBytes);
+            var content = new SourceLease(output, null, policy.InternalSourceBytes);
             try
             {
                 using var package = ReadingPackage.Open(output);

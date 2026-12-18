@@ -105,7 +105,12 @@ public sealed partial class WorkbookReader : IDisposable
     // True for a .csv/.tsv file read as the single worksheet "csv".
     public bool IsDelimited => delimited is not null;
     public object? CsvDialect => delimited?.Dialect;
-    public IEnumerable<(int Row, List<StoredCell> Cells)> Rows(string name, CancellationToken ct = default, int minRow = 1, int maxRow = 1048576, ISet<int>? selectedColumns = null)
+    // The last row of this file's sheets: the worksheet limit, or the CSV record limit.
+    internal int MaxRow => delimited is null ? SheetRows : DelimitedText.MaxRecords;
+    // Addresses and ranges of this file, so a CSV row may pass row 1048576.
+    internal (int Col, int Row) Address(string address) => ReadingPackage.AddressIn(address, MaxRow);
+    internal (int C1, int R1, int C2, int R2) Rectangle(string range) => ReadingPackage.RectangleIn(range, MaxRow);
+    public IEnumerable<(int Row, List<StoredCell> Cells)> Rows(string name, CancellationToken ct = default, int minRow = 1, int maxRow = int.MaxValue, ISet<int>? selectedColumns = null)
         => delimited is null ? PackageRows(name, ct, minRow, maxRow, selectedColumns) : DelimitedRows(name, ct, minRow, maxRow, selectedColumns);
     IEnumerable<(int Row, List<StoredCell> Cells)> DelimitedRows(string name, CancellationToken ct, int minRow, int maxRow, ISet<int>? selectedColumns)
     {
@@ -371,7 +376,7 @@ public sealed partial class WorkbookReader : IDisposable
                 }
         }
     }
-    static void ValidateRangeOptions(RangeSelection[] selections, string format)
+    void ValidateRangeOptions(RangeSelection[] selections, string format)
     {
         if (format is not ("compact" or "detailed" or "table")) throw new InputException("format must be compact, detailed or table.");
         if (selections is null || selections.Any(s => s is null) || selections.Length is < 1 or > 8 || selections.Sum(s => { var x = Rectangle(s.Range); return (x.C2 - x.C1 + 1) * (x.R2 - x.R1 + 1); }) > 20000)

@@ -77,7 +77,7 @@ public sealed partial class NativeExcel
                     throw Refusal(refusal);
                 ct.ThrowIfCancellationRequested();
                 // The worker saved and closed the copy; verify it before handing it on.
-                using (var verified = new SourceLease(working, null, policy.MaxSourceBytes))
+                using (var verified = new SourceLease(working, null, policy.InternalSourceBytes))
                 using (var package = ReadingPackage.Open(working))
                     _ = ReadingPackage.Load(package, "xl/workbook.xml");
                 File.Move(working, output, false);

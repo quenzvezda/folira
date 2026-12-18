@@ -209,8 +209,8 @@ public sealed partial class WorkbookReader
     {
         if (mode is not ("value" or "raw" or "formula"))
             throw new InputException("mode must be value, raw or formula.");
-        var x = Rectangle(a.Range);
-        var y = Rectangle(b.Range);
+        var x = left.Rectangle(a.Range);
+        var y = right.Rectangle(b.Range);
         if (x.C2 - x.C1 != y.C2 - y.C1 || x.R2 - x.R1 != y.R2 - y.R1)
             throw new InputException("Both compared ranges must have the same number of rows and columns.");
         a = left.WithSheets([a])[0];

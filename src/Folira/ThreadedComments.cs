@@ -145,7 +145,7 @@ public sealed partial class WorkbookReader
         (Dictionary<string, string> Names, string Status) persons, string? parentStatus)
     {
         string address = (string?)comment.Attribute("ref") ?? throw Unsupported("A threaded comment has no cell reference.");
-        try { Address(address); }
+        try { ReadingPackage.Address(address); }
         catch (ArgumentException) { throw Unsupported("A threaded comment has an invalid cell reference."); }
         string text = comment.Element(TC + "text")?.Value ?? "";
         TextBound(text);

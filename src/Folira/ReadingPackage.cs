@@ -92,14 +92,21 @@ public static class ReadingPackage
         if (value?.Length > 64000)
             throw new FoliraException("item_limit", "A selected string exceeds 64000 characters; it has not been silently shortened.", "Choose a smaller supported selection or document.");
     }
-    internal static (int Col, int Row) Address(string address)
+    internal const int SheetRows = 1048576;
+    static readonly Regex sheetAddress = new("^([A-Z]{1,3})([1-9][0-9]{0,6})$", RegexOptions.CultureInvariant), csvAddress = new("^([A-Z]{1,3})([1-9][0-9]{0,8})$", RegexOptions.CultureInvariant);
+    internal static (int Col, int Row) Address(string address) => AddressIn(address, SheetRows);
+    // maxRow is the sheet's last row: SheetRows for a worksheet, DelimitedText.MaxRecords for a CSV file.
+    // (A separate name: an optional parameter would let Select(Address) bind the element index to it.)
+    internal static (int Col, int Row) AddressIn(string address, int maxRow)
     {
-        var m = Regex.Match(address, "^([A-Z]{1,3})([1-9][0-9]{0,6})$");
+        var m = (maxRow > SheetRows ? csvAddress : sheetAddress).Match(address);
         if (!m.Success)
             throw new InputException("A cell address must be an uppercase A1-style reference such as B7.");
         int c = m.Groups[1].Value.Aggregate(0, (n, x) => n * 26 + x - 'A' + 1), r = int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
-        if (c > 16384 || r > 1048576)
-            throw new InputException("A cell address is outside the worksheet (columns A..XFD, rows 1..1048576).");
+        if (c > 16384 || r > maxRow)
+            throw new InputException(maxRow > SheetRows
+                ? FormattableString.Invariant($"A cell address is outside the CSV sheet (columns A..XFD, rows 1..{maxRow}).")
+                : "A cell address is outside the worksheet (columns A..XFD, rows 1..1048576).");
         return (c, r);
     }
     internal static string Column(int c)
@@ -109,7 +116,8 @@ public static class ReadingPackage
             v = (char)('A' + (c - 1) % 26) + v;
         return v;
     }
-    internal static (int C1, int R1, int C2, int R2) Rectangle(string range)
+    internal static (int C1, int R1, int C2, int R2) Rectangle(string range) => RectangleIn(range, SheetRows);
+    internal static (int C1, int R1, int C2, int R2) RectangleIn(string range, int maxRow)
     {
         ArgumentNullException.ThrowIfNull(range);
         if (range.Length > 32)
@@ -117,8 +125,8 @@ public static class ReadingPackage
         var pair = range.Split(':');
         if (pair.Length is < 1 or > 2)
             throw new InputException("A range must be one cell or a rectangle such as A1:D20.");
-        var a = Address(pair[0]);
-        var b = Address(pair[^1]);
+        var a = AddressIn(pair[0], maxRow);
+        var b = AddressIn(pair[^1], maxRow);
         if (a.Col > b.Col || a.Row > b.Row || (long)(b.Col - a.Col + 1) * (b.Row - a.Row + 1) > 20000)
             throw new InputException("A range must run top-left to bottom-right and cover at most 20000 cells.");
         return (a.Col, a.Row, b.Col, b.Row);

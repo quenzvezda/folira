@@ -9,7 +9,7 @@ public partial class Tools
     readonly ReadPagination pagination = new();
     readonly LegacyConversions conversions = new(policy);
     internal LegacyConversions Conversions => conversions;
-    public void Dispose() { lock (writeGate) { if (toolsDisposed) return; toolsDisposed = true; writeService?.Dispose(); } renders.Dispose(); nativeExcel.Dispose(); conversions.Dispose(); }
+    public void Dispose() { lock (writeGate) { if (toolsDisposed) return; toolsDisposed = true; writeService?.Dispose(); } renders.Dispose(); nativeExcel.Dispose(); conversions.Dispose(); CsvScans.Clear(); }
     static CallToolResult Guard(Func<object> action)
     {
         string id = Guid.NewGuid().ToString("N");

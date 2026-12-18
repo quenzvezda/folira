@@ -38,7 +38,7 @@ public static class Program
                         ReportKinds.HintEnabled = reportStore is not null && toolsets.Enabled.Contains(Toolsets.Support);
                         builder.Services.AddMcpServer(options => options.ServerInstructions = ServerGuide.For(toolsets.Enabled)).WithStdioServerTransport()
                             .WithTools(Toolsets.Create(serverTools, toolsets.Enabled))
-                            .WithRequestFilters(filters => filters.AddCallToolFilter(reporting.Filter()));
+                            .WithRequestFilters(filters => filters.AddCallToolFilter(reporting.Filter()).AddCallToolFilter(LargeFiles.Filter(policy)));
                         using var host = builder.Build();
                         await host.RunAsync();
                         return 0;
@@ -93,14 +93,17 @@ public static class Capabilities
     public static void Record(string kind, bool success) => outcomes[kind] = success ? "tested" : "failed";
     // What the capabilities tool returns: only facts that change what an agent does next.
     // Process, runtime and memory diagnostics are in Report (folira doctor).
-    public static Dictionary<string, object?> Agent(long maxSourceBytes = Contract.DefaultMaxSourceBytes) => new()
+    // canAsk: whether the connected client can ask its user to confirm a file above sourceBytes.
+    public static Dictionary<string, object?> Agent(LargeFiles? sizes = null, bool canAsk = false) => Agent(sizes ?? new LargeFiles(Contract.DefaultMaxSourceBytes), canAsk ? "available" : "unavailable");
+    static Dictionary<string, object?> Agent(LargeFiles sizes, string confirmation) => new()
     {
         ["version"] = Diagnostics.Version,
         ["excel"] = State("excel", "Excel.Application", brief: true),
         ["word"] = State("word", "Word.Application", brief: true),
         ["pdfImage"] = outcomes.GetValueOrDefault("pdf", "available"),
-        // Bounds a request can run into; internal cache sizing stays in the doctor report.
-        ["limits"] = new { sourceBytes = maxSourceBytes, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, renderSelectedPages = 8, renderMaxDimension = 2400, renderCacheSeconds = 120, readingPageItems = 200, readingPageJsonBytes = 220000, readingSoftPageJsonBytes = PageLimits.SoftPageBytes, nativeIdleSeconds = 30, nativeReadCells = NativeReadLimits.MaxCells, nativeAppearanceCells = NativeReadLimits.MaxAppearanceCells, formulaErrorLocations = 200, writingRequestedSheets = 20, writingCells = 10000, writingTables = 32, writingTextCharacters = 1000000, writingExpandedPackageBytes = 64000000, writingPartBytes = 16000000, conversionSeconds = (int)LegacyConversions.Timeout.TotalSeconds, conversionCacheSeconds = (int)LegacyConversions.Lifetime.TotalSeconds },
+        // Bounds a request can run into; internal cache sizing and lifetimes, and the page maxima the
+        // tool schemas already state (pageSize, maxPageBytes), stay in the doctor report.
+        ["limits"] = new { sourceBytes = sizes.AskAbove, sourceHardBytesRead = sizes.HardRead, sourceHardBytesProcess = sizes.HardProcess, largeFileConfirmation = confirmation, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, renderSelectedPages = 8, renderMaxDimension = 2400, readingSoftPageJsonBytes = PageLimits.SoftPageBytes, nativeReadCells = NativeReadLimits.MaxCells, nativeAppearanceCells = NativeReadLimits.MaxAppearanceCells, formulaErrorLocations = 200, writingRequestedSheets = 20, writingCells = 10000, writingTables = 32, writingTextCharacters = 1000000, writingExpandedPackageBytes = 64000000, writingPartBytes = 16000000, conversionSeconds = (int)LegacyConversions.Timeout.TotalSeconds },
         ["toolLimits"] = ToolLimits
     };
     public static object Report(long maxSourceBytes = Contract.DefaultMaxSourceBytes) => new
@@ -126,7 +129,7 @@ public static class Capabilities
         toolLimits = ToolLimits,
         limitations = new[] { "Windows 10 build 19041+ x64 experimental", "Native Excel cache max2 source snapshots plus empty controller; idle30s", "M3 Excel recovery requires proven PID/start/executable; unknown cleanup quarantines all native work", "M1 Word/render timeout retains conservative quarantine; restart is not cleanup evidence" }
     };
-    static object Limits(long maxSourceBytes) => new { sourceBytes = maxSourceBytes, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, nativeConcurrent = 1, renderSelectedPages = 8, renderMaxDimension = 2400, renderCacheJobs = 16, renderCacheBytes = RenderService.MaxCacheBytes, renderCacheSeconds = 120, readingPageItems = 200, readingPageJsonBytes = 220000, readingSoftPageJsonBytes = PageLimits.SoftPageBytes, nativeCachedWorkbooks = 2, nativeControllerWorkbooks = 1, nativeIdleSeconds = 30, nativeReadCells = NativeReadLimits.MaxCells, nativeAppearanceCells = NativeReadLimits.MaxAppearanceCells, formulaErrorLocations = 200, writingRequestedSheets = 20, writingCells = 10000, writingTables = 32, writingTextCharacters = 1000000, writingExpandedPackageBytes = 64000000, writingPartBytes = 16000000 };
+    static object Limits(long maxSourceBytes) => new { sourceBytes = maxSourceBytes, jsonBytes = Contract.MaxJsonBytes, pngBytes = 8_000_000, pdfBytes = 32_000_000, nativeSeconds = 90, nativeConcurrent = 1, renderSelectedPages = 8, renderMaxDimension = 2400, renderCacheJobs = 16, renderCacheBytes = RenderService.MaxCacheBytes, renderCacheSeconds = 120, readingPageItems = 200, readingPageJsonBytes = 220000, readingSoftPageJsonBytes = PageLimits.SoftPageBytes, nativeCachedWorkbooks = 2, nativeControllerWorkbooks = 1, nativeIdleSeconds = 30, nativeReadCells = NativeReadLimits.MaxCells, nativeAppearanceCells = NativeReadLimits.MaxAppearanceCells, formulaErrorLocations = 200, writingRequestedSheets = 20, writingCells = 10000, writingTables = 32, writingTextCharacters = 1000000, writingExpandedPackageBytes = 64000000, writingPartBytes = 16000000, conversionSeconds = (int)LegacyConversions.Timeout.TotalSeconds, conversionCacheSeconds = (int)LegacyConversions.Lifetime.TotalSeconds };
     // Per-tool bounds kept out of the tool descriptions; docs/TOOLS.md explains each one.
     static readonly object ToolLimits = new
     {
@@ -134,8 +137,8 @@ public static class Capabilities
         rangeCells = 20000,
         compareRangeCells = 20000,
         worksheetScannedCells = 2_000_000,
-        csvRecords = DelimitedText.MaxRecords,
-        csvScannedFields = DelimitedText.MaxFields,
+        csvRecords = DelimitedText.RecordLimit,
+        csvScannedFields = DelimitedText.FieldLimit,
         structureItems = 1000,
         findRowsSheets = 16,
         findRowsColumns = 32,
@@ -188,9 +191,9 @@ public partial class Tools(FilePolicy policy) : IDisposable
     [McpServerTool(Name = "capabilities", Title = "Report capabilities",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Report version, enabled tool sets, file access mode, Excel/Word registration and live test results, the native lane, limits and issue-report state; does not activate Office.")]
-    public object GetCapabilities()
+    public object GetCapabilities(McpServer? server = null)
     {
-        var report = Capabilities.Agent(policy.MaxSourceBytes);
+        var report = Capabilities.Agent(policy.LargeFiles, LargeFiles.CanAsk(server));
         report["fileAccess"] = new { mode = policy.LocalAccess ? "local" : "restricted", allowCount = policy.Roots.Length, denyCount = policy.Denied.Length };
         report["nativeExcel"] = nativeExcel.BriefState;
         report["issueReports"] = Reporting.BriefState;

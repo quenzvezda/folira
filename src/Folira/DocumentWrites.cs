@@ -45,7 +45,10 @@ internal sealed class RevisionTarget : IDisposable
     static extern bool GetFileInformationByHandle(SafeFileHandle handle, out Info information);
     [StructLayout(LayoutKind.Sequential)]
     struct Info { public uint Attributes; public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written; public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow; }
-    public RevisionTarget(string path, string expected, long maxSourceBytes)
+    public RevisionTarget(string path, string expected, long maxSourceBytes) : this(path, expected, stream => Contract.CheckSourceSize(stream.Length, maxSourceBytes)) { }
+    // The same-copy source: up to the configured limit, or larger once the user approved it.
+    public RevisionTarget(string path, string expected, FilePolicy policy) : this(path, expected, stream => policy.LargeFiles.Check(path, stream, SourceUse.Process)) { }
+    RevisionTarget(string path, string expected, Action<FileStream> checkSize)
     {
         var handle = CreateFile(LongPath.Win32(path), 0x80010000, 0, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
         if (handle.IsInvalid) { handle.Dispose(); throw new IOException("Cannot exclusively lock revision target"); }
@@ -53,7 +56,7 @@ internal sealed class RevisionTarget : IDisposable
         {
             if (!GetFileInformationByHandle(handle, out var info) || (info.Attributes & 0x410) != 0) throw new FoliraException("reparse_point", "Revision target must be a regular file.", "Choose a regular saved working copy.");
             stream = new FileStream(handle, FileAccess.Read);
-            Contract.CheckSourceSize(stream.Length, maxSourceBytes);
+            checkSize(stream);
             string revision = "sha256:" + Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
             if (revision != expected) throw new FoliraException("stale_revision", "Working copy changed before publication.", "Read the current file and use its revision.");
         }
@@ -119,7 +122,7 @@ public sealed class DocumentWrites(FilePolicy policy, NativeExcel native) : IDis
                 lease?.Verify();
             }
             string revision;
-            using (var verify = policy.OpenSource(staged))
+            using (var verify = policy.OpenOwnedSource(staged))
             {
                 using var zip = ReadingPackage.Open(staged);
                 _ = ReadingPackage.Load(zip, extension == ".xlsx" ? "xl/workbook.xml" : "word/document.xml");
@@ -134,7 +137,7 @@ public sealed class DocumentWrites(FilePolicy policy, NativeExcel native) : IDis
             if (same)
             {
                 checkpoint = policy.Authorize(Path.Combine(Path.GetDirectoryName(destination)!, ".folira-checkpoint-" + Guid.NewGuid().ToString("N") + extension));
-                using (var held = new RevisionTarget(destination, expectedRevision!, policy.MaxSourceBytes))
+                using (var held = new RevisionTarget(destination, expectedRevision!, policy))
                 {
                     held.Checkpoint(checkpoint);
                     checkpointed = true;
@@ -144,11 +147,11 @@ public sealed class DocumentWrites(FilePolicy policy, NativeExcel native) : IDis
                     File.Move(staged, destination, false);
                     committed = true;
                 }
-                using var old = policy.OpenSource(checkpoint, expectedRevision);
+                using var old = policy.OpenOwnedSource(checkpoint, expectedRevision);
                 old.Verify();
             }
             else { File.Move(staged, destination, false); committed = true; }
-            using (var final = policy.OpenSource(destination, revision)) final.Verify();
+            using (var final = policy.OpenOwnedSource(destination, revision)) final.Verify();
             ct.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(disposed, this);
             // Publication and calculation rules are the same for every write: docs/TOOLS.md.

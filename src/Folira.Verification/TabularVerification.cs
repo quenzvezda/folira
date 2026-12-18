@@ -238,13 +238,24 @@ public static class TabularVerification
         }
         Check(revision == Revision(semicolon) && !File.Exists(output), "refused writes leave the CSV file unchanged and create nothing");
 
-        // Limits: records and fields; refused clearly, never partial.
+        // Limits: records and fields; refused clearly, never partial. The limits are 100000000 records
+        // and 2000000000 fields; they are lowered here to the former values to reach them with small files.
         var sb = new StringBuilder();
-        for (int i = 0; i <= DelimitedText.MaxRecords; i++) sb.Append("1\n");
-        Refused(tools.Read(Write(files, "rows.csv", sb.ToString()), ranges: [new RangeSelection(null, "A1")]).Result, "scan_limit", "more than 1048576 records is refused even for a range at the top", "1048576 records");
+        DelimitedText.MaxRecords = 1_048_576;
+        try
+        {
+            for (int i = 0; i <= DelimitedText.MaxRecords; i++) sb.Append("1\n");
+            Refused(tools.Read(Write(files, "rows.csv", sb.ToString()), ranges: [new RangeSelection(null, "A1")]).Result, "scan_limit", "more than the record limit (lowered to 1048576) is refused even for a range at the top", "1048576 records");
+        }
+        finally { DelimitedText.MaxRecords = DelimitedText.RecordLimit; }
         sb.Clear();
-        for (int i = 0; i < 1_000_000; i++) sb.Append(",,,,,,,,,,\n");
-        Refused(tools.Inspect(Write(files, "fields.csv", sb.ToString())).Result, "scan_limit", "more than 10000000 fields is refused", "10000000 fields");
+        DelimitedText.MaxFields = 10_000_000;
+        try
+        {
+            for (int i = 0; i < 1_000_000; i++) sb.Append(",,,,,,,,,,\n");
+            Refused(tools.Inspect(Write(files, "fields.csv", sb.ToString())).Result, "scan_limit", "more than the field limit (lowered to 10000000) is refused", "10000000 fields");
+        }
+        finally { DelimitedText.MaxFields = DelimitedText.FieldLimit; }
         sb.Clear();
         Refused(tools.Inspect(Write(files, "wide.csv", new string(',', DelimitedText.MaxColumns) + "\n")).Result, "scan_limit", "more than 16384 fields in a record is refused", "16384");
         Refused(tools.Inspect(Write(files, "long.csv", "a\n" + new string('x', 64001) + "\n")).Result, "item_limit", "a field above 64000 characters is refused", "64000");
@@ -252,6 +263,129 @@ public static class TabularVerification
         await ProtocolAsync(directory, files, semicolon);
         SoftBudget(tools, files);
         await LargeAsync(directory);
+        await IndexedAsync(directory);
+    }
+
+    // One record of the indexed fixture: an Id, then nine short fields. Every 97th record and the
+    // records around the first index boundaries quote a field holding the delimiter, a line break
+    // and doubled quotes, so index offsets must fall outside quoted fields.
+    static string[] IndexedFields(int record)
+    {
+        if (record == 1) return ["Id", .. Enumerable.Range(1, 9).Select(j => "F" + j)];
+        var fields = new string[10];
+        fields[0] = "r" + record;
+        for (int j = 1; j < 10; j++) fields[j] = ((char)('a' + (record + j) % 26)).ToString() + (record % 10);
+        if (record % 97 == 0 || record % 1024 is 0 or 1 or 1023) fields[3] = $"q,{record}\n\"x\"";
+        return fields;
+    }
+
+    static string Encode(string[] fields) => string.Join(",", fields.Select(f => f.IndexOfAny([',', '"', '\n', '\r']) >= 0 ? "\"" + f.Replace("\"", "\"\"") + "\"" : f));
+
+    // A CSV beyond the former limits (1048576 records, 10000000 fields): scanned once per revision,
+    // then range reads seek through the index; checked against the generator, not the product parser.
+    static async Task IndexedAsync(string directory)
+    {
+        string root = Path.Combine(directory, "indexed");
+        Directory.CreateDirectory(root);
+        var policy = new FilePolicy([root]);
+        using var tools = new Tools(policy);
+        string path = Path.Combine(root, "indexed.csv");
+        const int records = 1_200_000;
+        using (var writer = new StreamWriter(path, false, new UTF8Encoding(false), 1 << 20))
+            for (int i = 1; i <= records; i++) { writer.Write(Encode(IndexedFields(i))); writer.Write("\r\n"); }
+        long bytes = new FileInfo(path).Length;
+        Check(bytes < Contract.DefaultMaxSourceBytes, $"the indexed fixture stays under the default source limit ({bytes} bytes)");
+        void Expect(string range, int from, int to, string label)
+        {
+            var rows = Items(tools.Read(path, ranges: [new RangeSelection(null, range)]).Result);
+            bool same = rows.GetArrayLength() == to - from + 1 && Enumerable.Range(0, to - from + 1).All(k => rows[k].GetProperty("row").GetInt32() == from + k && Values(rows[k]).SequenceEqual(IndexedFields(from + k)));
+            Check(same, $"{label}: rows {from}..{to} equal the generated records");
+        }
+        long scans = DelimitedText.Scans, hits = CsvScans.Hits;
+        var watch = Stopwatch.StartNew();
+        var info = Items(tools.Inspect(path).Result)[0];
+        long firstMs = watch.ElapsedMilliseconds;
+        Check(info.GetProperty("records").GetInt32() == records && info.GetProperty("storedCellArea").GetString() == "A1:J1200000" && info.GetProperty("storedCellCount").GetInt64() == 10L * records && DelimitedText.Scans == scans + 1,
+            "inspect counts 1200000 records and 12000000 fields, beyond the former limits, in one scan: " + info);
+        watch.Restart();
+        Expect("A1199998:J1200000", 1_199_998, 1_200_000, "the last records, from the cache");
+        long cachedMs = watch.ElapsedMilliseconds;
+        Check(DelimitedText.Scans == scans + 1 && CsvScans.Hits > hits, "the read after inspect reuses the cached scan of this revision");
+        Expect("A1:J3", 1, 3, "the first records");
+        Expect("A1022:J1027", 1022, 1027, "records across the first index boundary");
+        Expect("A600063:J600066", 600_063, 600_066, "records across an index boundary in the middle");
+        Expect("A1048575:J1048578", 1_048_575, 1_048_578, "records across the former worksheet row limit");
+        Check(DelimitedText.Scans == scans + 1, "range reads never scan again");
+        Console.WriteLine($"MEASURE: indexed CSV {records} records x 10 fields, {bytes} bytes; first inspect (hash + full scan) {firstMs} ms; cached tail read (hash + seek) {cachedMs} ms");
+        Check(cachedMs < firstMs, $"a cached read is faster than the first scan ({cachedMs} ms < {firstMs} ms)");
+        var hits2 = Items(tools.Search(path, "r1199999", match: "exact").Result);
+        Check(hits2[0].GetProperty("matchCount").GetInt32() == 1 && hits2[1].GetProperty("address").GetString() == "A1199999" && hits2[1].GetProperty("locator").GetString() == "csv#A1199999", "search reaches a record beyond row 1048576");
+        var found = Items(tools.FindRows(path, ["csv"], "Id", "r1150000", ["F1", "F9"]).Result);
+        Check(found[0].GetProperty("status").GetString() == "unique_key" && found[1].GetProperty("row").GetInt32() == 1_150_000, "find_rows finds a key beyond row 1048576");
+        var diff = Items(tools.Compare(path, path, new RangeSelection(null, "A1199990:J1200000"), new RangeSelection(null, "A1199990:J1200000")).Result);
+        Check(diff.GetArrayLength() == 0 && DelimitedText.Scans == scans + 1, "search, find_rows and compare stream the file without scanning it again");
+        Refused(tools.Read(path, ranges: [new RangeSelection(null, "A100000001")]).Result, "invalid_input", "a row beyond the CSV record limit is refused", "100000000");
+        Check(Items(tools.Read(path, ranges: [new RangeSelection(null, "A1200001:B1200001")]).Result)[0].GetProperty("values").EnumerateArray().All(v => v.ValueKind == JsonValueKind.Null), "a row after the last record reads blank");
+
+        // A changed file is a new revision and is scanned again.
+        File.AppendAllText(path, Encode(IndexedFields(records + 1)) + "\r\n");
+        Check(Items(tools.Inspect(path).Result)[0].GetProperty("records").GetInt32() == records + 1 && DelimitedText.Scans == scans + 2, "a changed file is scanned again");
+        Expect("A1200000:J1200001", 1_200_000, 1_200_001, "the appended record");
+        File.Delete(path);
+
+        // Non-ASCII content seeks to true byte offsets in every encoding: multi-byte UTF-8 and
+        // surrogate pairs (some split across the parser's 65536-character buffers), UTF-16 and Windows-1252.
+        static string[] Wide(int record, bool ascii1252) => record == 1 ? ["Id", "Text", "Note"] : ["n" + record, ascii1252 ? $"Café €{record} ñ" : $"Zoë 😀{record} 日本 €", record % 100 == 0 ? $"multi\nline, \"{record}\"" : "ü"];
+        var encodings = new (string Name, Encoding Encoding, bool Bom, bool Ascii1252)[]
+        {
+            ("utf-8", new UTF8Encoding(false), false, false), ("utf-8-bom", new UTF8Encoding(true), true, false),
+            ("utf-16le", new UnicodeEncoding(false, true), true, false), ("utf-16be", new UnicodeEncoding(true, true), true, false),
+            ("windows-1252", CodePagesEncodingProvider.Instance.GetEncoding(1252)!, false, true),
+        };
+        foreach (var (name, encoding, bom, cp) in encodings)
+        {
+            string file = Path.Combine(root, name + ".csv");
+            const int count = 9000;
+            string text = string.Concat(Enumerable.Range(1, count).Select(i => Encode(Wide(i, cp)) + "\n"));
+            File.WriteAllBytes(file, [.. bom ? encoding.GetPreamble() : [], .. encoding.GetBytes(text)]);
+            long before = DelimitedText.Scans;
+            var dialect = Items(tools.Inspect(file).Result)[0].GetProperty("csv");
+            Check(dialect.GetProperty("encoding").GetString() == (name == "utf-8-bom" ? "utf-8" : name), $"{name}: encoding {dialect}");
+            foreach (var (from, to) in new[] { (1023, 1026), (2047, 2050), (4095, 4101), (8190, 8250), (8990, 9000) })
+            {
+                var rows = Items(tools.Read(file, ranges: [new RangeSelection(null, $"A{from}:C{to}")], maxPageBytes: 220000).Result);
+                Check(rows.GetArrayLength() == to - from + 1 && Enumerable.Range(0, to - from + 1).All(k => Values(rows[k]).SequenceEqual(Wide(from + k, cp))), $"{name}: rows {from}..{to} seek correctly");
+            }
+            Check(DelimitedText.Scans == before + 1, $"{name}: one scan for inspect and every read");
+        }
+
+        // Malformed quoting late in the file is refused on the first call with its record number, and not cached.
+        string late = Path.Combine(root, "late.csv");
+        File.WriteAllText(late, string.Concat(Enumerable.Range(1, 3000).Select(i => i == 2900 ? "\"abc\"def,1\n" : $"v{i},{i}\n")), new UTF8Encoding(false));
+        long lateScans = DelimitedText.Scans;
+        Refused(tools.Read(late, ranges: [new RangeSelection(null, "A1")]).Result, "invalid_document", "malformed quoting at record 2900 is refused by a read of A1", "record 2900", "closing quote");
+        Refused(tools.Read(late, ranges: [new RangeSelection(null, "A1")]).Result, "invalid_document", "and again on the next call (a failed scan is not cached)", "record 2900");
+        Check(DelimitedText.Scans == lateScans + 2, "a failed scan is not cached");
+
+        // A cancelled scan is not cached.
+        string bomFile = Path.Combine(root, "utf-8-bom.csv");
+        CsvScans.Clear();
+        using (var lease = new SourceLease(bomFile, null, long.MaxValue))
+        {
+            long before = DelimitedText.Scans;
+            try { _ = new DelimitedText(bomFile, null, new CancellationToken(true)); Check(false, "a cancelled scan throws"); }
+            catch (OperationCanceledException) { }
+            var reread = new DelimitedText(bomFile, null, default);
+            Check(DelimitedText.Scans == before + 2 && !reread.Cached && new DelimitedText(bomFile, null, default).Cached, "a cancelled scan is not cached; the next complete scan is");
+        }
+        Check(new DelimitedText(bomFile, null, default) is { Cached: false }, "without a held lease nothing is cached or reused");
+
+        // The cache holds at most 8 scans.
+        CsvScans.Clear();
+        for (int i = 0; i < 11; i++)
+            Data(tools.Inspect(Write(root, $"small{i}.csv", $"a,b\n{i},x\n")).Result);
+        Check(CsvScans.Count == CsvScans.MaxEntries, $"the scan cache holds at most {CsvScans.MaxEntries} entries ({CsvScans.Count})");
+        await Task.CompletedTask;
     }
 
     // The tools/list surface: csv on the five read tools, read.maxPageBytes without a fixed default.
@@ -276,7 +410,7 @@ public static class TabularVerification
         Check(call.IsError != true && call.Content.OfType<TextContentBlock>().First().Text.Contains("Müller, Anna"), "the csv override binds over the protocol");
         var caps = await client.CallToolAsync("capabilities", new Dictionary<string, object?>());
         string capsText = caps.Content.OfType<TextContentBlock>().First().Text;
-        Check(capsText.Contains("\"csvRecords\":1048576") && capsText.Contains("\"csvScannedFields\":10000000") && capsText.Contains("\"readingSoftPageJsonBytes\":40000"), "capabilities reports the CSV limits and the soft page budget");
+        Check(capsText.Contains("\"csvRecords\":100000000") && capsText.Contains("\"csvScannedFields\":2000000000") && capsText.Contains("\"readingSoftPageJsonBytes\":40000"), "capabilities reports the CSV limits and the soft page budget");
         string guide = client.ServerInstructions ?? "";
         Check(guide.Contains(".csv") && guide.Length <= ServerGuide.MaxLength, "the instructions mention CSV within the cap: " + guide.Length);
     }

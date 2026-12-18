@@ -206,7 +206,7 @@ public sealed partial class WorkbookReader
             cells = others.Take(contextCells).Select(c =>
             {
                 var item = new Dictionary<string, object?> { ["Address"] = c.Address, ["ValueType"] = c.ValueType };
-                if (headers is not null && Header(headers, Address(c.Address).Col, contextChars) is { } header)
+                if (headers is not null && Header(headers, ReadingPackage.AddressIn(c.Address, DelimitedText.RecordLimit).Col, contextChars) is { } header)
                     item["header"] = header;
                 if (c.Value is not null)
                 {
