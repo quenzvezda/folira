@@ -19,7 +19,7 @@ public static class ServerGuide
         text.Append("Folira ").Append(write ? "reads and edits" : "works with")
             .Append(" local Excel workbooks (.xlsx spreadsheets").Append(read ? "; read only: .xlsm, .xls, .xlsb, and .csv/.tsv as one text sheet csv" : "")
             .Append(") and Word documents (.docx").Append(read ? "; read only: .docm, .doc" : "").Append(").");
-        if (read) text.Append(" Reading never changes the file; Office converts a private copy of .xls/.xlsb/.doc.");
+        if (read) text.Append(" Reading never changes the file; Office converts a copy of binary .xls/.xlsb/.doc; HTML saved as .xls/.doc or .htm is read as a document.");
         string? office = (render, native) switch
         {
             (true, true) => "Rendering, PDF export and native Excel tools",
@@ -30,9 +30,9 @@ public static class ServerGuide
         if (office is not null) text.Append(' ').Append(office).Append(" use a Folira-owned Office.");
         text.Append('\n');
         if (read)
-            text.Append("Flow: inspect (sheets and stored-cell area, or Word headings) -> find_rows (rows by key "
-                + "under a header) or search (any cell or paragraph text) -> read (ranges or Word blocks; part reads "
-                + "comments, headers, footers, notes). compare diffs two ranges or documents.\n");
+            text.Append("Flow: inspect (sheets, or Word headings) -> find_rows (rows by key column) or search "
+                + "(any text) -> read (ranges or Word blocks; part: comments, headers, footers, notes). compare diffs two "
+                + "ranges or documents.\n");
         if (read || native)
             text.Append("Paging: while result.pagination.hasMore, repeat the call with continuation=pagination.next, "
                 + "other arguments unchanged.\n");

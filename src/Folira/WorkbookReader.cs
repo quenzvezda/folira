@@ -33,8 +33,9 @@ public sealed partial class WorkbookReader : IDisposable
         }
         if (csv is not null)
             throw new InputException("csv applies to .csv and .tsv files only.");
-        // .xlsm has the same workbook parts; its VBA part is never read.
-        if (!Path.GetExtension(path).Equals(".xlsm", StringComparison.OrdinalIgnoreCase)) Kind(path, ".xlsx");
+        // .xlsm has the same workbook parts; its VBA part is never read. An .xls/.xlsb path reaches
+        // the reader only when its content is an .xlsx package (LegacyConversions.Attach).
+        if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsm" or ".xls" or ".xlsb")) Kind(path, ".xlsx");
         package = Open(path);
         var zip = package;
         try

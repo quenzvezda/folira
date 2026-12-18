@@ -31,7 +31,8 @@ public partial class Tools
         ct.ThrowIfCancellationRequested();
         return result;
     }
-    // A read source: the original file, pointed at its converted snapshot for .xls/.xlsb/.doc.
+    // A read source: the original file, pointed at its converted snapshot for .xls/.xlsb/.doc and
+    // HTML.
     SourceLease OpenRead(string path, string? expectedRevision)
     {
         var lease = policy.OpenReadSource(path, expectedRevision);
@@ -40,13 +41,17 @@ public partial class Tools
     }
     // The source as responses report it: the revision to pass back as expectedRevision, the
     // open-elsewhere note only when a private copy of the last saved version was read, the
-    // original extension of a converted file, and (inspect only) whether macros are present.
+    // original extension of a converted file, the content format of a file whose bytes differ
+    // from its extension (HTML, or OpenXML under a legacy name), and (inspect only) whether
+    // macros are present.
     internal static Dictionary<string, object?> SourceOf(SourceLease source, bool inspect = false)
     {
         var result = new Dictionary<string, object?> { ["revision"] = source.Revision };
         if (source.OpenElsewhere) result["openElsewhere"] = SourceLease.OpenElsewhereNote;
         if (source.ConvertedFrom is not null) result["convertedFrom"] = source.ConvertedFrom;
-        if (inspect && (source.ConvertedFrom is not null ? source.ConvertedMacros : ReadFormats.IsMacroEnabled(source.Path) && LegacyContainer.PackageMacros(source.ContentPath)))
+        if (source.ContentFormat is not null) result["contentFormat"] = source.ContentFormat;
+        if (inspect && (source.ConvertedFrom is not null ? source.ConvertedMacros
+            : (ReadFormats.IsMacroEnabled(source.Path) || source.ContentFormat is "docx" or "xlsx") && LegacyContainer.PackageMacros(source.ContentPath)))
             result["macros"] = MacrosNote;
         return result;
     }

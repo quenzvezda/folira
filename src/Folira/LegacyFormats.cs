@@ -87,11 +87,24 @@ internal static class LegacyContainer
         $"This {extension} file is password-protected (encrypted). Folira never asks for, stores or tries passwords.",
         $"Open it in {(extension == ".doc" ? "Word" : "Excel")} with its password and save an unencrypted {(extension == ".doc" ? ".docx" : ".xlsx")} copy, then read that copy.");
 
-    static FoliraException NotBinary(string extension) => new("unsupported_format",
-        $"This {extension} file is not {(extension == ".doc" ? "a Word 97-2003 binary document" : extension == ".xlsb" ? "an Excel Binary Workbook" : "an Excel 97-2003 binary workbook")}: it is probably HTML, XML or text saved with a {extension} name. Folira does not open such files in Office, which would fetch the external resources they reference.",
-        extension == ".doc"
-            ? "Open it in Word yourself and save it as a Word Document (.docx), then read that copy."
-            : "If it is a table exported as HTML or text, open it in Excel yourself and save it as an Excel Workbook (.xlsx) or as .csv, then read that copy.");
+    static FoliraException NotBinary(string extension) => NotReadable(extension, ContentKind.Text);
+
+    // Content that no read route handles: text that is not HTML (XML Spreadsheet 2003, RTF, MHT,
+    // CSV or plain text), other binary content, or a container under an .htm/.html name.
+    internal static FoliraException NotReadable(string extension, ContentKind kind)
+    {
+        if (extension is ".htm" or ".html")
+            return new("unsupported_format", $"This {extension} file is not HTML text but {(kind == ContentKind.Compound ? "a compound file" : kind == ContentKind.Zip ? "a ZIP package" : "binary content")}.",
+                "Rename it to its real type (.xls, .doc, .xlsx or .docx) and read it, or open it in the program that created it.");
+        string binary = extension == ".doc" ? "a Word 97-2003 binary document" : extension == ".xlsb" ? "an Excel Binary Workbook" : "an Excel 97-2003 binary workbook";
+        return new("unsupported_format",
+            kind == ContentKind.Binary
+                ? $"This {extension} file is neither {binary} nor HTML nor an OpenXML package; Folira does not read it."
+                : $"This {extension} file is neither {binary} nor HTML: it is probably XML (such as XML Spreadsheet 2003), RTF, MHT or plain text saved with a {extension} name. Folira does not open such files in Office, which would fetch the external resources they reference.",
+            extension == ".doc"
+                ? "Open it in Word yourself and save it as a Word Document (.docx), then read that copy."
+                : "If it is a table exported as XML or text, open it in Excel yourself and save it as an Excel Workbook (.xlsx) or as .csv, then read that copy.");
+    }
 
     static FoliraException NoStream(string extension, string what) => new("unsupported_format",
         $"This {extension} file is a compound file without {what}; it is not a file Folira converts.",
@@ -247,9 +260,12 @@ internal static class LegacyContainer
 
 // Read tools read .xls, .xlsb and .doc through a server-owned .xlsx/.docx snapshot that a
 // Folira-owned Office saves from a private copy (Office.RunAsync, convert mode: owned
-// process, shared lane, timeout and quarantine). Snapshots are cached by path and revision
-// (at most 4, 10 minutes each, deleted on expiry and shutdown), so paging does not start Office
-// again. The original file is only read once, to copy it; its revision stays the identity.
+// process, shared lane, timeout and quarantine). HTML saved under one of these names, or as
+// .htm/.html, is converted without Office by HtmlConversion into a .docx snapshot in the same
+// cache; an OpenXML package under a legacy name is read directly. Snapshots are cached by path
+// and revision (at most 4, 10 minutes each, deleted on expiry and shutdown), so paging does not
+// convert again. The original file is only read, never opened by Office; its revision stays
+// the identity.
 public sealed class LegacyConversions : IDisposable
 {
     public const int MaxEntries = 4;
@@ -258,7 +274,7 @@ public sealed class LegacyConversions : IDisposable
     // timeout, for example), so a retry finds the finished snapshot instead of starting over.
     internal static TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(120);
 
-    sealed class Entry(string source, string revision, ArtifactLease lease, SourceLease content, bool macros, double convertMs)
+    sealed class Entry(string source, string revision, ArtifactLease lease, SourceLease content, bool macros, double convertMs, string? contentFormat = null)
     {
         public string Source { get; } = source;
         public string Revision { get; } = revision;
@@ -266,6 +282,8 @@ public sealed class LegacyConversions : IDisposable
         public SourceLease Content { get; } = content;
         public bool Macros { get; } = macros;
         public double ConvertMs { get; } = convertMs;
+        // "html" for a snapshot converted without Office; null for an Office conversion.
+        public string? ContentFormat { get; } = contentFormat;
         public long Created { get; } = Stopwatch.GetTimestamp();
         public int Pins;
         public bool Expired, Removed;
@@ -290,7 +308,70 @@ public sealed class LegacyConversions : IDisposable
         timer = new Timer(_ => { lock (gate) Expire(); }, null, 1000, 1000);
     }
 
-    public static bool Needed(string path) => Path.GetExtension(path).ToLowerInvariant() is ".xls" or ".xlsb" or ".doc";
+    // Extensions whose content decides how they are read.
+    public static bool Needed(string path) => Path.GetExtension(path).ToLowerInvariant() is ".xls" or ".xlsb" or ".doc" or ".htm" or ".html";
+
+    internal static bool HtmlName(string path) => Path.GetExtension(path).ToLowerInvariant() is ".htm" or ".html";
+
+    // A cheap look at the first bytes before the source is opened (routing and the size
+    // question); null when the file cannot be read now, which the source open then reports.
+    internal static ContentKind? Peek(string path)
+    {
+        try { return ContentSniff.Of(PathGuard.Peek(path, ContentSniff.HeadBytes), HtmlName(path)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or FoliraException) { return null; }
+    }
+
+    // HTML content under any name the read tools sniff: read as a document.
+    internal static bool IsHtml(string path) => Needed(path) && Peek(path) == ContentKind.Html;
+
+    // How a read tool uses the file: an Office conversion copies and loads it (Process); HTML
+    // and OpenXML content are read (Read). An unreadable peek counts as Process, the stricter use.
+    internal static SourceUse UseOf(string path)
+    {
+        if (!Needed(path) || HtmlName(path)) return SourceUse.Read;
+        return Peek(path) switch
+        {
+            ContentKind.Html or ContentKind.Text or ContentKind.Binary => SourceUse.Read,
+            ContentKind.Zip when !Path.GetExtension(path).Equals(".xlsb", StringComparison.OrdinalIgnoreCase) => SourceUse.Read,
+            _ => SourceUse.Process,
+        };
+    }
+
+    enum Route { Office, Html, Direct }
+
+    // What reads the held source, decided from its bytes: a compound file (or an .xlsb package)
+    // goes to Office, HTML to HtmlConversion, an OpenXML package of the expected family is read
+    // directly; anything else is refused before any conversion.
+    static (Route Route, string? Format) Classify(SourceLease source, string extension)
+    {
+        byte[] head = new byte[ContentSniff.HeadBytes];
+        source.Stream.Position = 0;
+        int read = source.Stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+        source.Stream.Position = 0;
+        bool htmlName = extension is ".htm" or ".html";
+        var kind = ContentSniff.Of(head.AsSpan(0, read), htmlName);
+        if (kind == ContentKind.Html) return (Route.Html, "html");
+        if (kind == ContentKind.Compound && !htmlName) return (Route.Office, null);
+        if (kind == ContentKind.Zip && !htmlName)
+        {
+            bool word, workbook, binary;
+            using (var package = ReadingPackage.Open(source.ContentPath))
+            {
+                word = package.GetEntry("word/document.xml") is not null;
+                workbook = package.GetEntry("xl/workbook.xml") is not null;
+                binary = package.GetEntry("xl/workbook.bin") is not null;
+            }
+            if (extension == ".doc" && word) return (Route.Direct, "docx");
+            if (extension is ".xls" or ".xlsb" && workbook) return (Route.Direct, "xlsx");
+            if (extension == ".xlsb" && binary) return (Route.Office, null);
+            string? modern = word ? ".docx (or .docm if it has macros)" : workbook ? ".xlsx (or .xlsm if it has macros)" : binary ? ".xlsb" : null;
+            throw new FoliraException("unsupported_format",
+                modern is null ? $"This {extension} file is a ZIP package without a Word document or Excel workbook part."
+                    : $"This {extension} file is an OpenXML package of another type ({(word ? "a Word document" : "an Excel workbook")}).",
+                modern is null ? "Open it in the program that created it and save it as .xlsx or .docx, then read that copy." : $"Rename it to {modern} and read it directly.");
+        }
+        throw LegacyContainer.NotReadable(extension, kind);
+    }
 
     public object State { get { lock (gate) return new { entries = entries.Count, converting = pending.Count, maxEntries = MaxEntries, lifetimeSeconds = Lifetime.TotalSeconds }; } }
 
@@ -303,6 +384,7 @@ public sealed class LegacyConversions : IDisposable
         if (!Needed(path)) return null;
         string extension = Path.GetExtension(path).ToLowerInvariant();
         Task<Entry>? task = null;
+        bool office = true;
         using (var source = policy.OpenReadSource(path, expectedRevision))
         {
             string key = Key(source.Path, source.Revision);
@@ -315,20 +397,30 @@ public sealed class LegacyConversions : IDisposable
             }
             if (task is null)
             {
-                // A private copy, checked before Office sees it; the original is released before
-                // Office starts and is never opened, locked or saved by Office.
+                var (route, _) = Classify(source, extension);
+                if (route == Route.Direct) return null;
+                office = route == Route.Office;
+                // The size question was asked for the content seen before the file was opened.
+                if (office && source.Use != SourceUse.Process)
+                    throw new FoliraException("source_changed", "The file changed while Folira checked its content.", "Retry the request.");
                 var stage = new ArtifactLease(policy);
                 try
                 {
                     string input = Path.Combine(stage.DirectoryPath, "source" + extension);
-                    using (var copy = new FileStream(input, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    var facts = new LegacyContainer.Facts(false, false);
+                    if (office)
                     {
-                        source.Stream.Position = 0;
-                        await source.Stream.CopyToAsync(copy, ct);
-                        copy.Flush(true);
+                        // A private copy, checked before Office sees it; the original is released
+                        // before Office starts and is never opened, locked or saved by Office.
+                        using (var copy = new FileStream(input, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            source.Stream.Position = 0;
+                            await source.Stream.CopyToAsync(copy, ct);
+                            copy.Flush(true);
+                        }
+                        source.Verify();
+                        facts = LegacyContainer.Check(input, extension);
                     }
-                    source.Verify();
-                    var facts = LegacyContainer.Check(input, extension);
                     TaskCompletionSource<Entry>? owned = null;
                     lock (gate)
                     {
@@ -341,19 +433,68 @@ public sealed class LegacyConversions : IDisposable
                     }
                     if (owned is not null)
                     {
-                        _ = ConvertAsync(owned, key, source.Path, source.Revision, stage, input, extension, facts);
+                        var mine = stage;
                         stage = null;
+                        // HTML is converted from the held source, in this request.
+                        if (office) _ = ConvertAsync(owned, key, source.Path, source.Revision, mine, input, extension, facts);
+                        else await ConvertHtmlAsync(owned, key, source, mine, ct);
                     }
                 }
                 finally { stage?.Dispose(); }
             }
         }
-        if (!task.IsCompleted) NativeProgress.Report("Converting a private copy of the " + extension + " file through Office");
+        if (!task.IsCompleted) NativeProgress.Report(office ? "Converting a private copy of the " + extension + " file through Office" : "Waiting for the HTML conversion of the file");
         var entry = await task.WaitAsync(ct);
         lock (gate)
         {
             if (entry.Removed) throw new FoliraException("source_changed", "The converted copy was removed before it could be read.", "Retry the request.");
             return PinOf(entry);
+        }
+    }
+
+    // HTML: a managed conversion of the held source (no Office, nothing fetched) into an
+    // internal .docx. A cancelled or failed conversion is not cached.
+    async Task ConvertHtmlAsync(TaskCompletionSource<Entry> completion, string key, SourceLease source, ArtifactLease stage, CancellationToken ct)
+    {
+        bool owned = true;
+        try
+        {
+            string output = Path.Combine(stage.DirectoryPath, "converted.docx");
+            var clock = Stopwatch.StartNew();
+            NativeProgress.Report("Reading the HTML file without Office");
+            await Task.Run(() => HtmlConversion.Convert(source.Stream, output, ct, NativeProgress.Report), ct);
+            source.Verify();
+            var content = new SourceLease(output, null, policy.InternalSourceBytes);
+            var entry = new Entry(source.Path, source.Revision, stage, content, false, clock.Elapsed.TotalMilliseconds, "html");
+            owned = false;
+            Store(key, entry);
+            completion.SetResult(entry);
+        }
+        catch (Exception e)
+        {
+            lock (gate) pending.Remove(key);
+            if (owned) stage.Dispose();
+            completion.TrySetException(e);
+        }
+    }
+
+    // Adds a finished snapshot to the cache: older revisions of the same file leave it, and
+    // the oldest unpinned entries go above MaxEntries.
+    void Store(string key, Entry entry)
+    {
+        lock (gate)
+        {
+            pending.Remove(key);
+            if (disposed) { Remove(entry); throw new ObjectDisposedException(nameof(LegacyConversions)); }
+            // An older revision of the same file is no longer readable through the cache.
+            foreach (var old in entries.Where(e => e.Source.Equals(entry.Source, StringComparison.OrdinalIgnoreCase)).ToArray())
+            {
+                old.Expired = true;
+                if (old.Pins == 0) Remove(old);
+            }
+            entries.Add(entry);
+            foreach (var oldest in entries.Where(e => e.Pins == 0 && e != entry).ToArray())
+                if (entries.Count > MaxEntries) Remove(oldest);
         }
     }
 
@@ -386,20 +527,7 @@ public sealed class LegacyConversions : IDisposable
             catch { content.Dispose(); throw; }
             var entry = new Entry(source, revision, stage, content, facts.Macros, convertMs);
             owned = false;
-            lock (gate)
-            {
-                pending.Remove(key);
-                if (disposed) { Remove(entry); throw new ObjectDisposedException(nameof(LegacyConversions)); }
-                // An older revision of the same file is no longer readable through the cache.
-                foreach (var old in entries.Where(e => e.Source.Equals(source, StringComparison.OrdinalIgnoreCase)).ToArray())
-                {
-                    old.Expired = true;
-                    if (old.Pins == 0) Remove(old);
-                }
-                entries.Add(entry);
-                foreach (var oldest in entries.Where(e => e.Pins == 0 && e != entry).ToArray())
-                    if (entries.Count > MaxEntries) Remove(oldest);
-            }
+            Store(key, entry);
             completion.SetResult(entry);
         }
         catch (Exception e)
@@ -425,15 +553,23 @@ public sealed class LegacyConversions : IDisposable
     }
 
     // Points a read of the original file at its converted snapshot. The caller pinned the
-    // snapshot with PrepareAsync; a missing one means the file changed after that.
+    // snapshot with PrepareAsync; a missing one means the file changed after that. An OpenXML
+    // package under a legacy name needs no snapshot and is read in place.
     internal void Attach(SourceLease lease)
     {
         if (!Needed(lease.Path)) return;
         lock (gate)
         {
-            var entry = Find(lease.Path, lease.Revision, includeExpired: true) ?? throw new FoliraException("source_changed", "The file changed while Folira was converting it.", "Retry the request.");
-            lease.UseConverted(entry.Content.Path, entry.Macros);
+            if (Find(lease.Path, lease.Revision, includeExpired: true) is { } entry)
+            {
+                if (entry.ContentFormat is null) lease.UseConverted(entry.Content.Path, entry.Macros);
+                else lease.UseSnapshot(entry.Content.Path, entry.ContentFormat);
+                return;
+            }
         }
+        var (route, format) = Classify(lease, Path.GetExtension(lease.Path).ToLowerInvariant());
+        if (route != Route.Direct) throw new FoliraException("source_changed", "The file changed while Folira was converting it.", "Retry the request.");
+        lease.UseDirect(format!);
     }
 
     // A pinned snapshot stays readable after it expires, until its last pin is released.

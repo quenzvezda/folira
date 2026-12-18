@@ -21,7 +21,8 @@ Folira targets saved `.xlsx` and `.docx` files and supports a bounded set of doc
 | --- | --- |
 | `.xlsx`, `.docx` | Directly; every tool. |
 | `.xlsm`, `.docm` | Directly, without Office; macros are never read or run. Read tools and `export_word_markdown` only. |
-| `.xls`, `.xlsb`, `.doc` | A Folira-owned Excel or Word converts a private copy to `.xlsx`/`.docx`; the original is never opened by Office. Read tools and `export_word_markdown` only; needs desktop Office. |
+| `.xls`, `.xlsb`, `.doc` | A Folira-owned Excel or Word converts a private copy to `.xlsx`/`.docx`; the original is never opened by Office. Read tools and `export_word_markdown` only; needs desktop Office. An `.xlsx`/`.docx` package under one of these names is read directly, and HTML (web exports) as below. |
+| `.htm`, `.html`, and HTML saved as `.xls`/`.doc` | As a document (headings, paragraphs, lists, tables, embedded images), without Office; nothing is fetched. Read tools except `find_rows`, and `export_word_markdown`. |
 | `.csv`, `.tsv` | Directly, as one text-only sheet. Read tools only. |
 
 Tools carry MCP annotations that mark read-only and destructive operations, and `serve --toolsets read` (or any subset of `read`, `write`, `native`, `render`, `support`) offers only the tools a client needs. See the [tool reference](docs/TOOLS.md) for supported inputs and limits.

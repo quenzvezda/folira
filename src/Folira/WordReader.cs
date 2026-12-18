@@ -19,8 +19,9 @@ public sealed partial class WordReader : IDisposable
     public bool IncludeRuns { get; init; }
     public WordReader(string path)
     {
-        // .docm has the same document parts; its VBA part is never read.
-        if (!Path.GetExtension(path).Equals(".docm", StringComparison.OrdinalIgnoreCase)) Kind(path, ".docx");
+        // .docm has the same document parts; its VBA part is never read. A .doc path reaches the
+        // reader only when its content is a .docx package (LegacyConversions.Attach).
+        if (Path.GetExtension(path).ToLowerInvariant() is not (".docm" or ".doc")) Kind(path, ".docx");
         zip = Open(path);
         try
         {
@@ -59,13 +60,26 @@ public sealed partial class WordReader : IDisposable
     {
         string? id = (string?)blip.Attribute(R + "embed"), link = (string?)blip.Attribute(R + "link");
         if (id is null)
+        {
+            // The linked target is reported (shortened), never fetched.
+            string? target = link is null ? null : (string?)partRels.FirstOrDefault(r => (string?)r.Attribute("Id") == link)?.Attribute("Target");
+            if (target is null)
+                return new
+                {
+                    locator,
+                    relationshipId = link,
+                    supported = false,
+                    reason = "external/linked image; never fetched"
+                };
             return new
             {
                 locator,
                 relationshipId = link,
                 supported = false,
-                reason = "external/linked image; never fetched"
+                reason = "external/linked image; never fetched",
+                target = target.Length > 240 ? target[..240] + "..." : target
             };
+        }
         var rel = partRels.SingleOrDefault(r => (string?)r.Attribute("Id") == id);
         if (rel is null)
             return new

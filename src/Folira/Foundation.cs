@@ -31,11 +31,11 @@ public static class Contract
         string hint = extension is ".csv" or ".tsv"
             ? "Reading .csv and .tsv files is supported by inspect, read, search, find_rows and compare. To change, render or recalculate the data, save it in Excel as an Excel Workbook (.xlsx) and use that copy."
             : extension is ".xls" or ".xlsm" or ".xlsb"
-            ? "Reading .xlsm, .xls and .xlsb files is supported by inspect, read, search, find_rows and compare. To change, render or recalculate the data, save it in Excel as an Excel Workbook (.xlsx) and use that copy."
+            ? "Reading .xlsm, .xls and .xlsb files is supported by inspect, read, search, find_rows and compare (HTML saved as .xls is read as a document, without find_rows). To change, render or recalculate the data, save it in Excel as an Excel Workbook (.xlsx) and use that copy."
             : extension is ".doc" or ".docm"
-            ? "Reading .docm and .doc files is supported by inspect, read, search, compare, read_word_image and export_word_markdown. To change or render the document, save it in Word as a Word Document (.docx) and use that copy."
+            ? "Reading .docm and .doc files (also HTML saved as .doc) is supported by inspect, read, search, compare, read_word_image and export_word_markdown. To change or render the document, save it in Word as a Word Document (.docx) and use that copy."
             : extension is ".htm" or ".html"
-            ? "Open it in Excel and save it as an Excel Workbook (.xlsx), then retry; files exported as .xls are often HTML tables."
+            ? "Reading .htm and .html files as documents is supported by inspect, read, search, compare, read_word_image and export_word_markdown. To edit or render it, save it in Word as .docx or in Excel as .xlsx and use that copy."
             : extension is ".rtf" or ".odt"
                 ? "Open it in Word and save it as a Word Document (.docx), then retry."
                 : "Save the document as .xlsx or .docx, then retry.";
@@ -168,8 +168,9 @@ public sealed class FilePolicy
     {
         path = Authorize(path);
         _ = ReadFormats.Of(path);
-        // Legacy files are copied and converted through Office, so they are processed, not just read.
-        return new SourceLease(path, expectedRevision, this, LegacyConversions.Needed(path) ? SourceUse.Process : SourceUse.Read);
+        // Binary legacy files are copied and converted through Office, so they are processed, not
+        // just read; HTML and OpenXML content under the same names is read (LegacyConversions.UseOf).
+        return new SourceLease(path, expectedRevision, this, LegacyConversions.UseOf(path));
     }
     public SourceLease OpenSource(string path, string? expectedRevision = null)
     {
@@ -225,6 +226,17 @@ public sealed class PathGuard : IDisposable
         catch { guard.Dispose(); throw; }
     }
     public static FileStream OpenRead(string path) => new(OpenChecked(path, 1), FileAccess.Read);
+
+    // The first bytes of a file, to decide how it is read before it is opened as a source. Read,
+    // write and delete sharing: a look never blocks or fails because another program has it open.
+    internal static byte[] Peek(string path, int count)
+    {
+        using var guard = Open(path, false);
+        using var stream = new FileStream(OpenChecked(path, 7), FileAccess.Read);
+        byte[] buffer = new byte[count];
+        int read = stream.ReadAtLeast(buffer, count, throwOnEndOfStream: false);
+        return buffer[..read];
+    }
 
     // FILE_SHARE_READ only: the held source cannot be written while Folira reads it. A
     // program that already holds the file for writing (Excel or Word with the document
@@ -310,25 +322,38 @@ public sealed class SourceLease : IDisposable
     public string? ConvertedFrom { get; private set; }
     // Macros found in the original container when it was converted.
     internal bool ConvertedMacros { get; private set; }
+    // What the bytes of a file under a legacy or .htm/.html name hold when that differs from its
+    // extension: "html" (read through a snapshot converted without Office), or "docx"/"xlsx" (an
+    // OpenXML package read in place).
+    public string? ContentFormat { get; private set; }
+    // How the size check treated the file (LargeFiles): read, or processed (copied and loaded).
+    internal SourceUse Use { get; }
     internal void UseConverted(string contentPath, bool macros)
     {
         ContentPath = contentPath;
         ConvertedFrom = System.IO.Path.GetExtension(Path).ToLowerInvariant();
         ConvertedMacros = macros;
     }
+    internal void UseSnapshot(string contentPath, string contentFormat)
+    {
+        ContentPath = contentPath;
+        ContentFormat = contentFormat;
+    }
+    internal void UseDirect(string contentFormat) => ContentFormat = contentFormat;
     // Source identity for responses: the caller already knows the path it passed, so only the
     // revision, plus what was read when the source is open in another program.
     public object Identity => OpenElsewhere ? new { revision = Revision, openElsewhere = OpenElsewhereNote } : (object)new { revision = Revision };
     internal const string OpenElsewhereNote = "The file is open in another program; Folira read a private copy of its last saved version. Unsaved changes in that program are not included.";
     // A fixed byte limit: internal files and callers without a policy.
     public SourceLease(string path, string? expected, long maxSourceBytes = Contract.DefaultMaxSourceBytes, FilePolicy? policy = null)
-        : this(path, expected, policy, (_, stream) => Contract.CheckSourceSize(stream.Length, maxSourceBytes)) { }
+        : this(path, expected, policy, (_, stream) => Contract.CheckSourceSize(stream.Length, maxSourceBytes), SourceUse.Process) { }
     // A user's file: up to the configured limit, or larger once the user approved it (LargeFiles).
     internal SourceLease(string path, string? expected, FilePolicy policy, SourceUse use)
-        : this(path, expected, policy, (checkedPath, stream) => policy.LargeFiles.Check(checkedPath, stream, use)) { }
-    SourceLease(string path, string? expected, FilePolicy? policy, Action<string, FileStream> checkSize)
+        : this(path, expected, policy, (checkedPath, stream) => policy.LargeFiles.Check(checkedPath, stream, use), use) { }
+    SourceLease(string path, string? expected, FilePolicy? policy, Action<string, FileStream> checkSize, SourceUse use)
     {
         Path = path;
+        Use = use;
         ContentPath = path;
         guard = PathGuard.Open(path, false);
         try
@@ -393,7 +418,7 @@ public sealed class ArtifactLease : IDisposable
         {
             if (Retain) { directoryGuard.Dispose(); guard.Dispose(); return; }
             // Delete only our known outputs, never enumerate or recursively follow a tree.
-            foreach (string name in new[] { "page-0.png", "page-1.png", "page-2.png", "page-3.png", "page-4.png", "page-5.png", "page-6.png", "page-7.png", "source.pdf", "preview.pdf", "preview.png", "working.xlsx", "working.docx", "source.xlsx", "source.docx", "source.csv", "source.tsv", "source.xlsm", "source.docm", "source.xls", "source.xlsb", "source.doc", "converted.xlsx", "converted.docx", "calculated.xlsx", "working-" + Id + ".xlsx" }) File.Delete(Path.Combine(DirectoryPath, name));
+            foreach (string name in new[] { "page-0.png", "page-1.png", "page-2.png", "page-3.png", "page-4.png", "page-5.png", "page-6.png", "page-7.png", "source.pdf", "preview.pdf", "preview.png", "working.xlsx", "working.docx", "source.xlsx", "source.docx", "source.csv", "source.tsv", "source.xlsm", "source.docm", "source.xls", "source.xlsb", "source.doc", "source.htm", "source.html", "converted.xlsx", "converted.docx", "calculated.xlsx", "working-" + Id + ".xlsx" }) File.Delete(Path.Combine(DirectoryPath, name));
             directoryGuard.Dispose();
             System.IO.Directory.Delete(DirectoryPath, false);
             if (internalCache) policy.UnregisterInternal(DirectoryPath);

@@ -166,12 +166,14 @@ public static partial class ExcelDirectVerification
             "an unknown keyMatch lists the accepted modes");
         string legacyExport = Path.Combine(directory, "web-export.xls");
         File.WriteAllText(legacyExport, "<html><body><table><tr><td>synthetic</td></tr></table></body></html>");
-        // .xls is read through an Office conversion now, but a web export saved as .xls is
-        // refused by its signature before Office starts, as an unsupported format.
-        var unsupported = tools.Inspect(legacyExport).Result;
-        Error(unsupported, "unsupported_format", "an HTML web export named .xls is an unsupported format, not a generic input error");
-        Check(ErrorField(unsupported, "message")!.StartsWith("This .xls file is not an Excel 97-2003 binary workbook", StringComparison.Ordinal) && ErrorField(unsupported, "action")!.Contains(".xlsx", StringComparison.Ordinal),
-            "unsupported_format names the extension and suggests saving as .xlsx");
+        // A web export saved as .xls was refused as unsupported_format; it is now read as an
+        // HTML document without Office, and find_rows explains that it is not a sheet.
+        var webExport = tools.Read(legacyExport).Result;
+        Check(webExport.IsError != true && webExport.Content.OfType<TextContentBlock>().First().Text.Contains("\"contentFormat\":\"html\"", StringComparison.Ordinal)
+            && webExport.Content.OfType<TextContentBlock>().First().Text.Contains("synthetic", StringComparison.Ordinal), "an HTML web export named .xls is read as a document (contentFormat html)");
+        var notSheet = tools.FindRows(legacyExport, ["Sheet1"], "Key", "x", ["Owner"]).Result;
+        Error(notSheet, "invalid_input", "find_rows on an HTML web export named .xls is an input error");
+        Check(ErrorField(notSheet, "action")!.Contains("read as a document", StringComparison.Ordinal), "the find_rows refusal says the HTML file is read as a document");
         string ods = Path.Combine(directory, "calc.ods");
         File.WriteAllBytes(ods, [0x50, 0x4b, 0x03, 0x04]);
         var spreadsheet = tools.Inspect(ods).Result;

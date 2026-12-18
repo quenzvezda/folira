@@ -97,7 +97,7 @@ public static class LegacyVerification
         for (int i = streams.Length + 1; i < 4; i++) Entry(i, "", 0, None, None, 0, 0);
         return [.. header, .. fatSector, .. directory, .. body];
     }
-    static byte[] Biff(bool filePass, byte sheetType = 0)
+    internal static byte[] Biff(bool filePass, byte sheetType = 0)
     {
         var records = new List<byte>();
         void Record(ushort type, byte[] data) { records.AddRange(BitConverter.GetBytes(type)); records.AddRange(BitConverter.GetBytes((ushort)data.Length)); records.AddRange(data); }
@@ -207,16 +207,24 @@ public static class LegacyVerification
         {
             string html = Path.Combine(files, "export.xls");
             File.WriteAllText(html, "<html><body><table><tr><td><img src=\"http://example.invalid/x.png\">1</td></tr></table></body></html>");
-            Refused(await tools.Inspect(html), "unsupported_format", "HTML saved as .xls is refused before Excel", "HTML", "external resources");
+            // Was refused as unsupported_format; HTML is now read as a document without Office
+            // (html-test covers it in depth) and its remote image is reported, never fetched.
+            var htmlRead = Data(await tools.Read(html));
+            Check(htmlRead.GetProperty("source").GetProperty("contentFormat").GetString() == "html" && htmlRead.ToString().Contains("http://example.invalid/x.png", StringComparison.Ordinal)
+                && htmlRead.ToString().Contains("never fetched", StringComparison.Ordinal), "HTML saved as .xls is read as a document without Office; its remote image is never fetched");
             string text = Path.Combine(files, "notes.doc");
             File.WriteAllText(text, "{\\rtf1 plain text}");
             Refused(await tools.Read(text), "unsupported_format", "RTF/text saved as .doc is refused before Word", "Word 97-2003");
             string renamed = Path.Combine(files, "renamed.xls");
             File.Copy(book, renamed);
-            Refused(await tools.Inspect(renamed), "unsupported_format", ".xlsx renamed to .xls points at renaming", "Rename it to .xlsx");
+            // Was refused ("Rename it to .xlsx"); an OpenXML package under a legacy name is now read directly.
+            RangeSelection[] renamedRange = [new("Data", "A1:B3")];
+            var renamedRead = Data(await tools.Read(renamed, ranges: renamedRange));
+            Check(renamedRead.GetProperty("source").GetProperty("contentFormat").GetString() == "xlsx" && renamedRead.GetProperty("result").GetProperty("items").ToString() == Data(await tools.Read(book, ranges: renamedRange)).GetProperty("result").GetProperty("items").ToString(),
+                ".xlsx renamed to .xls is read directly (contentFormat xlsx)");
             string fakeXlsb = Path.Combine(files, "renamed.xlsb");
             File.Copy(book, fakeXlsb);
-            Refused(await tools.Inspect(fakeXlsb), "unsupported_format", ".xlsx renamed to .xlsb points at renaming", "Rename it to .xlsx");
+            Check(Data(await tools.Inspect(fakeXlsb)).GetProperty("source").GetProperty("contentFormat").GetString() == "xlsx", ".xlsx renamed to .xlsb is read directly (contentFormat xlsx)");
             string damaged = Path.Combine(files, "damaged.xls");
             File.WriteAllBytes(damaged, [.. LegacyContainer.CompoundSignature, .. new byte[504]]);
             Refused(await tools.Inspect(damaged), "invalid_document", "a damaged compound file is refused before Excel");

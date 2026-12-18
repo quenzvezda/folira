@@ -8,8 +8,8 @@ namespace Folira;
 
 // How a tool uses its source file, which decides the hard size ceiling and how the user is asked.
 // Read: a direct read tool streams it. Process: it is copied and loaded, possibly by Office
-// (write, native, render and export tools, legacy .xls/.xlsb/.doc conversion, embedded images,
-// checkpoints).
+// (write, native, render and export tools, Office conversion of binary .xls/.xlsb/.doc, embedded
+// images, checkpoints). HTML converted without Office is read.
 public enum SourceUse { Read, Process }
 
 // --max-source-bytes is the size up to which files are processed without asking. A larger file,
@@ -168,7 +168,8 @@ public sealed class LargeFiles
     // Verification: forget approvals, as after a server restart.
     internal void ForgetApprovals() => approved.Clear();
 
-    // Source arguments per tool. Read tools on .xls/.xlsb/.doc convert the file, so they process it.
+    // Source arguments per tool. Read tools on a binary .xls/.xlsb/.doc convert the file, so they
+    // process it (Filter asks LegacyConversions.UseOf).
     static readonly Dictionary<string, (SourceUse Use, string[] Arguments)> sources = new(StringComparer.Ordinal)
     {
         ["inspect"] = (SourceUse.Read, ["path"]),
@@ -205,7 +206,7 @@ public sealed class LargeFiles
         if (arguments is null || !sources.TryGetValue(tool, out var entry)) return found;
         foreach (string name in entry.Arguments)
             if (arguments.TryGetValue(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } path)
-                found.Add((path, entry.Use == SourceUse.Read && LegacyConversions.Needed(path) ? SourceUse.Process : entry.Use, false));
+                found.Add((path, entry.Use, false));
         if (entry.Use == SourceUse.Process)
             foreach (var value in arguments.Values) Images(value, found);
         return found;
@@ -237,7 +238,9 @@ public sealed class LargeFiles
                     if (!image && !Opens(tool, authorized)) continue;
                 }
                 catch (Exception) { continue; }
-                await policy.LargeFiles.ConfirmAsync(request.Server, tool, authorized, use, cancellationToken);
+                // A read tool processes a binary .xls/.xlsb/.doc (Office converts a copy); HTML and
+                // OpenXML content under those names is read. The first bytes decide.
+                await policy.LargeFiles.ConfirmAsync(request.Server, tool, authorized, use == SourceUse.Read && !image ? LegacyConversions.UseOf(authorized) : use, cancellationToken);
             }
         }
         catch (Exception e) { return Contract.Result(Guid.NewGuid().ToString("N"), error: e); }
