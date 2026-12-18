@@ -41,8 +41,12 @@ public static partial class WordEditingVerification
             && moved.GetProperty("revisions").EnumerateArray().Select(r => r.GetProperty("type").GetString()).SequenceEqual(["moveFrom", "moveTo"]), "moves appear in both views at their own positions");
         var formatted = items[3].GetProperty("revisions").EnumerateArray().Select(r => r.GetProperty("type").GetString()).ToArray();
         Check(formatted.SequenceEqual(["paragraphMarkInsertion", "paragraphPropertiesChange", "formatChange"]) && items[3].GetProperty("revisions")[2].GetProperty("text").GetString() == "Now bold", "paragraph-mark, paragraph-property and run-format changes are listed");
-        var cell = items[4].GetProperty("rows")[0].GetProperty("cells")[0].GetProperty("blocks")[0];
+        // Lean default: a cell paragraph with a revision view is a block object, not plain text.
+        var cell = items[4].GetProperty("rows")[0][0].GetProperty("blocks")[0];
         Check(cell.GetProperty("acceptedText").GetString() == "Cell new" && cell.GetProperty("originalText").GetString() == "Cell old" && cell.GetProperty("revisions")[0].GetProperty("locator").GetString()!.Contains("/row/1/cell/1/block/1/revision/1"), "table-cell paragraphs carry the revision view");
+        var detailedCell = Items(tools.ReadWord(path, includeRevisions: true, format: "detailed"))[4].GetProperty("rows")[0].GetProperty("cells")[0].GetProperty("blocks")[0];
+        Check(detailedCell.GetProperty("acceptedText").GetString() == "Cell new" && detailedCell.GetProperty("originalText").GetString() == "Cell old" && detailedCell.GetProperty("revisions")[0].GetProperty("locator").GetString()!.Contains("/row/1/cell/1/block/1/revision/1")
+            && detailedCell.GetProperty("revisions").GetRawText() == cell.GetProperty("revisions").GetRawText(), "detailed table-cell paragraphs carry the same revision view");
 
         var page = Data(tools.ReadWord(path, pageSize: 2, includeRevisions: true)).GetProperty("result");
         string next = page.GetProperty("pagination").Next()!;

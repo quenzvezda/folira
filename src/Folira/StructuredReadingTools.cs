@@ -71,7 +71,8 @@ public partial class Tools
             yield return item;
     }
     // The Word branch of the read tool (ReadTools.cs); not an MCP tool itself.
-    public CallToolResult ReadWord(string path, int startBlock = 1, int count = 100, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default, bool includeRuns = false, bool includeRevisions = false, bool skipEmpty = false, int? maxPageBytes = null)
+    // format: table (lean, the default) or detailed (every locator and default field).
+    public CallToolResult ReadWord(string path, int startBlock = 1, int count = 100, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default, bool includeRuns = false, bool includeRevisions = false, bool skipEmpty = false, int? maxPageBytes = null, string format = "table")
         => ReadPage(path, expectedRevision, continuation, pageSize, new
         {
             operation = "word",
@@ -79,11 +80,15 @@ public partial class Tools
             count,
             includeRuns,
             includeRevisions,
-            skipEmpty
-        }, cancellationToken, p => WordItems(p, startBlock, count, cancellationToken, includeRuns, includeRevisions, skipEmpty), softPageBytes: maxPageBytes ?? PageLimits.SoftPageBytes);
-    static IEnumerable<object> WordItems(string path, int start, int count, CancellationToken ct, bool includeRuns = false, bool includeRevisions = false, bool skipEmpty = false)
+            skipEmpty,
+            format
+        }, cancellationToken, p => WordItems(p, startBlock, count, cancellationToken, includeRuns, includeRevisions, skipEmpty, format), softPageBytes: maxPageBytes ?? PageLimits.SoftPageBytes);
+    // Word read formats: table (lean) or detailed; compact is a workbook format.
+    internal static bool LeanWord(string format)
+        => format is "table" or "detailed" ? format == "table" : throw new InputException("format must be table or detailed for a Word document.", "Use format table (default, lean) or detailed.");
+    static IEnumerable<object> WordItems(string path, int start, int count, CancellationToken ct, bool includeRuns, bool includeRevisions, bool skipEmpty, string format)
     {
-        using var w = new WordReader(path) { IncludeRuns = includeRuns, IncludeRevisions = includeRevisions };
+        using var w = new WordReader(path) { IncludeRuns = includeRuns, IncludeRevisions = includeRevisions, Lean = LeanWord(format) };
         foreach (var item in w.Blocks(start, count, ct, skipEmpty))
             yield return item;
     }
@@ -185,8 +190,8 @@ public partial class Tools
     }
     static IEnumerable<object> CompareWordItems(string a, string b, int ast, int bst, int count, CancellationToken ct)
     {
-        using var l = new WordReader(a);
-        using var r = new WordReader(b);
+        using var l = new WordReader(a) { OmitEmptyLists = true };
+        using var r = new WordReader(b) { OmitEmptyLists = true };
         using var le = l.Blocks(ast, count, ct).GetEnumerator();
         using var re = r.Blocks(bst, count, ct).GetEnumerator();
         int offset = 0;

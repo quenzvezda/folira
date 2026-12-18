@@ -292,24 +292,26 @@ public sealed partial class WordReader
 public partial class Tools
 {
     // The Word branch of the read tool (ReadTools.cs); not an MCP tool itself.
-    public CallToolResult ReadWordParts(string path, [Description("Any of header, footer, footnote, endnote, comment, unsupported; omit for all.")] string[]? kinds = null, bool includeRuns = false, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default, int? maxPageBytes = null)
+    // format: table (lean blocks, the default) or detailed, as for the main body.
+    public CallToolResult ReadWordParts(string path, [Description("Any of header, footer, footnote, endnote, comment, unsupported; omit for all.")] string[]? kinds = null, bool includeRuns = false, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default, int? maxPageBytes = null, string format = "table")
         => ReadPage(path, expectedRevision, continuation, pageSize, new
         {
             operation = "word-parts",
             kinds,
-            includeRuns
-        }, cancellationToken, p => PartItems(p, kinds, includeRuns, cancellationToken), softPageBytes: maxPageBytes ?? PageLimits.SoftPageBytes);
+            includeRuns,
+            format
+        }, cancellationToken, p => PartItems(p, kinds, includeRuns, format, cancellationToken), softPageBytes: maxPageBytes ?? PageLimits.SoftPageBytes);
 
-    static IEnumerable<object> PartItems(string path, string[]? kinds, bool includeRuns, CancellationToken ct)
+    static IEnumerable<object> PartItems(string path, string[]? kinds, bool includeRuns, string format, CancellationToken ct)
     {
         if (kinds is { Length: 0 or > 6 } || kinds?.Any(k => !WordReader.PartKinds.Contains(k)) == true)
             throw new FoliraException("invalid_input", "kinds must contain 1..6 of header, footer, footnote, endnote, comment, unsupported.", "Omit kinds for all related content or pass supported names.");
-        return Parts(path, (kinds ?? WordReader.PartKinds).ToHashSet(StringComparer.Ordinal), includeRuns, ct);
+        return Parts(path, (kinds ?? WordReader.PartKinds).ToHashSet(StringComparer.Ordinal), includeRuns, LeanWord(format), ct);
     }
 
-    static IEnumerable<object> Parts(string path, HashSet<string> kinds, bool includeRuns, CancellationToken ct)
+    static IEnumerable<object> Parts(string path, HashSet<string> kinds, bool includeRuns, bool lean, CancellationToken ct)
     {
-        using var w = new WordReader(path) { IncludeRuns = includeRuns };
+        using var w = new WordReader(path) { IncludeRuns = includeRuns, Lean = lean };
         foreach (var item in w.Parts(kinds, ct))
             yield return item;
     }

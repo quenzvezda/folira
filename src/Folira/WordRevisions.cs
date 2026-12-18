@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using System.Xml.Linq;
 using static Folira.ReadingPackage;
 
@@ -24,7 +23,7 @@ public sealed partial class WordReader
         ["moveTo"] = "moveTo",
     };
 
-    object WithRevisions(object block, XElement paragraph, string locator)
+    void WithRevisions(Dictionary<string, object?> block, XElement paragraph, string locator)
     {
         var revisions = new List<Dictionary<string, object?>>();
         var accepted = new StringBuilder();
@@ -91,11 +90,9 @@ public sealed partial class WordReader
                 throw Unsupported("Selected paragraph text exceeds 64000 characters.");
         }
         if (revisions.Count == 0)
-            return block;
-        var node = JsonSerializer.SerializeToNode(block)!.AsObject();
-        node["revisions"] = JsonSerializer.SerializeToNode(revisions);
-        node["acceptedText"] = accepted.ToString();
-        node["originalText"] = original.ToString();
-        return node;
+            return;
+        block["revisions"] = revisions;
+        block["acceptedText"] = accepted.ToString();
+        block["originalText"] = original.ToString();
     }
 }

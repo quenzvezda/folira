@@ -37,22 +37,25 @@ public static class HtmlVerification
     static string Revision(string path) { using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite); return "sha256:" + Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(); }
     static string Format(JsonElement data) => data.GetProperty("source").TryGetProperty("contentFormat", out var f) ? f.GetString()! : "";
 
-    // Every "text" value in document order.
+    // Every "text" value in document order, and in the lean read format every cell or cell
+    // block given as a plain string inside rows or blocks.
     static List<string> Texts(JsonElement e)
     {
         var found = new List<string>();
-        void Walk(JsonElement n)
+        void Walk(JsonElement n, bool cells)
         {
             if (n.ValueKind == JsonValueKind.Object)
                 foreach (var p in n.EnumerateObject())
                 {
                     if (p.Name == "text" && p.Value.ValueKind == JsonValueKind.String) found.Add(p.Value.GetString()!);
-                    else Walk(p.Value);
+                    else Walk(p.Value, p.Name is "rows" or "blocks");
                 }
             else if (n.ValueKind == JsonValueKind.Array)
-                foreach (var item in n.EnumerateArray()) Walk(item);
+                foreach (var item in n.EnumerateArray()) Walk(item, cells);
+            else if (cells && n.ValueKind == JsonValueKind.String)
+                found.Add(n.GetString()!);
         }
-        Walk(e);
+        Walk(e, false);
         return found;
     }
     static IEnumerable<JsonElement> Objects(JsonElement e, string property)
@@ -177,7 +180,9 @@ public static class HtmlVerification
             "uppercase tags, transparent o:p, implied paragraph ends and downlevel-revealed conditional content");
         Check(texts.Contains("Visible bold italic under link text relative link x2"), "inline formatting and links keep their visible text");
         Check(texts.Contains("Stray end tags and unknown & span text"), "stray end tags and unknown elements do not lose text");
-        var table = blocks.EnumerateArray().First(b => b.GetProperty("type").GetString() == "table");
+        // Table structure with every row/cell locator: format detailed.
+        var detailedBlocks = Items(await tools.Read(xls, format: "detailed"));
+        var table = detailedBlocks.EnumerateArray().First(b => b.GetProperty("type").GetString() == "table");
         var rows = table.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("cells").EnumerateArray().ToArray()).ToArray();
         int Width(JsonElement[] row) => row.Sum(c => c.GetProperty("gridSpan").GetInt32());
         Check(rows.Length == 5 && rows.All(r => Width(r) == 3), "table rows are padded to one grid width: " + string.Join(",", rows.Select(Width)));
@@ -471,8 +476,24 @@ public static class HtmlVerification
         await File.WriteAllTextAsync(chunked, big.Append("</table>").ToString());
         var chunks = Items(await tools.Read(chunked, maxPageBytes: 220_000));
         Check(chunks.GetArrayLength() == 3 && chunks.EnumerateArray().All(b => b.GetProperty("type").GetString() == "table") && chunks[0].GetProperty("rows").GetArrayLength() == 50
-            && chunks[1].GetProperty("rows")[0].GetProperty("cells")[1].GetProperty("verticalMerge").GetString() == "continue",
+            && chunks[1].GetProperty("rows")[0][1].GetProperty("verticalMerge").GetString() == "continue",
             "a long HTML table is read in table blocks of 50 rows; a rowspan across the split continues in the next block");
+        // Small pages split the HTML-derived table blocks between rows; firstRow keeps derived locators exact.
+        var leanParts = new List<JsonElement>();
+        for (string? cursor = null; ;)
+        {
+            var page = Data(await tools.Read(chunked, maxPageBytes: 1024, continuation: cursor)).GetProperty("result");
+            Check(System.Text.Encoding.UTF8.GetByteCount(page.GetProperty("items").GetRawText()) <= 1024, "an HTML table page stays within maxPageBytes 1024");
+            leanParts.AddRange(page.GetProperty("items").EnumerateArray().Select(i => i.Clone()));
+            if ((cursor = page.GetProperty("pagination").TryGetProperty("next", out var n) ? n.GetString() : null) is null) break;
+        }
+        var derived = leanParts.SelectMany(p => p.GetProperty("rows").EnumerateArray().SelectMany((row, r) => row.EnumerateArray().Select((_, c) =>
+            $"{p.GetProperty("locator").GetString()}/row/{(p.TryGetProperty("firstRow", out var f) ? f.GetInt32() : 1) + r}/cell/{c + 1}"))).ToArray();
+        var detailedCells = Items(await tools.Read(chunked, maxPageBytes: 220_000, format: "detailed")).EnumerateArray()
+            .SelectMany(b => b.GetProperty("rows").EnumerateArray().SelectMany(r => r.GetProperty("cells").EnumerateArray().Select(c => c.GetProperty("locator").GetString()))).ToArray();
+        Check(leanParts.Count > 3 && leanParts.Any(p => p.TryGetProperty("firstRow", out _)) && derived.SequenceEqual(detailedCells)
+            && leanParts.SelectMany(p => p.GetProperty("rows").EnumerateArray()).Select(r => r.GetRawText()).SequenceEqual(chunks.EnumerateArray().SelectMany(b => b.GetProperty("rows").EnumerateArray()).Select(r => r.GetRawText())),
+            $"HTML-derived table blocks page by rows ({leanParts.Count} parts); every row once, and derived locators equal the detailed ones");
         string longText = Path.Combine(files, "long.htm");
         await File.WriteAllTextAsync(longText, "<p>" + string.Concat(Enumerable.Repeat("word ", 14_000)) + "</p><p>" + string.Concat(Enumerable.Range(0, 40).Select(i => "<img src=\"https://example.invalid/" + i + ".png\">")) + "</p>");
         var longBlocks = Items(await tools.Read(longText, maxPageBytes: 220_000));

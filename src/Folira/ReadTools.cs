@@ -87,10 +87,10 @@ public partial class Tools
     [McpServerTool(Name = "read", Title = "Read workbook or document",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [McpMeta("anthropic/alwaysLoad", true)]
-    [Description("Stored content, never recalculated. Workbook (.xlsx/.xlsm/.xls/.xlsb, or .csv/.tsv as sheet csv): ranges (1-8; "
-        + "sheet optional if only one), format, skipBlanks; part=comments with sheet. Word (.docx/.docm/.doc): "
-        + "startBlock, count, includeRuns, includeRevisions, skipEmpty; part comments, headers, footers, notes or "
-        + "related. Paged; maxPageBytes bounds a page.")]
+    [Description("Stored content, never recalculated. Workbook: ranges (1-8; sheet optional if only one; .csv/.tsv: "
+        + "sheet csv), skipBlanks; part=comments with sheet. Word (.docx/.docm/.doc): "
+        + "startBlock, count, includeRuns, includeRevisions, skipEmpty; part comments, headers, footers, notes, "
+        + "related. format: table (default), detailed, compact (workbooks). Paged; maxPageBytes.")]
     public Task<CallToolResult> Read(string path,
         [ReadParts] string part = "body",
         RangeSelection[]? ranges = null, string? sheet = null, [RangeFormats] string format = "table", bool skipBlanks = false,
@@ -123,10 +123,11 @@ public partial class Tools
                     throw new InputException("ranges is required to read a workbook: 1-8 {sheet, range} selections.", "Locate data with inspect, find_rows or search, then pass its ranges.");
                 return () => ReadRanges(path, ranges, pageSize, continuation, expectedRevision, cancellationToken, format, skipBlanks, maxPageBytes ?? 20000, csv);
             }
-            ReadFormats.Refuse(target, OtherType(path), ("ranges", ranges is not null), ("sheet", sheet is not null), ("format", format != "table"),
-                ("skipBlanks", skipBlanks));
+            ReadFormats.Refuse(target, OtherType(path), ("ranges", ranges is not null), ("sheet", sheet is not null), ("skipBlanks", skipBlanks));
+            // Word has format table (lean, default) and detailed; compact is a workbook format.
+            ReadFormats.Refuse(target, "Use format table (default, lean) or detailed for a Word document.", ("format=compact", format == "compact"));
             if (part == "body")
-                return () => ReadWord(path, startBlock, count, pageSize, continuation, expectedRevision, cancellationToken, includeRuns, includeRevisions, skipEmpty, maxPageBytes);
+                return () => ReadWord(path, startBlock, count, pageSize, continuation, expectedRevision, cancellationToken, includeRuns, includeRevisions, skipEmpty, maxPageBytes, format);
             ReadFormats.Refuse(target + " with part=" + part, "startBlock, count, includeRevisions and skipEmpty select main-body blocks; omit them for other parts.",
                 ("startBlock", startBlock != 1), ("count", count != 100), ("includeRevisions", includeRevisions), ("skipEmpty", skipEmpty));
             string[]? kinds = part switch
@@ -138,7 +139,7 @@ public partial class Tools
                 "related" => null,
                 _ => throw new InputException("part must be body, comments, headers, footers, notes or related."),
             };
-            return () => ReadWordParts(path, kinds, includeRuns, pageSize, continuation, expectedRevision, cancellationToken, maxPageBytes);
+            return () => ReadWordParts(path, kinds, includeRuns, pageSize, continuation, expectedRevision, cancellationToken, maxPageBytes, format);
         });
 
     [McpServerTool(Name = "search", Title = "Search workbook or document text",

@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using System.Xml.Linq;
 using static Folira.ReadingPackage;
 
@@ -15,13 +14,6 @@ namespace Folira;
 public sealed partial class WordReader
 {
     internal const int MaxRunsPerParagraph = 4000;
-
-    object WithRuns(object block, XElement paragraph)
-    {
-        var node = JsonSerializer.SerializeToNode(block)!.AsObject();
-        node["runs"] = JsonSerializer.SerializeToNode(Runs(paragraph));
-        return node;
-    }
 
     List<Dictionary<string, object>> Runs(XElement paragraph)
     {

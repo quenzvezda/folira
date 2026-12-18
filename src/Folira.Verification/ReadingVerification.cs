@@ -136,6 +136,7 @@ public static partial class ReadingVerification
         }
         Error(tools.CompareWord(w, wc, pageSize: 1, continuation: compareCursor), "stale_revision");
         await SkipEmptyAndEscapingAsync(directory, tools);
+        await WordTableFormatsAsync(directory, tools);
         await MarkdownAsync(directory, tools);
         await SessionChecksAsync(policy, tools, x, w);
         await ProtocolChecksAsync(directory, x, w);

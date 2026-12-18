@@ -52,6 +52,6 @@ public static partial class WordEditingVerification
             ["edits"] = new object[] { new { locator = L(2) + "/row/2/cell/2", replacement = new { type = "paragraph", text = "43" } } },
         }));
         var read = Data(await client.CallToolAsync("read", new Dictionary<string, object?> { ["path"] = cell, ["includeRevisions"] = true })).GetProperty("result").GetProperty("items");
-        Check(read[0].GetProperty("text").GetString() == "Dear Ada, see Beta and Beta." && read[1].GetProperty("rows")[1].GetProperty("cells")[1].GetProperty("blocks")[0].GetProperty("text").GetString() == "43", "fill, replace and cell edit chain over the SDK");
+        Check(read[0].GetProperty("text").GetString() == "Dear Ada, see Beta and Beta." && read[1].GetProperty("rows")[1][1].GetString() == "43", "fill, replace and cell edit chain over the SDK");
     }
 }

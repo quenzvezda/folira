@@ -383,7 +383,8 @@ public static class WordVerification
         });
         var blocks = Items(tools.ReadWord(path)).EnumerateArray().ToDictionary(b => b.GetProperty("text").GetString()!);
         int? Level(string name) => blocks[name].GetProperty("type").GetString() == "heading" ? blocks[name].GetProperty("headingLevel").GetInt32() : null;
-        bool Marked(string name, string marker) => blocks[name].GetProperty("unsupported").EnumerateArray().Any(u => u.GetString() == marker);
+        // The lean default omits an empty unsupported list.
+        bool Marked(string name, string marker) => blocks[name].TryGetProperty("unsupported", out var markers) && markers.EnumerateArray().Any(u => u.GetString() == marker);
         Check(Level("p-custom") == 2 && Level("p-deep") == 2 && Level("p-short") == 1, "custom styles derived from Heading N are headings");
         Check(Level("p-cycle") is null && Marked("p-cycle", WordReader.StyleCycle) && Level("p-self") is null && Marked("p-self", WordReader.StyleCycle), "cyclic basedOn chains are reported, not guessed");
         Check(Level("p-chain") is null && Marked("p-chain", WordReader.StyleDepth), "basedOn chains deeper than 16 styles are reported");

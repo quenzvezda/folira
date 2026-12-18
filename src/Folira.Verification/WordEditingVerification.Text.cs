@@ -55,7 +55,7 @@ public static partial class WordEditingVerification
         var earth = heading.Elements(W + "r").Single(r => r.Value == "Earth");
         Check(earth.Element(W + "rPr")!.Elements().Select(e => e.Name).SequenceEqual([W + "b"]) && heading.Elements(W + "r").First().Element(W + "rPr") is null, "replacement takes the formatting of the run where the match starts; other runs keep theirs");
         Check(BodyBlock(output, 2).Descendants(W + "drawing").Count() == 1 && BodyBlock(output, 4).Element(W + "hyperlink")!.Value == "Earth site", "image and hyperlink structure preserved");
-        Check(Items(tools.ReadWord(output))[2].GetProperty("rows")[0].GetProperty("cells")[0].GetProperty("blocks")[0].GetProperty("text").GetString() == "Cell Earth", "table-cell text replaced");
+        Check(Items(tools.ReadWord(output, format: "detailed"))[2].GetProperty("rows")[0].GetProperty("cells")[0].GetProperty("blocks")[0].GetProperty("text").GetString() == "Cell Earth", "table-cell text replaced");
         Preserved(path, output, [1, 2, 3, 4, 8, 9], "text replacement touches only paragraphs with replaced matches");
         var first = report.GetProperty("replacements")[0];
         Check(first.GetProperty("locator").GetString() == L(1) && first.GetProperty("offset").GetInt32() == 6 && first.GetProperty("outputOffset").GetInt32() == 6, "replacement locators and offsets reported");
@@ -133,7 +133,7 @@ public static partial class WordEditingVerification
         var texts = Texts(tools, output);
         Check(texts[0] == "Dear Ada," && texts[1] == "Total: 42.00 for Ada and {{unknown}}." && texts[3] == "Field {{company}}", "body placeholders filled, including one split across runs and one with spaces");
         Check(BodyBlock(output, 1).Elements(W + "r").First().Element(W + "rPr") is null, "a split placeholder takes the formatting of the run where it starts");
-        var cell = Items(tools.ReadWord(output))[2].GetProperty("rows")[0].GetProperty("cells")[0].GetProperty("blocks")[0].GetProperty("text").GetString();
+        var cell = Items(tools.ReadWord(output, format: "detailed"))[2].GetProperty("rows")[0].GetProperty("cells")[0].GetProperty("blocks")[0].GetProperty("text").GetString();
         Check(cell == "1 Synthetic Way\nExample Town" && BodyBlock(output, 3).Descendants(W + "br").Count() == 1, "table-cell placeholder filled with a line break");
         Check(Part(output, "word/header1.xml").Root!.Value == "Example Ltd header" && Part(output, "word/footer1.xml").Root!.Value.StartsWith("Example Ltd page ", StringComparison.Ordinal)
             && Part(output, "word/footer1.xml").Descendants(W + "fldChar").Count() == 3, "header and footer placeholders filled; the footer PAGE field kept");

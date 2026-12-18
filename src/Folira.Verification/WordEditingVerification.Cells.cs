@@ -26,7 +26,7 @@ public static partial class WordEditingVerification
     static string C(int row, int cell, int? block = null) => L(2) + $"/row/{row}/cell/{cell}" + (block is null ? "" : "/block/" + block);
 
     static string[] CellTexts(Tools tools, string path, int row, int cell)
-        => Items(tools.ReadWord(path))[1].GetProperty("rows")[row - 1].GetProperty("cells")[cell - 1].GetProperty("blocks").EnumerateArray()
+        => Items(tools.ReadWord(path, format: "detailed"))[1].GetProperty("rows")[row - 1].GetProperty("cells")[cell - 1].GetProperty("blocks").EnumerateArray()
             .Select(b => b.TryGetProperty("text", out var t) ? t.GetString()! : "<" + b.GetProperty("type").GetString() + ">").ToArray();
 
     static XElement TableCell(string path, int row, int cell)
