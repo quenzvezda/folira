@@ -2,11 +2,11 @@
 
 The portable ZIP is the evaluation package for the unsigned `0.1.0-preview.6` preview. The build targets Windows x64 with a Windows API minimum of build 19041. The ZIP bundles the .NET runtime. Desktop Excel or Word must be installed and licensed separately for native operations. The optional desktop companion and Windows installer are in development. [Validation and release status](VALIDATION.md)
 
-To build the ZIP from source, follow the [build instructions](../CONTRIBUTING.md).
+Released versions are on the repository's [GitHub Releases](https://github.com/quenzvezda/folira/releases) page. Each release holds the ZIP and its `.sha256`, packaged by CI from the files that passed the direct-only checks on a hosted runner without Office checks; its notes state what CI did not verify. The installer is not published. To build the ZIP from source, follow the [build instructions](../CONTRIBUTING.md).
 
 ## Install and verify
 
-Copy the ZIP and its adjacent `.sha256` from a trusted source. SHA256 detects changes only when the checksum itself is trusted; this candidate has no publisher signature. Extract all files into a new version-specific directory; keep `licenses`, the DLLs, runtime, docs and manifests with the executable. Do not copy only `folira.exe`.
+Copy the ZIP and its adjacent `.sha256` from a trusted source. SHA256 detects changes only when the checksum itself is trusted; this candidate has no publisher signature. A `.sha256` downloaded from the same release page detects a corrupted or incomplete download, but not a compromised release or account. Extract all files into a new version-specific directory; keep `licenses`, the DLLs, runtime, docs and manifests with the executable. Do not copy only `folira.exe`.
 
 Built-in Windows PowerShell supports the basic portable workflow:
 

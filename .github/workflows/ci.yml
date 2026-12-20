@@ -1,4 +1,6 @@
-# Direct-only build and verification on a hosted Windows runner.
+# Direct-only build and verification on a hosted Windows runner, then packaging of
+# the verified files as the portable ZIP. Pushes to main publish that ZIP as a
+# GitHub release when its version has no release yet.
 # Native Office checks (-Office, --office) are not run here; they need a
 # desktop Office installation and stay a local release-validation step.
 name: CI
@@ -10,15 +12,20 @@ on:
 permissions:
   contents: read
 
+# Runs on main are never cancelled once started, so a release is not cut off midway;
+# other refs cancel superseded runs.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   direct-only:
     name: Build and direct-only verification
     runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      package-artifact: ${{ steps.package.outputs.artifact }}
     defaults:
       run:
         shell: pwsh
@@ -94,6 +101,40 @@ jobs:
       - name: Verify (direct-only)
         run: ./scripts/verify.ps1 -Binary artifacts/publish/ci/folira.exe -Verifier artifacts/publish/ci-verification/folira-verify.exe
 
+      # Packages the files verify.ps1 just tested instead of rebuilding. package.ps1 -FromBuild
+      # refuses the output unless SHA256SUMS still matches exactly every file and
+      # build-manifest.json names this commit with a clean tree. The installer is not built.
+      - name: Package verified build
+        id: package
+        run: |
+          $version = [string](Get-Content artifacts/publish/ci/build-manifest.json -Raw | ConvertFrom-Json).version
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$') { throw "Unexpected version: $version" }
+          ./scripts/package.ps1 -FromBuild artifacts/publish/ci -Zip "artifacts/release/folira-$version-win-x64.zip"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "artifact=folira-package-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+
+      - name: Verify package
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: ./scripts/verify-package.ps1 -Zip "artifacts/release/folira-$env:VERSION-win-x64.zip" -Destination artifacts/release-check/extracted
+
+      - name: Write release notes
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: ./scripts/write-release-notes.ps1 -Manifest artifacts/publish/ci/build-manifest.json -Zip "artifacts/release/folira-$env:VERSION-win-x64.zip" -Repository $env:GITHUB_REPOSITORY -Output artifacts/release/release-notes.md
+
+      # Uploaded for every event so pull requests can be inspected; only the release job publishes.
+      - name: Upload package
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: ${{ steps.package.outputs.artifact }}
+          path: |
+            artifacts/release/folira-${{ steps.package.outputs.version }}-win-x64.zip
+            artifacts/release/folira-${{ steps.package.outputs.version }}-win-x64.zip.sha256
+            artifacts/release/release-notes.md
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload verification evidence
         if: failure()
         uses: actions/upload-artifact@v5
@@ -104,3 +145,38 @@ jobs:
             artifacts/publish/ci/build-manifest.json
           if-no-files-found: ignore
           retention-days: 14
+
+  # Publishes the verified package as release v<Version> from pushes to main. This is the only
+  # job with write access; it checks hashes and calls the GitHub API, and runs no built binary.
+  # An existing release or a tag on another commit is never changed (see publish-release.ps1).
+  release:
+    name: Publish release
+    needs: direct-only
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'quenzvezda/folira'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.repository }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Download verified package
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: ${{ needs.direct-only.outputs.package-artifact }}
+          path: ${{ runner.temp }}/release-package
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.direct-only.outputs.version }}
+        run: ./scripts/publish-release.ps1 -PackageDirectory "$env:RUNNER_TEMP/release-package" -Version $env:VERSION -Commit $env:GITHUB_SHA -Repository $env:GITHUB_REPOSITORY

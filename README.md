@@ -29,7 +29,7 @@ Tools carry MCP annotations that mark read-only and destructive operations, and 
 
 ## Get started
 
-1. Build and extract the portable Windows x64 ZIP using the [installation guide](docs/INSTALL.md). The ZIP includes the .NET runtime. Microsoft Office desktop is required for native Office features and for reading `.xls`, `.xlsb` and `.doc`.
+1. Download the portable Windows x64 ZIP and its `.sha256` from [GitHub Releases](https://github.com/quenzvezda/folira/releases), or build it from source, then verify and extract it using the [installation guide](docs/INSTALL.md). The ZIP includes the .NET runtime. Microsoft Office desktop is required for native Office features and for reading `.xls`, `.xlsb` and `.doc`.
 2. Run the commands below from the extracted directory. Replace the example path with an existing folder you want the client to access.
 3. Apply the launch descriptor in a [compatible MCP client](docs/CLIENT-COMPATIBILITY.md). Try asking: “Open `tracker.xlsx`, find `CASE-001` in the `Key` column on the `Cases` sheet, and show me its status and cell references.”
 
