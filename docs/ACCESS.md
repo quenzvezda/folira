@@ -56,7 +56,7 @@ Registration defaults to user scope in Claude Code, making it available across p
 
 ## Client registration command
 
-`folira.exe client-registration status|register|remove --client <client>` reads, adds or removes the `folira` entry in one client's user-scope MCP configuration; the desktop companion's client buttons use it. It prints one JSON object (`success`, `client`, `state`, `message`, and `code`, `action`, `configPath`, `owned`, `command`, `args`, `backup`, `clientExe` where they apply) and exits 0 on success, 2 when it left a foreign or modified entry unchanged (`conflict`, `preserved`) and 1 on any other failure. It never prints other servers' settings or other keys of a client configuration.
+`folira.exe client-registration status|register|remove --client <client>` reads, adds or removes the `folira` entry in one client's user-scope MCP configuration; the [desktop companion](#desktop-companion)'s Enable and Disable buttons use it. It prints one JSON object (`success`, `client`, `state`, `message`, and `code`, `action`, `configPath`, `owned`, `command`, `args`, `backup`, `clientExe` where they apply) and exits 0 on success, 2 when it left a foreign or modified entry unchanged (`conflict`, `preserved`) and 1 on any other failure. It never prints other servers' settings or other keys of a client configuration.
 
 ```powershell
 folira.exe client-registration status --client claude
@@ -87,3 +87,17 @@ Before changing a client configuration Folira copies the whole file to `registra
 User/global scope means shared configuration, not a shared server process. Each stdio client/session can launch its own Folira process and own bounded caches/Office workers. For clients without a user-scope registrar, use the `config` descriptor in that client's supported settings. No persistent service or HTTP listener is introduced.
 
 Upgrade by extracting beside the previous version, rerunning the registrar against the new executable (or updating only its command path) and reconnecting after owned work finishes. A new portable copy in another folder is a different engine, so `client-registration register` from it reports `conflict` for the old copy's entry until it is run with `--replace`. Old ZIPs remain unchanged. `find_rows` ISO date matching requires `keyType: "date"`; its default `stored` mode intentionally matches stored strings. Blank omission remains opt-in, preserving range coordinates by default.
+
+## Desktop companion
+
+The optional desktop companion `Folira.Desktop.exe` (Folira Setup) is in development and not part of the portable ZIP. Its **Client registrations** tab runs `folira.exe client-registration` for Claude Code, the Claude desktop app, Codex and Antigravity. It starts the `folira.exe` beside it or one folder up (`<folder>\desktop\Folira.Desktop.exe` next to `<folder>\folira.exe`), so every entry it writes starts that engine. When the tab is first opened, after every Enable or Disable and on **Refresh**, it runs `status` for all four clients and shows each result with its ownership (owned by Folira, not owned, or not recorded); the status tooltip holds the engine's message and the configuration path.
+
+| Status shown | Button | Command |
+|---|---|---|
+| Enabled (this Folira) | Disable | `remove` |
+| Enabled — another Folira copy, another program or a command that was not found; turned off in Codex | Enable | `register`, then `register --replace` only after confirmation |
+| Not enabled; Unknown (CLI not found); Unreadable configuration; Ambiguous config location; Unrecognized folira entry; Could not check | Enable | `register`; a failure shows the engine's message and action |
+
+Enable passes the **Document access** settings: `--access local`, or `--access restricted` with the allowed folders, plus any denied folders. To change them for an enabled client, disable it and enable it again. When `register` reports `conflict`, Folira Setup shows the existing entry's command and this `folira.exe` and asks whether to replace it, explaining that Folira keeps the old entry in its registration record and backs up the configuration file first. Only **Yes** runs `register --replace`; **No** changes nothing. Disable runs `remove`: `preserved` is explained with the entry's command, the configuration file and how to remove the entry in that client, and `not_configured` is reported as already disabled. Exit code 2 with `conflict` or `preserved` is an expected answer, not an error; `elevated_process` asks to run Folira Setup without administrator rights, because client settings belong to the user account. A reported backup path is shown with the result, and every change notes that the client loads it only in a new session or after it restarts, because Folira does not check the connection.
+
+The optional configuration location of a row is passed as `--config-root` (Claude Code profile directory, Claude desktop config folder, Codex home, Antigravity profile directory). Under **Advanced**, paths to `claude.exe` and `codex.exe` are passed as `--client-exe` for those two clients only.

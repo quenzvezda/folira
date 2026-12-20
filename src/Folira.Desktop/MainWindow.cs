@@ -26,14 +26,16 @@ internal sealed class MainWindow : Form
     readonly ComboBox access = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200, AccessibleName = "Document access mode" };
     readonly TextBox allow = PathInput("Allowed folders");
     readonly TextBox deny = PathInput("Denied folders");
-    readonly TextBox codexExecutable = new() { Dock = DockStyle.Fill, PlaceholderText = "Optional absolute path to codex.exe", AccessibleName = "Codex executable" };
-    readonly ClientRow[] clients =
-    [
-        new("claude", "Claude Code"),
-        new("codex", "Codex"),
-        new("antigravity", "Antigravity")
-    ];
-    readonly Label clientNote = Caption("Select one or more clients. Registration applies to future client sessions.");
+    readonly TextBox claudeExecutable = new() { Dock = DockStyle.Fill, PlaceholderText = "Optional absolute path to claude.exe", AccessibleName = "Claude Code CLI path" };
+    readonly TextBox codexExecutable = new() { Dock = DockStyle.Fill, PlaceholderText = "Optional absolute path to codex.exe", AccessibleName = "Codex CLI path" };
+    readonly ClientRow[] clients = ClientCatalog.All.Select(definition => new ClientRow(definition)).ToArray();
+    readonly ClientRegistrationController registrations;
+    readonly ToolTip tips = new() { AutoPopDelay = 20000, InitialDelay = 400 };
+    const string ClientIntro = "Enable adds a folira entry to the client's user settings; Disable removes the entry Folira added. A client loads the change only in a new session or after it restarts.";
+    readonly Label clientNote = Caption(ClientIntro);
+    TabPage? clientsPage;
+    bool clientsChecked;
+    bool checkOnShow = true;
     Bitmap? brand;
     Icon? appIcon;
     JsonElement? lastReport;
@@ -41,6 +43,7 @@ internal sealed class MainWindow : Form
     public MainWindow(EngineCommands engine)
     {
         this.engine = engine;
+        registrations = new ClientRegistrationController(engine.RunAsync, engine.Executable);
         Text = "Folira Setup";
         ClientSize = new Size(850, 705);
         MinimumSize = new Size(725, 620);
@@ -70,7 +73,14 @@ internal sealed class MainWindow : Form
         tabs.TabPages.Add(DiagnosticsTab());
         tabs.TabPages.Add(RegistrationsTab());
         Controls.Add(layout);
-        Shown += async (_, _) => await RefreshDiagnostics();
+        Shown += async (_, _) =>
+        {
+            if (checkOnShow) await RefreshDiagnostics();
+        };
+        tabs.Selected += async (_, e) =>
+        {
+            if (e.TabPage == clientsPage && !clientsChecked) await RefreshClients();
+        };
     }
 
     Control Header()
@@ -131,26 +141,41 @@ internal sealed class MainWindow : Form
     TabPage RegistrationsTab()
     {
         var page = NewTab("Client registrations", out var content);
-        content.Controls.Add(Heading("Select clients", 15));
-        var rows = Grid(3, 23, 23, 54);
+        clientsPage = page;
+        content.Controls.Add(Heading("MCP clients", 15));
+        var rows = new FittedTable { ColumnCount = 4, Margin = new Padding(0, 3, 0, 12), Padding = new Padding(0, 0, 0, 4) };
+        foreach (int portion in new[] { 26, 37, 37 }) rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, portion));
+        rows.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         rows.Controls.Add(Caption("Client"), 0, 0);
-        rows.Controls.Add(Caption("Registration"), 1, 0);
-        rows.Controls.Add(Caption("Optional configuration location"), 2, 0);
+        rows.Controls.Add(Caption("Status"), 1, 0);
+        rows.Controls.Add(Caption("Configuration location (optional)"), 2, 0);
         for (int i = 0; i < clients.Length; i++)
         {
             ClientRow client = clients[i];
-            rows.Controls.Add(client.Select, 0, i + 1);
+            rows.Controls.Add(client.Name, 0, i + 1);
             rows.Controls.Add(client.Status, 1, i + 1);
             rows.Controls.Add(client.ConfigRoot, 2, i + 1);
+            rows.Controls.Add(client.Action, 3, i + 1);
+            client.Show(ClientViews.Unchecked, tips);
+            client.Action.Click += async (_, _) => await ChangeClient(client);
+            client.ConfigRoot.TextChanged += (_, _) => client.Show(ClientViews.LocationChanged, tips);
         }
         content.Controls.Add(rows);
-        var advanced = Grid(2, 27, 73);
-        AddPair(advanced, "Codex executable", codexExecutable, 0);
-        content.Controls.Add(advanced);
         content.Controls.Add(clientNote);
+        var refresh = Button("Refresh");
+        refresh.AccessibleName = "Refresh client status";
+        refresh.Click += async (_, _) => await RefreshClients();
+        content.Controls.Add(Buttons(refresh));
+
+        content.Controls.Add(Heading("Advanced", 12));
+        var advanced = Grid(2, 27, 73);
+        AddPair(advanced, "Claude Code CLI", claudeExecutable, 0);
+        AddPair(advanced, "Codex CLI", codexExecutable, 1);
+        content.Controls.Add(advanced);
 
         content.Controls.Add(Rule());
         content.Controls.Add(Heading("Document access", 15));
+        content.Controls.Add(Caption("Enable writes these settings into the client's entry. To change them for an enabled client, disable it and enable it again."));
         access.Items.AddRange(["Local files", "Restricted folders"]);
         access.SelectedIndex = 0;
         access.SelectedIndexChanged += (_, _) => allow.Enabled = access.SelectedIndex == 1;
@@ -162,13 +187,6 @@ internal sealed class MainWindow : Form
         AddPair(policy, "Allowed folders", allow, 1);
         AddPair(policy, "Denied folders", deny, 2);
         content.Controls.Add(policy);
-        var register = Button("Register selected", primary: true);
-        var remove = Button("Remove selected");
-        var refresh = Button("Refresh clients");
-        register.Click += async (_, _) => await ManageClients("register");
-        remove.Click += async (_, _) => await ManageClients("remove");
-        refresh.Click += async (_, _) => await ManageClients("status");
-        content.Controls.Add(Buttons(register, refresh, remove));
         return page;
     }
 
@@ -197,71 +215,115 @@ internal sealed class MainWindow : Form
         });
     }
 
-    async Task ManageClients(string action)
+    // Status of every client, read in parallel (status only reads); each row updates as its result arrives.
+    async Task RefreshClients()
     {
-        ClientRow[] selected = action == "status" ? clients : clients.Where(client => client.Select.Checked).ToArray();
-        if (selected.Length == 0)
+        await RunUi("Checking client registrations…", async () =>
         {
-            status.Text = "Select at least one client.";
-            return;
-        }
+            await CheckClients();
+            status.Text = "Client status refreshed.";
+        });
+    }
 
-        if (action == "register" && access.SelectedIndex == 1 && !Paths(allow).Any())
+    async Task CheckClients()
+    {
+        clientsChecked = true;
+        await Task.WhenAll(clients.Select(async client =>
+            client.Show(await Monitor(registrations.StatusAsync(client.Definition, Inputs(client)), TimeSpan.FromSeconds(80)), tips)));
+    }
+
+    // Enable registers this Folira with the Document access settings; Disable removes the entry
+    // Folira wrote. --replace is sent only after the user confirms it in ConfirmReplace.
+    async Task ChangeClient(ClientRow client)
+    {
+        bool enable = client.Next == ClientAction.Enable;
+        if (enable && access.SelectedIndex == 1 && !Paths(allow).Any())
         {
             status.Text = "Enter at least one allowed folder for restricted access.";
             allow.Focus();
             return;
         }
 
-        string progress = action switch
+        var policy = new AccessChoice(access.SelectedIndex == 1, Paths(allow).ToArray(), Paths(deny).ToArray());
+        string name = client.Definition.Name;
+        await RunUi(enable ? $"Enabling Folira in {name}…" : $"Disabling Folira in {name}…", async () =>
         {
-            "status" => "Checking client registrations…",
-            "register" => "Registering selected clients…",
-            _ => "Removing owned registrations…"
-        };
-        await RunUi(progress, async () =>
-        {
-            int failures = 0;
-            var summary = new List<string>();
-            foreach (ClientRow client in selected)
+            var inputs = Inputs(client);
+            var outcome = enable
+                ? await Monitor(registrations.EnableAsync(client.Definition, inputs, policy, ConfirmReplace), TimeSpan.FromSeconds(80))
+                : await Monitor(registrations.DisableAsync(client.Definition, inputs), TimeSpan.FromSeconds(80));
+            clientNote.Text = name + ": " + outcome.Text;
+            status.Text = "Checking client registrations…";
+            await CheckClients();
+            status.Text = outcome.Kind switch
             {
-                var args = new List<string> { "client-registration", action, "--client", client.Id };
-                if (!string.IsNullOrWhiteSpace(client.ConfigRoot.Text))
-                    args.AddRange(["--config-root", client.ConfigRoot.Text.Trim()]);
-                if (client.Id == "codex" && !string.IsNullOrWhiteSpace(codexExecutable.Text))
-                    args.AddRange(["--client-exe", codexExecutable.Text.Trim()]);
-                if (action == "register")
-                {
-                    args.AddRange(["--access", access.SelectedIndex == 0 ? "local" : "restricted"]);
-                    if (access.SelectedIndex == 1)
-                        foreach (string path in Paths(allow)) args.AddRange(["--allow", path]);
-                    foreach (string path in Paths(deny)) args.AddRange(["--deny", path]);
-                }
-
-                string message;
-                try
-                {
-                    var result = await Monitor(engine.RunAsync(args), TimeSpan.FromSeconds(80));
-                    var response = result.FindReport("state") ?? result.FindReport("code");
-                    bool succeeded = result.ExitCode == 0 && response?.Property("success").ValueKind == JsonValueKind.True;
-                    if (!succeeded) failures++;
-                    // A failed command names its code (unknown_command from an older engine, not_implemented).
-                    client.Status.Text = Pretty(response?.String("state") ?? (succeeded ? "completed" : response?.String("code") ?? "error"));
-                    message = response?.String("message") ?? "The command did not return a registration result.";
-                    if (response?.String("action") is { Length: > 0 } next) message += " " + next;
-                }
-                catch (Exception error)
-                {
-                    failures++;
-                    client.Status.Text = "Error";
-                    message = error.Message;
-                }
-
-                summary.Add(client.Name + " — " + message);
-            }
-            clientNote.Text = string.Join(Environment.NewLine, summary);
-            status.Text = failures == 0 ? "Client commands completed." : "Some client commands need attention. Review the results above.";
+                OutcomeKind.Done => $"{name} updated. Restart the client or start a new session to load the change.",
+                OutcomeKind.Unchanged => $"{name} needed no change.",
+                OutcomeKind.Declined => $"{name} was not changed.",
+                OutcomeKind.Preserved => $"Folira left the {name} entry unchanged. See the explanation above.",
+                _ => $"{name} was not changed. See the explanation above.",
+            };
         });
+    }
+
+    bool ConfirmReplace(string question)
+        => MessageBox.Show(this, question, "Replace the folira entry?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+
+    ClientInputs Inputs(ClientRow client) => new(client.ConfigRoot.Text, client.Definition.Id switch
+    {
+        "claude" => claudeExecutable.Text,
+        "codex" => codexExecutable.Text,
+        _ => null,
+    });
+
+    // For Program's --smoke-test: problems with the client rows (none when all four are present
+    // on the Client registrations tab).
+    internal IEnumerable<string> ClientRowProblems()
+    {
+        string[] expected = ["claude", "claude-desktop", "codex", "antigravity"];
+        if (!clients.Select(client => client.Definition.Id).SequenceEqual(expected)) yield return "Client rows are not " + string.Join(", ", expected) + ".";
+        foreach (var client in clients)
+            foreach (Control part in new Control[] { client.Name, client.Status, client.ConfigRoot, client.Action })
+                if (!IsOn(part, clientsPage))
+                    yield return $"{client.Definition.Id}: {part.AccessibleName ?? part.Text} is not on the Client registrations tab.";
+    }
+
+    static bool IsOn(Control part, Control? page)
+    {
+        for (var parent = part.Parent; parent is not null; parent = parent.Parent)
+            if (parent == page) return true;
+        return false;
+    }
+
+    // For Program's --smoke-test with a work directory: fills the configuration locations, runs
+    // the same status refresh as the Refresh button and returns id|status|action per row.
+    internal async Task<string[]> SmokeRefreshAsync(IReadOnlyDictionary<string, string> roots)
+    {
+        foreach (var client in clients) client.ConfigRoot.Text = roots[client.Definition.Id];
+        clientsChecked = true;
+        tabs.SelectedTab = clientsPage;
+        await RefreshClients();
+        return clients.Select(client => $"{client.Definition.Id}|{client.Status.Text.ReplaceLineEndings(" / ")}|{client.Action.Text}").ToArray();
+    }
+
+    // For --smoke-test: shown outside the visible desktop, without activation and without the
+    // startup doctor run, so the rendered tab can be saved as an image. No action is clicked.
+    internal void ShowOffScreen()
+    {
+        checkOnShow = false;
+        StartPosition = FormStartPosition.Manual;
+        Location = new Point(-32000, -32000);
+        ShowInTaskbar = false;
+        Show();
+    }
+
+    protected override bool ShowWithoutActivation => !checkOnShow;
+
+    internal void SaveImage(string file)
+    {
+        using var image = new Bitmap(Width, Height);
+        DrawToBitmap(image, new Rectangle(Point.Empty, Size));
+        image.Save(file, System.Drawing.Imaging.ImageFormat.Png);
     }
 
     async Task<T> Monitor<T>(Task<T> operation, TimeSpan timeout)
@@ -381,15 +443,55 @@ internal sealed class MainWindow : Form
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        if (disposing) { brand?.Dispose(); appIcon?.Dispose(); }
+        if (disposing) { brand?.Dispose(); appIcon?.Dispose(); tips.Dispose(); }
     }
 
-    sealed class ClientRow(string id, string name)
+    // An auto-sized TableLayoutPanel measures wrapped labels in percent columns at its own
+    // preferred width rather than the width the tab gives it, and gives the surplus to the last
+    // row. This table takes the width it is given and the height its rows need at that width.
+    sealed class FittedTable : TableLayoutPanel
     {
-        public string Id { get; } = id;
-        public string Name { get; } = name;
-        public CheckBox Select { get; } = new() { Text = name, AutoSize = true, Margin = new Padding(0, 5, 3, 6) };
-        public Label Status { get; } = Caption("Unchecked");
-        public TextBox ConfigRoot { get; } = new() { Dock = DockStyle.Fill, AccessibleName = name + " configuration location", PlaceholderText = id == "codex" ? "Optional Codex home" : "Optional profile directory" };
+        protected override void OnLayout(LayoutEventArgs levent)
+        {
+            base.OnLayout(levent);
+            int[] widths = GetColumnWidths();
+            var heights = new Dictionary<int, int>();
+            foreach (Control part in Controls)
+            {
+                var cell = GetPositionFromControl(part);
+                if (cell.Row < 0 || cell.Column < 0 || cell.Column >= widths.Length) continue;
+                int width = Math.Max(1, widths[cell.Column] - part.Margin.Horizontal);
+                int height = (part is Label ? part.GetPreferredSize(new Size(width, 0)).Height : part.Height) + part.Margin.Vertical;
+                heights[cell.Row] = Math.Max(height, heights.GetValueOrDefault(cell.Row));
+            }
+            int needed = heights.Values.Sum() + Padding.Vertical;
+            if (Height != needed) Height = needed;
+        }
+    }
+
+    sealed class ClientRow(ClientDefinition definition)
+    {
+        public ClientDefinition Definition { get; } = definition;
+        public ClientAction Next { get; private set; } = ClientAction.Enable;
+        public Label Name { get; } = new() { Text = definition.Name, ForeColor = Ink, AutoSize = true, Margin = new Padding(0, 8, 8, 8) };
+        public Label Status { get; } = new() { ForeColor = Muted, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top, Margin = new Padding(0, 8, 8, 8), AccessibleName = definition.Name + " status" };
+        public TextBox ConfigRoot { get; } = new() { Dock = DockStyle.Fill, Margin = new Padding(0, 6, 8, 6), AccessibleName = definition.Name + " configuration location", PlaceholderText = definition.LocationPlaceholder };
+        public Button Action { get; } = RowButton();
+
+        public void Show(ClientRowView view, ToolTip tips)
+        {
+            Next = view.Action;
+            Status.Text = view.StatusText;
+            Action.Text = view.Action == ClientAction.Enable ? "Enable" : "Disable";
+            Action.AccessibleName = $"{Action.Text} Folira in {Definition.Name}";
+            tips.SetToolTip(Status, view.Detail.Length > 0 ? view.Detail : null);
+        }
+
+        static Button RowButton()
+        {
+            var button = Button("Enable");
+            button.Margin = new Padding(0, 4, 0, 4);
+            return button;
+        }
     }
 }

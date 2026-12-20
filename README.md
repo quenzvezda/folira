@@ -42,7 +42,7 @@ Tools carry MCP annotations that mark read-only and destructive operations, and 
 
 ## Development
 
-The repository includes the C# MCP engine in `src/Folira`, its verification tool in `src/Folira.Verification` (not distributed), the optional Windows companion in `src/Folira.Desktop`, the installer definition in `installer`, and build and verification scripts in `scripts`. The MCP engine runs independently over stdio.
+The repository includes the C# MCP engine in `src/Folira`, its verification tool in `src/Folira.Verification` (not distributed), the optional Windows companion in `src/Folira.Desktop` (Folira Setup: diagnostics and per-client Enable/Disable of the MCP registration), the installer definition in `installer`, and build and verification scripts in `scripts`. The MCP engine runs independently over stdio.
 
 [Build and verification](CONTRIBUTING.md) · [Roadmap](ROADMAP.md)
 
