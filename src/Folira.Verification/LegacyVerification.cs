@@ -142,10 +142,13 @@ public static class LegacyVerification
         var tools = new Tools(policy);
         try
         {
+            // create_workbook recalculates formulas through native Excel and refuses them without it,
+            // so the direct-only fixture stores the totals as numbers. The direct checks read A1:C3;
+            // --office keeps the formulas for the .xls formula check.
             Data(await tools.CreateWorkbook(book, new([
                 new("Data", [new("A1", text: "Key"), new("B1", text: "Amount"), new("C1", text: "Due"), new("D1", text: "Total"),
-                    new("A2", text: "ITEM-001"), new("B2", number: 12.5), new("C2", number: 46000, style: new(numberFormat: "yyyy-mm-dd")), new("D2", formula: "B2*2"),
-                    new("A3", text: "ITEM-002"), new("B3", number: 7), new("C3", number: 46001, style: new(numberFormat: "yyyy-mm-dd")), new("D3", formula: "B3*2")]),
+                    new("A2", text: "ITEM-001"), new("B2", number: 12.5), new("C2", number: 46000, style: new(numberFormat: "yyyy-mm-dd")), office ? new("D2", formula: "B2*2") : new("D2", number: 25),
+                    new("A3", text: "ITEM-002"), new("B3", number: 7), new("C3", number: 46001, style: new(numberFormat: "yyyy-mm-dd")), office ? new("D3", formula: "B3*2") : new("D3", number: 14)]),
                 new("Notes", [new("A1", text: "Synthetic legacy notes")])])));
             Data(await tools.CreateWord(word, new([new("title", "Legacy review"), new("heading", "Scope"), new("paragraph", "Synthetic paragraph about ITEM-001."),
                 new("table", rows: [["Key", "Status"], ["ITEM-001", "Ready"]]), new("image", imagePath: image, expectedImageRevision: Revision(image), widthInches: .5, heightInches: .5),
