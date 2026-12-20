@@ -25,6 +25,7 @@ public static class VerificationHost
                 case "tabular-test": await TabularVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "legacy-test": await LegacyVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "html-test": await HtmlVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
+                case "client-registration-test": await ClientRegistrationVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "date-lookup-test": await DateLookupVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "excel-direct-test": await ExcelDirectVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "native-output-test": await NativeCompactVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
@@ -50,7 +51,7 @@ public static class VerificationHost
                         "folira-verify [--product <path to folira.exe>] <command>. Without --product, folira.exe next to this tool is used.\n"
                         + "Commands: access-test | foundation-test | reading-test [--skip-benchmark] | native-test [--office] [--skip-benchmark] [--skip-long-idle]"
                         + " | writing-test [--office] | word-test [--office] | reports-test | render-test [--office] [--clipping-only] [--lease-only]"
-                        + " | readiness-test [--office] | hardening-test [--office] [--load] | compact-reading-test | date-lookup-test | excel-direct-test | tabular-test | legacy-test [--office] | html-test"
+                        + " | readiness-test [--office] | hardening-test [--office] [--load] | compact-reading-test | date-lookup-test | excel-direct-test | tabular-test | legacy-test [--office] | html-test | client-registration-test"
                         + " | native-output-test [--office] | restructure-test [--office] | excel-edit-test [--office] | deep-render-test [--office]"
                         + " | native-read-limit-test [--office] | selftest [--office] | benchmark [--office], each followed by a fresh directory;"
                         + " fixtures <directory> [rows].");

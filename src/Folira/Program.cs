@@ -44,6 +44,7 @@ public static class Program
                         return 0;
                     }
                 case "reports": return IssueReportCli.Run(args.Skip(1).ToArray());
+                case "client-registration": return ClientRegistration.Run(args.Skip(1).ToArray());
                 case "version": Console.WriteLine(Diagnostics.Version); return 0;
                 case "config": return Diagnostics.Config(args.Skip(1).ToArray());
                 case "doctor":
@@ -74,16 +75,29 @@ public static class Program
                 case "native-excel-worker": return NativeExcelWorker.Run(args.Skip(1).ToArray());
                 case "office-worker": return Office.Worker(args.Skip(1).ToArray());
                 case "help":
-                    Console.WriteLine($"Folira {Diagnostics.Version} M6 readiness candidate: version | config [serve options] | serve [--toolsets read,write,native,render,support] [--access local|restricted] [--allow <directory>] [--deny <directory>] [--root <directory>] [--max-source-bytes <bytes>] [--no-reports] [--reports-dir <directory>] [--report-privacy dogfood|strict] | reports list|export <fresh-file> [--json]|clear --yes [--dir <directory>] | doctor [--test-office] [--report <new-absolute-json-path>]. Verification commands are in the separate folira-verify.exe build tool.");
+                    Console.WriteLine($"Folira {Diagnostics.Version} M6 readiness candidate: version | config [serve options] | serve [--toolsets read,write,native,render,support] [--access local|restricted] [--allow <directory>] [--deny <directory>] [--root <directory>] [--max-source-bytes <bytes>] [--no-reports] [--reports-dir <directory>] [--report-privacy dogfood|strict] | reports list|export <fresh-file> [--json]|clear --yes [--dir <directory>] | client-registration status --client claude|codex|antigravity [--config-root <directory>] | doctor [--test-office] [--report <new-absolute-json-path>]. Verification commands are in the separate folira-verify.exe build tool.");
                     return 0;
-                default: throw new ArgumentException("Unknown command");
+                default: throw UnknownCommand(args[0]);
             }
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine(JsonSerializer.Serialize(new { success = false, code = e is FoliraException f ? f.Code : "command_failed", message = e is FoliraException fe ? fe.Message : "Command failed; check arguments and environment." }, ErrorJson));
+            // Other exception messages are not Folira's to vouch for (they can quote paths or
+            // content): only their type name is added to the generic text.
+            object error = e is FoliraException f
+                ? new { success = false, code = f.Code, message = f.Message, action = f.Action }
+                : new { success = false, code = "command_failed", message = "Command failed; check arguments and environment.", errorType = e.GetType().Name };
+            Console.Error.WriteLine(JsonSerializer.Serialize(error, ErrorJson));
             return 1;
         }
+    }
+
+    // Names the command (control characters removed, length bounded) so an older engine called by
+    // a newer companion says which command it lacks instead of a generic failure.
+    static FoliraException UnknownCommand(string command)
+    {
+        string named = new(command.Take(64).Select(c => char.IsControl(c) ? ' ' : c).ToArray());
+        return new("unknown_command", $"Unknown command '{named}' for Folira {Diagnostics.Version}.", "Run folira.exe help for the commands this build supports; a companion and engine from different builds can disagree.");
     }
 }
 

@@ -245,8 +245,10 @@ internal sealed class MainWindow : Form
                     var response = result.FindReport("state") ?? result.FindReport("code");
                     bool succeeded = result.ExitCode == 0 && response?.Property("success").ValueKind == JsonValueKind.True;
                     if (!succeeded) failures++;
-                    client.Status.Text = Pretty(response?.String("state") ?? (succeeded ? "completed" : "error"));
+                    // A failed command names its code (unknown_command from an older engine, not_implemented).
+                    client.Status.Text = Pretty(response?.String("state") ?? (succeeded ? "completed" : response?.String("code") ?? "error"));
                     message = response?.String("message") ?? "The command did not return a registration result.";
+                    if (response?.String("action") is { Length: > 0 } next) message += " " + next;
                 }
                 catch (Exception error)
                 {
