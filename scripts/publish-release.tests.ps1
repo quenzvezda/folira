@@ -11,7 +11,7 @@ $commitB = 'b' * 40
 $saved = @{ PATH = $env:PATH; GH_TOKEN = $env:GH_TOKEN; GH_HOST = $env:GH_HOST; GITHUB_TOKEN = $env:GITHUB_TOKEN; GH_ENTERPRISE_TOKEN = $env:GH_ENTERPRISE_TOKEN }
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
-function New-Package([string]$Name, [string]$Version, [string]$Commit, [switch]$BadChecksum, [string]$ManifestCommit = '') {
+function New-Package([string]$Name, [string]$Version, [string]$Commit, [switch]$BadChecksum, [string]$ManifestCommit = '', [switch]$NoSetup, [switch]$BadSetupChecksum, [switch]$SetupNotExecutable) {
     $directory = Join-Path $root "packages/$Name"
     New-Item -ItemType Directory $directory | Out-Null
     $zipName = "folira-$Version-win-x64.zip"
@@ -27,6 +27,15 @@ function New-Package([string]$Name, [string]$Version, [string]$Commit, [switch]$
     $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($BadChecksum) { $hash = 'f' * 64 }
     [IO.File]::WriteAllText("$zipPath.sha256", "$hash  $zipName`n")
+    if (-not $NoSetup) {
+        # Not a real installer: only the executable signature the script checks, then filler.
+        $setupName = "Folira-Setup-$Version-win-x64.exe"
+        $setupPath = Join-Path $directory $setupName
+        [IO.File]::WriteAllText($setupPath, $(if ($SetupNotExecutable) { 'not an executable' } else { "MZ fake setup for $Version" }))
+        $setupHash = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($BadSetupChecksum) { $setupHash = 'e' * 64 }
+        [IO.File]::WriteAllText("$setupPath.sha256", "$setupHash  $setupName`n")
+    }
     [IO.File]::WriteAllText((Join-Path $directory 'release-notes.md'), "Notes for $Version`n")
     $directory
 }
@@ -76,7 +85,9 @@ function New-FakeGitHub([hashtable]$Options = @{}) {
             $target = & $release $Matches[1]; $name = [Uri]::UnescapeDataString($Matches[2])
             $state.Uploads++
             if ($state.Options.FailUpload -eq $state.Uploads -or -not $target) { return Fail }
-            $digest = if ($state.Options.NoDigest) { $null } elseif ($state.Options.BadDigest) { 'sha256:' + ('0' * 64) } else { "sha256:$($call.Sha256)" }
+            # BadDigest: $true for every asset, or the name of one asset.
+            $badDigest = ($state.Options.BadDigest -is [bool] -and $state.Options.BadDigest) -or ($state.Options.BadDigest -is [string] -and $state.Options.BadDigest -ceq $name)
+            $digest = if ($state.Options.NoDigest) { $null } elseif ($badDigest) { 'sha256:' + ('0' * 64) } else { "sha256:$($call.Sha256)" }
             $asset = [ordered]@{ name = $name; size = (Get-Item -LiteralPath $inputFile).Length; state = 'uploaded'; digest = $digest }
             $target.assets.Add($asset)
             return Reply $asset
@@ -138,20 +149,36 @@ try {
         $fake = New-FakeGitHub; $package = New-Package new $pre $commitA
         $r = Invoke-Publish $package $pre $commitA $fake
         Assert (-not $r.Error) "unexpected error: $($r.Error)"
-        Assert ((Get-WriteShape $r) -ceq "POST releases | UPLOAD folira-$pre-win-x64.zip | UPLOAD folira-$pre-win-x64.zip.sha256 | PATCH releases/100") "write order was $(Get-WriteShape $r)"
+        Assert ((Get-WriteShape $r) -ceq "POST releases | UPLOAD folira-$pre-win-x64.zip | UPLOAD folira-$pre-win-x64.zip.sha256 | UPLOAD Folira-Setup-$pre-win-x64.exe | UPLOAD Folira-Setup-$pre-win-x64.exe.sha256 | PATCH releases/100") "write order was $(Get-WriteShape $r)"
         $create = $r.Writes[0].Body
         Assert ($create.tag_name -ceq $preTag -and $create.target_commitish -ceq $commitA -and $create.draft -eq $true -and $create.prerelease -eq $true -and $create.make_latest -ceq 'false') 'create payload'
         Assert ($create.body -ceq "Notes for $pre`n") 'release body is the notes file'
         Assert ($r.Writes[1].Sha256 -ceq (Get-FileHash (Join-Path $package "folira-$pre-win-x64.zip")).Hash.ToLowerInvariant()) 'zip bytes uploaded'
         Assert ($r.Writes[1].Headers -contains 'Content-Type: application/zip') 'zip content type'
-        Assert ($r.Writes[3].Body.draft -eq $false -and $r.Writes[3].Body.make_latest -ceq 'false') 'publish payload'
-        $patchIndex = [array]::IndexOf($r.Calls, $r.Writes[3])
+        Assert ($r.Writes[3].Sha256 -ceq (Get-FileHash (Join-Path $package "Folira-Setup-$pre-win-x64.exe")).Hash.ToLowerInvariant()) 'setup bytes uploaded'
+        Assert ($r.Writes[3].Headers -contains 'Content-Type: application/octet-stream') 'setup content type'
+        Assert ($r.Writes[4].Sha256 -ceq (Get-FileHash (Join-Path $package "Folira-Setup-$pre-win-x64.exe.sha256")).Hash.ToLowerInvariant() -and $r.Writes[4].Headers -contains 'Content-Type: text/plain') 'setup checksum uploaded'
+        Assert ($r.Writes[5].Body.draft -eq $false -and $r.Writes[5].Body.make_latest -ceq 'false') 'publish payload'
+        Assert (@($fake.State.Releases[0].assets).Count -eq 4) 'four assets on the release'
+        $patchIndex = [array]::IndexOf($r.Calls, $r.Writes[5])
         $lastTagCheck = [array]::LastIndexOf([object[]]@($r.Calls | ForEach-Object { $_.Path -like '*matching-refs*' }), $true)
-        $lastUpload = [array]::IndexOf($r.Calls, $r.Writes[2])
+        $lastUpload = [array]::IndexOf($r.Calls, $r.Writes[4])
         Assert ($lastTagCheck -gt $patchIndex) 'tag confirmed after publishing'
         Assert (@($r.Calls[($lastUpload + 1)..($patchIndex - 1)] | Where-Object Path -like '*matching-refs*').Count -eq 1) 'tag re-checked between uploads and publishing'
         Assert ($fake.State.Tags[$preTag].sha -ceq $commitA -and $fake.State.Releases[0].draft -eq $false) 'release published at commit'
-        Assert ($r.Log -match 'GitHub digest matches') 'digest compared'
+        Assert (([regex]::Matches($r.Log, 'GitHub digest matches')).Count -eq 4) 'every uploaded digest compared'
+    }
+
+    Test-Case 'rerun after a successful publish: no writes, already released' {
+        $fake = New-FakeGitHub; $package = New-Package rerun $pre $commitA
+        $first = Invoke-Publish $package $pre $commitA $fake
+        Assert (-not $first.Error) "first run failed: $($first.Error)"
+        $fake.State.Calls.Clear()
+        $r = Invoke-Publish $package $pre $commitA $fake
+        Assert (-not $r.Error) "unexpected error: $($r.Error)"
+        Assert ($r.Writes.Count -eq 0) "writes: $(Get-WriteShape $r)"
+        Assert ($r.Log -match 'already released') 'logs already released'
+        Assert ($fake.State.Releases.Count -eq 1 -and @($fake.State.Releases[0].assets).Count -eq 4) 'release and assets unchanged'
     }
 
     Test-Case 'stable version is published as latest, not prerelease' {
@@ -195,7 +222,7 @@ try {
         $fake.State.Tags[$preTag] = [ordered]@{ type = 'commit'; sha = $commitA }
         $r = Invoke-Publish $package $pre $commitA $fake
         Assert (-not $r.Error) "unexpected error: $($r.Error)"
-        Assert ((Get-WriteShape $r) -like 'POST releases | UPLOAD * | UPLOAD * | PATCH releases/100') "writes: $(Get-WriteShape $r)"
+        Assert ((Get-WriteShape $r) -like 'POST releases | UPLOAD * | UPLOAD * | UPLOAD * | UPLOAD * | PATCH releases/100') "writes: $(Get-WriteShape $r)"
         Assert ($fake.State.Tags[$preTag].sha -ceq $commitA) 'tag unchanged'
     }
 
@@ -229,6 +256,36 @@ try {
         Assert ($r.Calls.Count -eq 0) "calls: $($r.Calls.Count)"
     }
 
+    Test-Case 'missing setup file: fails before any API call' {
+        $fake = New-FakeGitHub; $package = New-Package nosetup $pre $commitA -NoSetup
+        $r = Invoke-Publish $package $pre $commitA $fake
+        Assert ($r.Error -match 'must contain exactly' -and $r.Error -match 'Folira-Setup-') "error: $($r.Error)"
+        Assert ($r.Calls.Count -eq 0) "calls: $($r.Calls.Count)"
+    }
+
+    Test-Case 'setup checksum mismatch: fails before any API call' {
+        $fake = New-FakeGitHub; $package = New-Package badsetupsum $pre $commitA -BadSetupChecksum
+        $r = Invoke-Publish $package $pre $commitA $fake
+        Assert ($r.Error -match 'SHA256 mismatch' -and $r.Error -match 'Folira-Setup-') "error: $($r.Error)"
+        Assert ($r.Calls.Count -eq 0) "calls: $($r.Calls.Count)"
+    }
+
+    Test-Case 'setup checksum naming another file: fails before any API call' {
+        $fake = New-FakeGitHub; $package = New-Package setupname $pre $commitA
+        $setup = Join-Path $package "Folira-Setup-$pre-win-x64.exe"
+        [IO.File]::WriteAllText("$setup.sha256", (Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant() + "  Folira-Setup-other-win-x64.exe`n")
+        $r = Invoke-Publish $package $pre $commitA $fake
+        Assert ($r.Error -match 'does not match Folira-Setup-') "error: $($r.Error)"
+        Assert ($r.Calls.Count -eq 0) "calls: $($r.Calls.Count)"
+    }
+
+    Test-Case 'setup file that is not an executable: fails before any API call' {
+        $fake = New-FakeGitHub; $package = New-Package setupnotexe $pre $commitA -SetupNotExecutable
+        $r = Invoke-Publish $package $pre $commitA $fake
+        Assert ($r.Error -match 'not a Windows executable') "error: $($r.Error)"
+        Assert ($r.Calls.Count -eq 0) "calls: $($r.Calls.Count)"
+    }
+
     Test-Case 'unexpected file in the package directory: fails before any API call' {
         $fake = New-FakeGitHub; $package = New-Package extra $pre $commitA
         [IO.File]::WriteAllText((Join-Path $package 'folira.exe'), 'x')
@@ -245,11 +302,27 @@ try {
         Assert ($fake.State.Releases.Count -eq 0 -and -not $fake.State.Tags.ContainsKey($preTag)) 'no release or tag left'
     }
 
+    Test-Case 'uploaded setup digest mismatch: own draft deleted, nothing published' {
+        $fake = New-FakeGitHub @{ BadDigest = "Folira-Setup-$pre-win-x64.exe" }; $package = New-Package badsetupdigest $pre $commitA
+        $r = Invoke-Publish $package $pre $commitA $fake
+        Assert ($r.Error -match 'Folira-Setup-.* has digest') "error: $($r.Error)"
+        Assert ((Get-WriteShape $r) -ceq "POST releases | UPLOAD folira-$pre-win-x64.zip | UPLOAD folira-$pre-win-x64.zip.sha256 | UPLOAD Folira-Setup-$pre-win-x64.exe | DELETE releases/100") "writes: $(Get-WriteShape $r)"
+        Assert ($fake.State.Releases.Count -eq 0 -and -not $fake.State.Tags.ContainsKey($preTag)) 'no release or tag left'
+    }
+
     Test-Case 'failure in the second upload: own draft deleted, nothing published' {
         $fake = New-FakeGitHub @{ FailUpload = 2 }; $package = New-Package failupload $pre $commitA
         $r = Invoke-Publish $package $pre $commitA $fake
         Assert ($r.Error -match 'failed with exit code') "error: $($r.Error)"
         Assert ((Get-WriteShape $r) -ceq "POST releases | UPLOAD folira-$pre-win-x64.zip | UPLOAD folira-$pre-win-x64.zip.sha256 | DELETE releases/100") "writes: $(Get-WriteShape $r)"
+        Assert ($fake.State.Releases.Count -eq 0) 'draft removed'
+    }
+
+    Test-Case 'failure in the last (setup checksum) upload: own draft deleted, nothing published' {
+        $fake = New-FakeGitHub @{ FailUpload = 4 }; $package = New-Package failsetupupload $pre $commitA
+        $r = Invoke-Publish $package $pre $commitA $fake
+        Assert ($r.Error -match 'failed with exit code') "error: $($r.Error)"
+        Assert ((Get-WriteShape $r) -like '* | UPLOAD Folira-Setup-*.exe.sha256 | DELETE releases/100' -and @($r.Writes | Where-Object Method -EQ 'PATCH').Count -eq 0) "writes: $(Get-WriteShape $r)"
         Assert ($fake.State.Releases.Count -eq 0) 'draft removed'
     }
 

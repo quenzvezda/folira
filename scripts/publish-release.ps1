@@ -7,8 +7,8 @@ param(
     # default calls the gh CLI, which authenticates with GH_TOKEN.
     [scriptblock]$Gh = $null
 )
-# Publishes a CI-verified portable ZIP and its checksum as a GitHub release for tag v<Version>.
-# An existing release or a tag on another commit is never modified. The release is created as a
+# Publishes a CI-verified portable ZIP and Windows installer, each with its .sha256, as a GitHub
+# release for tag v<Version>. An existing release or a tag on another commit is never modified. The release is created as a
 # draft, completed, checked and only then published; a draft this run created is deleted when a
 # later step fails. Nothing in the package is executed.
 $ErrorActionPreference = 'Stop'
@@ -76,18 +76,30 @@ function Remove-OwnDraft([long]$Id) {
 # --- Local checks: nothing is written to GitHub until the package is consistent. ---
 $directory = [IO.Path]::GetFullPath($PackageDirectory, (Get-Location -PSProvider FileSystem).ProviderPath)
 $zipName = "folira-$Version-win-x64.zip"
-$expectedFiles = @($zipName, "$zipName.sha256", 'release-notes.md')
+$setupName = "Folira-Setup-$Version-win-x64.exe"
+# The release downloads; each is published with its .sha256 beside it.
+$downloads = @(@{ name = $zipName; type = 'application/zip' }, @{ name = $setupName; type = 'application/octet-stream' })
+$expectedFiles = @($downloads | ForEach-Object { $_.name; "$($_.name).sha256" }) + 'release-notes.md'
 $present = @(Get-ChildItem -LiteralPath $directory -Recurse -Force | ForEach-Object { [IO.Path]::GetRelativePath($directory, $_.FullName).Replace('\','/') })
 if (-not (Test-SameNames $present $expectedFiles)) { throw "Package directory must contain exactly: $($expectedFiles -join ', '). Found: $($present -join ', ')" }
+$assets = foreach ($download in $downloads) {
+    $path = Join-Path $directory $download.name
+    $line = (Get-Content -LiteralPath "$path.sha256" -Raw).Trim()
+    if ($line -notmatch '^([a-f0-9]{64})  (.+)$') { throw "Expected a SHA256 checksum with filename in $($download.name).sha256." }
+    if ($Matches[2] -cne $download.name) { throw "Checksum filename '$($Matches[2])' does not match $($download.name)." }
+    $hash = $Matches[1]
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) { throw "SHA256 mismatch: $($download.name) does not match its .sha256." }
+    @{ path = $path; type = $download.type; sha256 = $hash }
+    @{ path = "$path.sha256"; type = 'text/plain'; sha256 = (Get-FileHash -LiteralPath "$path.sha256" -Algorithm SHA256).Hash.ToLowerInvariant() }
+}
+$assetNames = @($assets | ForEach-Object { [IO.Path]::GetFileName($_.path) })
 $zipPath = Join-Path $directory $zipName
-$hashPath = "$zipPath.sha256"
+$setupPath = Join-Path $directory $setupName
 $notesPath = Join-Path $directory 'release-notes.md'
-$line = (Get-Content -LiteralPath $hashPath -Raw).Trim()
-if ($line -notmatch '^([a-f0-9]{64})  (.+)$') { throw 'Expected a SHA256 checksum with filename.' }
-if ($Matches[2] -cne $zipName) { throw 'Checksum filename does not match the package.' }
-$zipHash = $Matches[1]
-if ((Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $zipHash) { throw 'Package SHA256 mismatch.' }
-$hashFileHash = (Get-FileHash -LiteralPath $hashPath -Algorithm SHA256).Hash.ToLowerInvariant()
+# The setup file is only checked to be a Windows executable: it is never run here.
+$stream = [IO.File]::OpenRead($setupPath)
+try { $magic = [byte[]]::new(2); $read = $stream.Read($magic, 0, 2) } finally { $stream.Dispose() }
+if ($read -ne 2 -or $magic[0] -ne 0x4D -or $magic[1] -ne 0x5A) { throw "$setupName is not a Windows executable." }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
 try {
@@ -101,7 +113,8 @@ if ($build.version -cne $Version) { throw "Package version $($build.version) dif
 if ($build.sourceCommit -cne $Commit -or $build.sourceDirty -ne $false) { throw "Package was not built from a clean checkout of $Commit." }
 $notes = Get-Content -LiteralPath $notesPath -Raw
 if ([string]::IsNullOrWhiteSpace($notes)) { throw 'Release notes are empty.' }
-Write-Host "Package $zipName (sha256 $zipHash) matches its checksum and was built from $Commit."
+foreach ($asset in $assets) { Write-Host "Checked $([IO.Path]::GetFileName($asset.path)) ($((Get-Item -LiteralPath $asset.path).Length) bytes, sha256 $($asset.sha256))." }
+Write-Host "Every download matches its checksum; $zipName was built from $Commit."
 
 $work = Join-Path ([IO.Path]::GetTempPath()) ('folira-release-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $work | Out-Null
@@ -132,7 +145,7 @@ try {
     try {
         $uploadBase = ([string]$draft.upload_url) -replace '\{.*$', ''
         if ($uploadBase -notmatch '^https://') { throw 'GitHub returned no upload URL.' }
-        foreach ($asset in @(@{ path = $zipPath; type = 'application/zip'; sha256 = $zipHash }, @{ path = $hashPath; type = 'text/plain'; sha256 = $hashFileHash })) {
+        foreach ($asset in $assets) {
             $name = [IO.Path]::GetFileName($asset.path)
             $size = (Get-Item -LiteralPath $asset.path).Length
             $uploaded = Invoke-Api POST ($uploadBase + '?name=' + [Uri]::EscapeDataString($name)) $asset.path $asset.type
@@ -144,8 +157,8 @@ try {
                 Write-Host "Uploaded $name; GitHub returned no digest, so only name, size ($size bytes) and state were checked."
             }
         }
-        $assets = @(Invoke-Api GET "$api/releases/$releaseId/assets?per_page=100")
-        if (-not (Test-SameNames @($assets | ForEach-Object name) @($zipName, "$zipName.sha256"))) { throw "Draft $releaseId does not hold exactly the two expected assets." }
+        $listed = @(Invoke-Api GET "$api/releases/$releaseId/assets?per_page=100")
+        if (-not (Test-SameNames @($listed | ForEach-Object name) $assetNames)) { throw "Draft $releaseId does not hold exactly the expected assets: $($assetNames -join ', ')." }
         $tagCommit = Get-TagCommit
         if ($tagCommit -and $tagCommit -ne $Commit) { throw "Tag $tag was created at $tagCommit while the draft was prepared." }
         $others = @(Get-TagReleases | Where-Object { [long]$_.id -ne $releaseId })

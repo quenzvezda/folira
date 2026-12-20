@@ -1,6 +1,6 @@
 # Direct-only build and verification on a hosted Windows runner, then packaging of
-# the verified files as the portable ZIP. Pushes to main publish that ZIP as a
-# GitHub release when its version has no release yet.
+# the verified files as the portable ZIP and the Windows installer. Pushes to main
+# publish both as a GitHub release when their version has no release yet.
 # Native Office checks (-Office, --office) are not run here; they need a
 # desktop Office installation and stay a local release-validation step.
 name: CI
@@ -65,6 +65,14 @@ jobs:
           dotnet --version
           $PSVersionTable.PSVersion.ToString()
 
+      # The installer is compiled with the Inno Setup 6 preinstalled on the runner image; nothing is
+      # downloaded or installed for it. A missing compiler fails the job here, before the build.
+      - name: Find Inno Setup compiler
+        run: |
+          . ./scripts/inno-setup.ps1
+          $compiler = Find-InnoSetupCompiler
+          "ISCC $($compiler.Path) (Inno Setup $($compiler.Version); found through $($compiler.Source))"
+
       # The product and the separate verification tool (folira-verify.exe) are restored,
       # built and format-checked independently; only the product is distributed.
       - name: Restore (locked, win-x64)
@@ -103,7 +111,7 @@ jobs:
 
       # Packages the files verify.ps1 just tested instead of rebuilding. package.ps1 -FromBuild
       # refuses the output unless SHA256SUMS still matches exactly every file and
-      # build-manifest.json names this commit with a clean tree. The installer is not built.
+      # build-manifest.json names this commit with a clean tree.
       - name: Package verified build
         id: package
         run: |
@@ -118,12 +126,22 @@ jobs:
           VERSION: ${{ steps.package.outputs.version }}
         run: ./scripts/verify-package.ps1 -Zip "artifacts/release/folira-$env:VERSION-win-x64.zip" -Destination artifacts/release-check/extracted
 
+      # Builds the installer from the same verified files: build-installer.ps1 applies the
+      # package.ps1 -FromBuild checks again, publishes Folira Setup on the product's runtime
+      # (refusing another runtime version), copies the build output unchanged into the payload,
+      # runs Folira Setup's self-test against it and compiles installer/Folira.iss with ISCC.
+      # Its staging folder stays under artifacts/installer-stage-*, below ISCC's 260-character limit.
+      - name: Build installer from verified build
+        run: ./scripts/build-installer.ps1 -FromBuild artifacts/publish/ci -Output artifacts/release
+
       - name: Write release notes
         env:
           VERSION: ${{ steps.package.outputs.version }}
-        run: ./scripts/write-release-notes.ps1 -Manifest artifacts/publish/ci/build-manifest.json -Zip "artifacts/release/folira-$env:VERSION-win-x64.zip" -Repository $env:GITHUB_REPOSITORY -Output artifacts/release/release-notes.md
+        run: ./scripts/write-release-notes.ps1 -Manifest artifacts/publish/ci/build-manifest.json -Zip "artifacts/release/folira-$env:VERSION-win-x64.zip" -Setup "artifacts/release/Folira-Setup-$env:VERSION-win-x64.exe" -Repository $env:GITHUB_REPOSITORY -Output artifacts/release/release-notes.md
 
       # Uploaded for every event so pull requests can be inspected; only the release job publishes.
+      # The installer's payload manifest is not uploaded: every installation holds it as
+      # installer-payload.json, and each release asset is a download with its .sha256 or the notes.
       - name: Upload package
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
@@ -131,6 +149,8 @@ jobs:
           path: |
             artifacts/release/folira-${{ steps.package.outputs.version }}-win-x64.zip
             artifacts/release/folira-${{ steps.package.outputs.version }}-win-x64.zip.sha256
+            artifacts/release/Folira-Setup-${{ steps.package.outputs.version }}-win-x64.exe
+            artifacts/release/Folira-Setup-${{ steps.package.outputs.version }}-win-x64.exe.sha256
             artifacts/release/release-notes.md
           if-no-files-found: error
           retention-days: 14
@@ -143,11 +163,12 @@ jobs:
           path: |
             artifacts/check-*
             artifacts/publish/ci/build-manifest.json
+            artifacts/installer-stage-*/iscc.log
           if-no-files-found: ignore
           retention-days: 14
 
-  # Publishes the verified package as release v<Version> from pushes to main. This is the only
-  # job with write access; it checks hashes and calls the GitHub API, and runs no built binary.
+  # Publishes the verified ZIP and installer as release v<Version> from pushes to main. This is the
+  # only job with write access; it checks hashes and calls the GitHub API, and runs no built binary.
   # An existing release or a tag on another commit is never changed (see publish-release.ps1).
   release:
     name: Publish release

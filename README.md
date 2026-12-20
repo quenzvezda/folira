@@ -2,7 +2,7 @@
 
 Folira is a local Model Context Protocol (MCP) server for Excel and Word files on Windows. Connect it to a compatible MCP client to find spreadsheet rows, compare document content, edit a working copy, and inspect the result.
 
-**Release status** · `0.1.0-preview.7` is an unsigned Windows x64 preview that can be built from source. The portable ZIP is the current evaluation package. The desktop companion and Windows installer are in development and await lifecycle validation. [Validation and release status](docs/VALIDATION.md)
+**Release status** · `0.1.0-preview.7` is an unsigned Windows x64 preview that can be built from source. The portable ZIP is the current evaluation package. Releases also carry the Windows installer with the desktop companion; both are in development, and the installer's per-user mode has been piloted on one host while the all-users mode awaits validation. [Validation and release status](docs/VALIDATION.md)
 
 ## What you can do
 
@@ -29,7 +29,7 @@ Tools carry MCP annotations that mark read-only and destructive operations, and 
 
 ## Get started
 
-1. Download the portable Windows x64 ZIP and its `.sha256` from [GitHub Releases](https://github.com/quenzvezda/folira/releases), or build it from source, then verify and extract it using the [installation guide](docs/INSTALL.md). The ZIP includes the .NET runtime. Microsoft Office desktop is required for native Office features and for reading `.xls`, `.xlsb` and `.doc`.
+1. Download the portable Windows x64 ZIP and its `.sha256` from [GitHub Releases](https://github.com/quenzvezda/folira/releases), or build it from source, then verify and extract it using the [installation guide](docs/INSTALL.md). The ZIP includes the .NET runtime. Each release also has the Windows installer `Folira-Setup-<version>-win-x64.exe`, which installs the same engine with Folira Setup; see its [validation status](docs/INSTALL.md#windows-installer) before using it. Microsoft Office desktop is required for native Office features and for reading `.xls`, `.xlsb` and `.doc`.
 2. Run the commands below from the extracted directory. Replace the example path with an existing folder you want the client to access.
 3. Apply the launch descriptor in a [compatible MCP client](docs/CLIENT-COMPATIBILITY.md). Try asking: “Open `tracker.xlsx`, find `CASE-001` in the `Key` column on the `Cases` sheet, and show me its status and cell references.”
 

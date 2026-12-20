@@ -32,17 +32,12 @@ if (-not $Staging) { $Staging = Join-Path $repo ('artifacts/installer-stage-' + 
 $Staging = Resolve-CallerPath $Staging
 if ($Preprocessed) { $Preprocessed = Resolve-CallerPath $Preprocessed }
 
-# Inno Setup 6: -Iscc, else a per-user or machine-wide installation.
-if ($Iscc) {
-    $Iscc = Resolve-CallerPath $Iscc
-    if (-not (Test-Path -LiteralPath $Iscc -PathType Leaf)) { throw "ISCC.exe not found at $Iscc." }
-} else {
-    $candidates = @((Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'))
-    if (${env:ProgramFiles(x86)}) { $candidates += Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
-    if ($env:ProgramFiles) { $candidates += Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe' }
-    $Iscc = @($candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1)[0]
-    if (-not $Iscc) { throw "ISCC.exe (Inno Setup 6) was not found in: $($candidates -join '; '). Install Inno Setup 6 or pass -Iscc." }
-}
+# Inno Setup 6: -Iscc, else an installation found by Find-InnoSetupCompiler (scripts/inno-setup.ps1).
+# Resolved before anything is built, so a missing compiler fails at once.
+. (Join-Path $PSScriptRoot 'inno-setup.ps1')
+$compiler = Find-InnoSetupCompiler $(if ($Iscc) { Resolve-CallerPath $Iscc } else { '' })
+$Iscc = $compiler.Path
+Write-Host "ISCC: $Iscc (Inno Setup $($compiler.Version); found through $($compiler.Source))"
 
 Push-Location $repo
 try {
@@ -154,7 +149,7 @@ try {
     Copy-Item -LiteralPath $payloadJson -Destination $payloadCopy -Force:$Force
     $hash = Get-Sha256 $setup
     [IO.File]::WriteAllText($hashFile, ($hash + '  ' + [IO.Path]::GetFileName($setup) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
-    Write-Host "Unsigned local installer: $setup"
+    Write-Host "Unsigned installer: $setup ($((Get-Item -LiteralPath $setup).Length) bytes)"
     Write-Host "SHA256 $hash"
     Write-Host "Payload manifest: $payloadCopy ($($files.Count) files); staging kept for review: $Staging"
     Write-Host "ISCC warnings: $($warnings.Count)"

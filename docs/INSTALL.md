@@ -2,7 +2,7 @@
 
 The portable ZIP is the evaluation package for the unsigned `0.1.0-preview.7` preview. The build targets Windows x64 with a Windows API minimum of build 19041. The ZIP bundles the .NET runtime. Desktop Excel or Word must be installed and licensed separately for native operations. The optional desktop companion and the [Windows installer](#windows-installer) are in development. [Validation and release status](VALIDATION.md)
 
-Released versions are on the repository's [GitHub Releases](https://github.com/quenzvezda/folira/releases) page. Each release holds the ZIP and its `.sha256`, packaged by CI from the files that passed the direct-only checks on a hosted runner without Office checks; its notes state what CI did not verify. The installer is not published. To build the ZIP from source, follow the [build instructions](../CONTRIBUTING.md).
+Released versions are on the repository's [GitHub Releases](https://github.com/quenzvezda/folira/releases) page. Each release holds the ZIP, the [Windows installer](#windows-installer) and a `.sha256` for each, built by CI from the files that passed the direct-only checks on a hosted runner without Office checks; its notes state what CI did not verify. To build the ZIP or the installer from source, follow the [build instructions](../CONTRIBUTING.md).
 
 ## Install and verify
 
@@ -59,7 +59,13 @@ Use [the access/registration guide](ACCESS.md) for user-scope Claude Code instal
 
 ## Windows installer
 
-**Partly validated.** `Folira-Setup-<version>-win-x64.exe` can be built locally with `scripts/build-installer.ps1` ([build instructions](../CONTRIBUTING.md#windows-installer)); CI neither builds nor publishes it. The per-user mode was piloted on one Windows 11 host (install, registration from Setup and from Folira Setup, upgrade while clients ran the older engine, removal of the older folder, uninstall while clients ran the engine, and the sign-in cleanup); see [validation](VALIDATION.md). The all-users mode has not been run, so what this section says about it is the designed behavior only. The setup file is unsigned; compare it with the `.sha256` built beside it.
+**Partly validated.** `Folira-Setup-<version>-win-x64.exe` is published with each [GitHub release](https://github.com/quenzvezda/folira/releases). CI builds it with `scripts/build-installer.ps1` from the same verified build as the release's ZIP and runs Folira Setup's self-test against the staged files, but does not run the installer; it can also be built locally ([build instructions](../CONTRIBUTING.md#windows-installer)). The per-user mode was piloted on one Windows 11 host (install, registration from Setup and from Folira Setup, upgrade while clients ran the older engine, removal of the older folder, uninstall while clients ran the engine, and the sign-in cleanup); see [validation](VALIDATION.md). The all-users mode has not been run, so what this section says about it is the designed behavior only. The setup file is unsigned, so Windows SmartScreen may warn about an unknown publisher; compare it with its `.sha256` first, as for the ZIP:
+
+```powershell
+$setup = 'C:\Downloads\Folira-Setup-0.1.0-preview.7-win-x64.exe'
+$expected = (Get-Content ($setup + '.sha256')).Split(' ')[0]
+if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
+```
 
 The installer holds the same engine files as the portable ZIP (copied unchanged from a checked `build.ps1` output) plus Folira Setup, the desktop companion (`desktop\Folira.Desktop.exe`). `installer-payload.json` in the installation lists every installed file with its SHA256 and whether it came from the product build or the desktop publish.
 

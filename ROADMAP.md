@@ -200,7 +200,7 @@ Acceptance: GUI/CLI diagnostics agree for the same tested scope, no unintended O
 
 ## M8 - Installer, upgrade and uninstall pilot
 
-The Inno Setup installer is in development and can be built locally with `scripts/build-installer.ps1`; the pilot below is pending. It installs per user without administrator rights by default, or for all users, keeps each version in its own folder so an upgrade never replaces a running engine, and uses the same engine files as the portable ZIP ([Windows installer](docs/INSTALL.md#windows-installer)).
+The Inno Setup installer is in development; `scripts/build-installer.ps1` builds it locally, and CI builds it from the verified build and publishes it with each release. The pilot below is pending beyond the per-user pilot recorded in [validation status](docs/VALIDATION.md). It installs per user without administrator rights by default, or for all users, keeps each version in its own folder so an upgrade never replaces a running engine, and uses the same engine files as the portable ZIP ([Windows installer](docs/INSTALL.md#windows-installer)).
 
 - Install/uninstall entry visible in Windows Settings > Apps > Installed apps (Add/Remove Programs), appropriate shortcuts and a clear installed version/location.
 - Offer optional registration targets for Claude Code, Codex and Google Antigravity, selectable individually or together; installing the engine without client registration remains possible. Never install an agent application or change an unselected client implicitly.
