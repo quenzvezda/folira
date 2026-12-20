@@ -50,7 +50,7 @@ try {
     Invoke-Check html-test (Join-Path $output 'html')
     if ($LASTEXITCODE) { throw 'HTML document reading tests failed' }
     Invoke-Check client-registration-test (Join-Path $output 'client-registration')
-    if ($LASTEXITCODE) { throw 'Client registration status tests failed' }
+    if ($LASTEXITCODE) { throw 'Client registration tests failed' }
     Invoke-Check native-output-test (Join-Path $output 'native-output') @native
     if ($LASTEXITCODE) { throw 'Native output tests failed' }
     Invoke-Check restructure-test (Join-Path $output 'restructure') @native

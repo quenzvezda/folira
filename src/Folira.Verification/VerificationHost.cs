@@ -13,6 +13,9 @@ public static class VerificationHost
     public static async Task<int> Main(string[] arguments)
     {
         string[] args = arguments;
+        // client-registration-test starts this tool as a fake claude/codex CLI (--client-exe).
+        if (Environment.GetEnvironmentVariable(ClientRegistrationVerification.FakeClientVariable) is "claude" or "codex" && arguments.FirstOrDefault() == "mcp")
+            return ClientRegistrationVerification.FakeClient(Environment.GetEnvironmentVariable(ClientRegistrationVerification.FakeClientVariable)!, arguments);
         try
         {
             args = SelectProduct(arguments);
