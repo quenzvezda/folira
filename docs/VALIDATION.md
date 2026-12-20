@@ -1,6 +1,6 @@
 # Validation and release status
 
-Folira `0.1.0-preview.6` is an unsigned Windows x64 preview. The self-contained portable ZIP can be built from source and includes the .NET runtime, file checksums, dependency inventory, and license notices. The desktop companion and Inno Setup installer are in development. Their install, upgrade, uninstall, and reinstall checks are pending.
+Folira `0.1.0-preview.7` is an unsigned Windows x64 preview. The self-contained portable ZIP can be built from source and includes the .NET runtime, file checksums, dependency inventory, and license notices. The desktop companion and Inno Setup installer are in development. Their install, upgrade, uninstall, and reinstall checks are pending.
 
 CI is set up to publish the portable ZIP and its `.sha256` as a GitHub release for each new `<Version>` pushed to `main`, after the direct-only `scripts/verify.ps1` checks pass on a GitHub-hosted Windows runner. Those checks do not cover native Office features, a clean host or product-client compatibility, so a release does not by itself record results in those areas. The installer and desktop companion are not published. [Build and verification](../CONTRIBUTING.md)
 
