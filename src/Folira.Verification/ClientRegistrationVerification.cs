@@ -113,6 +113,7 @@ public static class ClientRegistrationVerification
             throw new InvalidOperationException("FAIL: the fake client CLI needs the published folira-verify.exe, not " + Path.GetFileName(fake));
         ClaudeCodeChecks(directory, product, fake);
         CodexChecks(directory, product, fake);
+        AdoptChecks(directory, product, fake);
         UsageChecks(directory);
         RealClientChecks(product);
 
@@ -523,6 +524,101 @@ public static class ClientRegistrationVerification
         Check(run.ExitCode == 1 && run.Code == "client_cli_not_found", "codex: register without a CLI is client_cli_not_found: " + run);
     }
 
+    // adopt: the installer's upgrade step. Versions of one installation live in sibling folders
+    // (installation\app-<version>\folira.exe); here the installation folder is the parent of the
+    // product's folder and an older version is a path beside it that only the record names.
+    static void AdoptChecks(string directory, string product, string fake)
+    {
+        string installation = Path.GetDirectoryName(Path.GetDirectoryName(product)!)!;
+        string old = Path.Combine(installation, "app-0.0.1-old", "folira.exe");
+        const string Portable = "C:\\Portable\\Folira\\folira.exe";
+        string allowed = Profile(directory, "adopt-allowed");
+        string[] restricted = ["serve", "--access", "restricted", "--allow", allowed];
+        JsonObject Entry(string command, string[] args) => new() { ["command"] = command, ["args"] = new JsonArray(args.Select(a => (JsonNode?)a).ToArray()) };
+        Run Adopt(string client, string root, params string[] extra) => Cmd(null, ["adopt", "--client", client, "--config-root", root, "--from", installation, .. extra]);
+
+        // An entry an older version of this installation registered moves with its arguments.
+        string moved = Profile(directory, "adopt-moved");
+        WriteAntigravity(moved, new JsonObject { ["mcpServers"] = new JsonObject { ["folira"] = Entry(old, restricted), ["other"] = new JsonObject { ["command"] = "C:\\Tools\\other.exe" } } }.ToJsonString());
+        AddRecord("antigravity", AntigravityFile(moved), old, Entry(old, restricted));
+        var run = Adopt("antigravity", moved);
+        var record = Record("antigravity", AntigravityFile(moved));
+        Check(run.ExitCode == 0 && run.State == "updated" && run.Owned == true && run.Json.GetProperty("command").GetString() == product && run.Args.SequenceEqual(restricted)
+            && JsonNode.DeepEquals(ReadJson(AntigravityFile(moved))["mcpServers"]!["folira"], Entry(product, restricted)) && ReadJson(AntigravityFile(moved))["mcpServers"]!["other"] is not null
+            && (string?)record?["engine"] == product && File.Exists(run.Json.GetProperty("backup").GetString()), "adopt: an entry an older version of the installation registered moves to this engine with its arguments: " + run);
+        run = Status("antigravity", moved);
+        Check(run.State == "configured" && run.Owned == true && run.Json.GetProperty("commandMatchesEngine").GetBoolean(), "adopt: the moved entry is owned by this engine: " + run);
+        string hash = Hash(AntigravityFile(moved));
+        run = Adopt("antigravity", moved);
+        Check(run.ExitCode == 0 && run.State == "unchanged" && Hash(AntigravityFile(moved)) == hash, "adopt: adopting again writes nothing: " + run);
+        run = Adopt("antigravity", moved, "--register");
+        Check(run.ExitCode == 0 && run.State == "unchanged" && run.Args.SequenceEqual(restricted) && Hash(AntigravityFile(moved)) == hash, "adopt --register keeps the access arguments of an entry of this installation: " + run);
+        run = Cmd(null, "remove", "--client", "antigravity", "--config-root", moved);
+        Check(run.ExitCode == 0 && run.State == "removed", "adopt: this engine can remove the moved entry: " + run);
+
+        // Without an entry adopt changes nothing; --register registers with local access.
+        string empty = Profile(directory, "adopt-empty");
+        run = Adopt("antigravity", empty);
+        Check(run.ExitCode == 0 && run.State == "not_configured" && !File.Exists(AntigravityFile(empty)) && Record("antigravity", AntigravityFile(empty)) is null, "adopt: no entry is not_configured and nothing is written: " + run);
+        run = Adopt("antigravity", empty, "--register");
+        Check(run.ExitCode == 0 && run.State == "registered" && run.Owned == true && run.Args.SequenceEqual(LocalArgs), "adopt --register registers when there is no entry: " + run);
+
+        // Entries outside the installation are not adopt's business; --register reports the conflict.
+        string portable = Profile(directory, "adopt-portable");
+        WriteAntigravity(portable, new JsonObject { ["mcpServers"] = new JsonObject { ["folira"] = Entry(Portable, ["serve"]) } }.ToJsonString());
+        AddRecord("antigravity", AntigravityFile(portable), Portable, Entry(Portable, ["serve"]));
+        hash = Hash(AntigravityFile(portable));
+        run = Adopt("antigravity", portable);
+        Check(run.ExitCode == 0 && run.State == "other_entry" && run.Owned == true && Hash(AntigravityFile(portable)) == hash, "adopt: an entry another Folira copy registered outside the installation is left unchanged, exit 0: " + run);
+        run = Adopt("antigravity", portable, "--register");
+        Check(run.ExitCode == 2 && run.State == "conflict" && Hash(AntigravityFile(portable)) == hash, "adopt --register: an entry outside the installation is a conflict, never replaced: " + run);
+        string relative = Profile(directory, "adopt-relative");
+        WriteAntigravity(relative, new JsonObject { ["mcpServers"] = new JsonObject { ["folira"] = Entry("folira.exe", ["serve"]) } }.ToJsonString());
+        run = Adopt("antigravity", relative);
+        Check(run.ExitCode == 0 && run.State == "other_entry", "adopt: a command that is not an absolute path is outside the installation: " + run);
+
+        // An entry inside the installation that Folira did not write, or that changed, is preserved.
+        string edited = Profile(directory, "adopt-edited");
+        WriteAntigravity(edited, new JsonObject { ["mcpServers"] = new JsonObject { ["folira"] = Entry(old, ["serve", "--access", "local", "--max-source-bytes", "999"]) } }.ToJsonString());
+        AddRecord("antigravity", AntigravityFile(edited), old, Entry(old, LocalArgs));
+        string unrecorded = Profile(directory, "adopt-unrecorded");
+        WriteAntigravity(unrecorded, new JsonObject { ["mcpServers"] = new JsonObject { ["folira"] = Entry(old, LocalArgs) } }.ToJsonString());
+        foreach (var (label, root) in new[] { ("an edited entry", edited), ("an entry without a record", unrecorded) })
+        {
+            hash = Hash(AntigravityFile(root));
+            run = Adopt("antigravity", root);
+            Check(run.ExitCode == 2 && run.State == "preserved" && run.Code == "entry_not_owned" && run.Message.Contains(old, StringComparison.Ordinal) && Hash(AntigravityFile(root)) == hash, $"adopt: {label} of the installation is preserved, exit 2: " + run);
+            run = Adopt("antigravity", root, "--register");
+            Check(run.ExitCode == 2 && run.State == "preserved" && Hash(AntigravityFile(root)) == hash, $"adopt --register: {label} of the installation stays preserved: " + run);
+        }
+
+        // Claude Code and Codex move through their CLIs.
+        string log = Path.Combine(directory, "fake-adopt.log");
+        string claude = Profile(directory, "adopt-claude");
+        var claudeEntry = new JsonObject { ["type"] = "stdio", ["command"] = old, ["args"] = new JsonArray("serve", "--access", "local") };
+        WriteClaude(claude, new JsonObject { ["mcpServers"] = new JsonObject { ["folira"] = claudeEntry.DeepClone() } }.ToJsonString());
+        AddRecord("claude", Path.Combine(claude, ".claude.json"), old, claudeEntry);
+        run = Cmd(Fake("claude", log), "adopt", "--client", "claude", "--config-root", claude, "--client-exe", fake, "--from", installation);
+        Check(run.ExitCode == 0 && run.State == "updated" && Calls(log).Select(c => string.Join(' ', c.Split(' ').Take(2))).SequenceEqual(["mcp remove", "mcp add-json"])
+            && (string?)ReadJson(Path.Combine(claude, ".claude.json"))["mcpServers"]!["folira"]!["command"] == product, "adopt: Claude Code's entry moves through `claude mcp remove` and `mcp add-json`: " + run);
+        string codex = Profile(directory, "adopt-codex");
+        var server = CodexServer("folira", old, restricted);
+        SeedCodex(codex, server);
+        AddRecord("codex", Path.Combine(codex, "config.toml"), old, new JsonObject { ["enabled"] = true, ["transport"] = server["transport"]!.DeepClone() });
+        run = Cmd(Fake("codex", log), "adopt", "--client", "codex", "--config-root", codex, "--client-exe", fake, "--from", installation);
+        Check(run.ExitCode == 0 && run.State == "updated" && Calls(log).Contains($"mcp add folira -- {product} {string.Join(' ', restricted)}"), "adopt: Codex's entry moves through `codex mcp add` with the same arguments: " + run);
+
+        // --from must contain this engine; the elevation rule applies.
+        foreach (var (label, from) in new[] { ("a folder without this engine", allowed), ("a relative folder", "relative\\dir"), ("a missing folder", Path.Combine(directory, "no-such-folder")) })
+        {
+            run = Cmd(null, "adopt", "--client", "antigravity", "--config-root", empty, "--from", from);
+            Check(run.ExitCode == 1 && run.Code == "invalid_arguments", $"adopt: --from {label} is invalid_arguments: " + run);
+        }
+        hash = Hash(AntigravityFile(empty));
+        run = Cmd(new() { [RegistrationState.AssumeElevatedVariable] = "1" }, "adopt", "--client", "antigravity", "--config-root", empty, "--from", installation);
+        Check(run.ExitCode == 1 && run.Code == "elevated_process" && Hash(AntigravityFile(empty)) == hash, "adopt: an elevated process is refused: " + run);
+    }
+
     static void UsageChecks(string directory)
     {
         string root = Profile(directory, "usage");
@@ -530,6 +626,10 @@ public static class ClientRegistrationVerification
         {
             ("--replace with status", new[] { "status", "--client", "claude", "--replace" }),
             ("access options with remove", new[] { "remove", "--client", "claude", "--access", "local" }),
+            ("adopt without --from", new[] { "adopt", "--client", "antigravity", "--config-root", root }),
+            ("--from with register", new[] { "register", "--client", "antigravity", "--config-root", root, "--from", root }),
+            ("--register with remove", new[] { "remove", "--client", "antigravity", "--register" }),
+            ("--replace with adopt", new[] { "adopt", "--client", "antigravity", "--from", root, "--replace" }),
             ("--client-exe for antigravity", new[] { "register", "--client", "antigravity", "--config-root", root, "--client-exe", "C:\\x\\a.exe" }),
             ("an unknown client", new[] { "status", "--client", "cursor" }),
             ("a missing --client", new[] { "status" }),

@@ -4,16 +4,20 @@ using System.Text.Json.Serialization;
 
 namespace Folira;
 
-// client-registration status|register|remove: the folira MCP entry of one client's user-scope
-// configuration. status only reads (for Codex through `codex mcp list --json`). register writes
-// an entry that starts this folira.exe; remove deletes only an entry Folira wrote and that is
-// unchanged since. A configured entry is
-// not evidence of a connection; the client loads it when a new session starts, so every result
-// carries connection "not_checked". RegistrationState records what Folira wrote.
+// client-registration status|register|remove|adopt: the folira MCP entry of one client's
+// user-scope configuration. status only reads (for Codex through `codex mcp list --json`).
+// register writes an entry that starts this folira.exe; remove deletes only an entry Folira wrote
+// and that is unchanged since. adopt is the upgrade step of an installation that keeps each
+// version in its own folder: an entry Folira registered with another engine inside --from (and
+// unchanged since) is moved to this folira.exe with its arguments kept, and nothing else is
+// changed. A configured entry is not evidence of a connection; the client loads it when a new
+// session starts, so every result carries connection "not_checked". RegistrationState records
+// what Folira wrote.
 public static class ClientRegistration
 {
     const string Usage = "Expected client-registration status|remove --client claude|codex|antigravity|claude-desktop [--config-root <absolute directory>] [--client-exe <path>]"
-        + " or client-registration register --client <name> [--config-root <absolute directory>] [--client-exe <path>] [--replace] [--access local|restricted] [--allow <directory>]... [--deny <directory>]... [--max-source-bytes <bytes>]";
+        + " or client-registration register --client <name> [--config-root <absolute directory>] [--client-exe <path>] [--replace] [--access local|restricted] [--allow <directory>]... [--deny <directory>]... [--max-source-bytes <bytes>]"
+        + " or client-registration adopt --client <name> --from <installation directory> [--register] [--config-root <absolute directory>] [--client-exe <path>]";
     // .claude.json also keeps per-project history; this bounds what Folira will parse or back up.
     internal const long MaxConfigBytes = 64_000_000;
     static readonly string[] Clients = ["claude", "codex", "antigravity", "claude-desktop"];
@@ -48,7 +52,7 @@ public static class ClientRegistration
         public string? Action { get; init; }
     }
 
-    sealed record Request(string Action, string Client, string? ConfigRoot, string? ClientExe, bool Replace, List<string> Access);
+    sealed record Request(string Action, string Client, string? ConfigRoot, string? ClientExe, bool Replace, List<string> Access, string? From = null, bool RegisterAbsent = false);
 
     static string Engine => Path.Combine(AppContext.BaseDirectory, "folira.exe");
 
@@ -65,9 +69,9 @@ public static class ClientRegistration
     static Request Parse(string[] args)
     {
         string? action = args.FirstOrDefault();
-        if (action is not ("status" or "register" or "remove")) throw UsageError();
-        string? client = null, configRoot = null, clientExe = null;
-        bool replace = false;
+        if (action is not ("status" or "register" or "remove" or "adopt")) throw UsageError();
+        string? client = null, configRoot = null, clientExe = null, from = null;
+        bool replace = false, registerAbsent = false;
         var access = new List<string>();
         for (int i = 1; i < args.Length; i++)
         {
@@ -78,6 +82,8 @@ public static class ClientRegistration
             else if (option == "--client-exe" && clientExe is null && value) clientExe = args[++i];
             else if (option == "--replace" && action == "register" && !replace) replace = true;
             else if (option is "--access" or "--allow" or "--deny" or "--max-source-bytes" && action == "register" && value) { access.Add(option); access.Add(args[++i]); }
+            else if (option == "--from" && action == "adopt" && from is null && value) from = args[++i];
+            else if (option == "--register" && action == "adopt" && !registerAbsent) registerAbsent = true;
             else throw UsageError();
         }
         if (client is null || !Clients.Contains(client)) throw UsageError(client is null ? "--client is required." : "Unknown client.");
@@ -85,13 +91,22 @@ public static class ClientRegistration
             throw new FoliraException("invalid_arguments", "--config-root must name an existing absolute directory.", "Pass the directory that holds the client's configuration, or omit --config-root.");
         if (clientExe is not null && client is "antigravity" or "claude-desktop")
             throw UsageError($"--client-exe applies to claude and codex only; Folira edits the {client} configuration file itself.");
-        return new(action, client, configRoot is null ? null : Path.GetFullPath(configRoot), clientExe, replace, access);
+        if (action == "adopt")
+        {
+            if (from is null) throw UsageError("adopt needs --from.");
+            // The installation folder must hold this engine: adopt moves entries between versions
+            // of one installation, never into a copy elsewhere.
+            if (!Path.IsPathFullyQualified(from) || !Directory.Exists(from) || !InDirectory(Engine, from))
+                throw new FoliraException("invalid_arguments", "--from must name an existing absolute directory that contains this folira.exe.", "Pass the installation folder that holds this folira.exe's version folder.");
+            from = Path.TrimEndingDirectorySeparator(Path.GetFullPath(from));
+        }
+        return new(action, client, configRoot is null ? null : Path.GetFullPath(configRoot), clientExe, replace, access, from, registerAbsent);
     }
 
     static Status Execute(Request request)
     {
         string[] serveArgs = [];
-        if (request.Action == "register")
+        if (request.Action == "register" || request.RegisterAbsent)
         {
             // The same policy validation config and serve use, before any client is touched.
             // Without --access and --allow the entry says local explicitly, so FOLIRA_ROOTS of
@@ -110,17 +125,15 @@ public static class ClientRegistration
 
         var located = Locate(request);
         if (located.Problem is { } problem)
-            return request.Action switch
-            {
-                "remove" when problem.State == "not_configured" => problem,
-                "register" when problem.State == "not_configured" => problem with { Success = false, State = "failed", Code = "client_not_found", Action = "Install and start the Claude desktop app once, or pass --config-root with the directory of its claude_desktop_config.json." },
-                _ => problem,
-            };
+            return problem.State == "not_configured" && (request.Action == "register" || request.RegisterAbsent)
+                ? problem with { Success = false, State = "failed", Code = "client_not_found", Action = "Install and start the Claude desktop app once, or pass --config-root with the directory of its claude_desktop_config.json." }
+                : problem;
         var client = located.Client!;
         return request.Action switch
         {
             "status" => ReadStatus(client),
             "register" => Attempt(() => Register(client, serveArgs, request.Replace)),
+            "adopt" => Attempt(() => Adopt(client, request.From!, request.RegisterAbsent ? serveArgs : null)),
             _ => Attempt(() => Remove(client)),
         };
     }
@@ -377,6 +390,66 @@ public static class ClientRegistration
         state.Remove(client.Id, file);
         string previous = record.PreviousEntry is null ? "" : " The entry register had replaced is not restored; earlier copies of the configuration are in Folira's registration backups.";
         return Result(true, "removed", $"Removed the folira entry this folira.exe registered in {client.Name}; other entries are unchanged.{previous}") with { Backup = backup, Owned = null };
+    }
+
+    // registerArgs is set for adopt --register: with no entry, or one outside the installation,
+    // register runs as usual (an entry it does not own stays a conflict). An entry of this
+    // installation keeps its arguments, so access settings chosen earlier are never reset.
+    static Status Adopt(ClientConfig client, string from, string[]? registerArgs)
+        => AdoptEntry(client, from, registerArgs is not null) ?? Register(client, registerArgs!, replace: false);
+
+    // Null asks the caller to register (only when register is true).
+    static Status? AdoptEntry(ClientConfig client, string from, bool register)
+    {
+        string engine = Engine, file = client.File;
+        using var state = RegistrationState.Acquire();
+        var read = client.Read();
+        if (read.Problem is { } problem) return Refused(problem);
+        Status Result(bool success, string kind, string message) => new(success, client.Id, kind, message) { Scope = client.Scope, ConfigPath = file, ClientExe = client.ClientExe };
+        if (read.Entry is null)
+            return register ? null : Result(true, "not_configured", $"No user-scope folira entry in {client.Name} configuration {file}; adopt changed nothing.") with { LocalScopeProjects = read.LocalScopeProjects };
+        var record = state.Find(client.Id, file);
+        bool owned = Owns(read, record) == true;
+        if (read.Command is { } current && Path.IsPathFullyQualified(current) && SamePath(current, engine))
+            return Result(true, "unchanged", $"{client.Name}'s folira entry already starts this folira.exe; nothing was written.") with { Owned = owned, Command = current, Args = read.Args };
+        if (read.Command is not { } command || !InDirectory(command, from))
+            return register ? null : Result(true, "other_entry", $"{client.Name}'s folira entry {Describe(read)}, which is not part of the installation in {from}; adopt left it unchanged.") with { Owned = owned, Command = read.Command, Args = read.Args };
+        if (!owned || !InDirectory(record!.Engine, from) || read.Args is not { } args)
+            return Result(false, "preserved", $"{client.Name}'s folira entry starts {command} in this installation, but it was not written by Folira's register or was changed after it; adopt left it unchanged.") with
+            {
+                Code = "entry_not_owned",
+                Owned = owned,
+                Command = command,
+                Args = read.Args,
+                Action = "Enable Folira for this client again in Folira Setup, which asks before replacing the entry, or update the entry in the client.",
+            };
+
+        string? backup = read.Bytes is { } bytes ? state.Backup(client.Id, file, bytes) : null;
+        ConfigRead after;
+        try
+        {
+            client.Write(read, engine, args);
+            after = client.Read();
+            if (after.Problem is not null || after.Command != engine || after.Args is not { } written || !written.SequenceEqual(args))
+                throw new FoliraException("registration_not_verified", $"{client.Name} did not report the folira entry Folira wrote, so ownership was not recorded.", "Check the folira entry with the client; the backup holds the configuration as Folira found it.");
+        }
+        catch (FoliraException e) { return Result(false, "failed", e.Message) with { Code = e.Code, Action = e.Action, Backup = backup }; }
+        state.Put(new(client.Id, file, engine, after.Entry!, DateTimeOffset.UtcNow, record!.PreviousEntry?.DeepClone(), backup));
+        string moved = $"Moved the folira entry {record.Engine} registered in {client.Name} to this folira.exe with the same arguments. Connection is not checked: start a new {client.Name} session to load it.";
+        return Result(true, "updated", moved) with { Owned = true, Command = engine, Args = args, Backup = backup };
+    }
+
+    // Whether path is inside directory (not the directory itself), compared as full paths.
+    static bool InDirectory(string path, string directory)
+    {
+        if (!Path.IsPathFullyQualified(path)) return false;
+        try
+        {
+            string parent = Path.GetFullPath(directory);
+            if (!Path.EndsInDirectorySeparator(parent)) parent += Path.DirectorySeparatorChar;
+            return Path.GetFullPath(path).StartsWith(parent, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
     }
 
     static bool SamePath(string a, string b)
