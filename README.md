@@ -2,7 +2,7 @@
 
 Folira is a local Model Context Protocol (MCP) server for Excel and Word files on Windows. Connect it to a compatible MCP client to find spreadsheet rows, compare document content, edit a working copy, and inspect the result.
 
-**Release status** · `0.1.0-preview.7` is an unsigned Windows x64 preview that can be built from source. The portable ZIP is the current evaluation package. Releases also carry the Windows installer with the desktop companion; both are in development, and the installer's per-user mode has been piloted on one host while the all-users mode awaits validation. [Validation and release status](docs/VALIDATION.md)
+**Release status** · `0.1.0-preview.8` is an unsigned Windows x64 preview that can be built from source. The portable ZIP is the current evaluation package. Releases also carry the Windows installer with the desktop companion; both are in development, and the installer's per-user mode has been piloted on one host while the all-users mode awaits validation. [Validation and release status](docs/VALIDATION.md)
 
 ## What you can do
 
