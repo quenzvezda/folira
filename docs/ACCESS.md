@@ -92,7 +92,7 @@ Upgrade by extracting beside the previous version, rerunning the registrar again
 
 ## Desktop companion
 
-The optional desktop companion `Folira.Desktop.exe` (Folira Setup) is in development and not part of the portable ZIP. Its **Client registrations** tab runs `folira.exe client-registration` for Claude Code, the Claude desktop app, Codex and Antigravity. It starts the `folira.exe` beside it or one folder up (`<folder>\desktop\Folira.Desktop.exe` next to `<folder>\folira.exe`), so every entry it writes starts that engine. When the tab is first opened, after every Enable or Disable and on **Refresh**, it runs `status` for all four clients and shows each result with its ownership (owned by Folira, not owned, or not recorded); the status tooltip holds the engine's message and the configuration path.
+The optional desktop companion `Folira.Desktop.exe` (Folira Setup) is in development and not part of the portable ZIP; the [Windows installer](INSTALL.md#windows-installer), also not yet validated, installs it as `app-<version>\desktop\Folira.Desktop.exe`. Its **Client registrations** tab runs `folira.exe client-registration` for Claude Code, the Claude desktop app, Codex and Antigravity. It starts the `folira.exe` beside it or one folder up (`<folder>\desktop\Folira.Desktop.exe` next to `<folder>\folira.exe`), so every entry it writes starts that engine. When the tab is first opened, after every Enable or Disable and on **Refresh**, it runs `status` for all four clients and shows each result with its ownership (owned by Folira, not owned, or not recorded); the status tooltip holds the engine's message and the configuration path.
 
 | Status shown | Button | Command |
 |---|---|---|

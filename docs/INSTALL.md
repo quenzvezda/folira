@@ -1,6 +1,6 @@
 # Portable Windows installation
 
-The portable ZIP is the evaluation package for the unsigned `0.1.0-preview.7` preview. The build targets Windows x64 with a Windows API minimum of build 19041. The ZIP bundles the .NET runtime. Desktop Excel or Word must be installed and licensed separately for native operations. The optional desktop companion and Windows installer are in development. [Validation and release status](VALIDATION.md)
+The portable ZIP is the evaluation package for the unsigned `0.1.0-preview.7` preview. The build targets Windows x64 with a Windows API minimum of build 19041. The ZIP bundles the .NET runtime. Desktop Excel or Word must be installed and licensed separately for native operations. The optional desktop companion and the [Windows installer](#windows-installer) are in development. [Validation and release status](VALIDATION.md)
 
 Released versions are on the repository's [GitHub Releases](https://github.com/quenzvezda/folira/releases) page. Each release holds the ZIP and its `.sha256`, packaged by CI from the files that passed the direct-only checks on a hosted runner without Office checks; its notes state what CI did not verify. The installer is not published. To build the ZIP from source, follow the [build instructions](../CONTRIBUTING.md).
 
@@ -56,3 +56,41 @@ Uninstall by removing the Folira entry from the relevant client configuration af
 Extract beside the old version and update only the client executable path. `read` and `find_rows` return `format: "table"` by default and native reads stay compact; request `format: "detailed"` for old full records, and `maxPageBytes: 220000` for larger audit pages. Keep all query/pagination options unchanged when following continuations. Optional `skipBlanks` omits only no-value/no-formula cells. `find_rows` accepts `keyType: "date"` and a Gregorian ISO date; see the [tool reference](TOOLS.md#structured-reading-tools). Builds after preview.6 no longer offer the M0 prototypes `read_document` and `render_document`: read with `read`, and preview with `render_pages` or `render_range` followed by `get_render_artifact`. Later builds merge the per-format read tools into `inspect`, `read`, `search` and `compare` (no aliases for the old names) and accept `serve --toolsets` to offer a subset of the tools; re-run `config` and update saved prompts or allowlists that name old tools. The verification commands (`selftest`, `*-test`, `benchmark`, `fixtures`) moved from `folira.exe` into the separate build tool `folira-verify.exe`, which is not part of the ZIP.
 
 Use [the access/registration guide](ACCESS.md) for user-scope Claude Code installation, optional project scope, deny rules and migration from project configuration. Default launch args are just `serve`; existing `--root` configurations remain restricted.
+
+## Windows installer
+
+**Not yet validated.** `Folira-Setup-<version>-win-x64.exe` can be built locally with `scripts/build-installer.ps1` ([build instructions](../CONTRIBUTING.md#windows-installer)), but its install, upgrade and uninstall pilot (M8) is pending, and CI neither builds nor publishes it. The behavior below is what the installer is designed to do; it has not yet been observed on a real installation. The setup file is unsigned; compare it with the `.sha256` built beside it.
+
+The installer holds the same engine files as the portable ZIP (copied unchanged from a checked `build.ps1` output) plus Folira Setup, the desktop companion (`desktop\Folira.Desktop.exe`). `installer-payload.json` in the installation lists every installed file with its SHA256 and whether it came from the product build or the desktop publish.
+
+### Install mode
+
+Setup first asks how to install:
+
+| Mode | Rights | Default folder | Start menu and uninstall entry |
+| --- | --- | --- | --- |
+| Install for me only (default) | No administrator rights | `%LOCALAPPDATA%\Programs\Folira` | Current user only |
+| Install for all users | Administrator | `%ProgramFiles%\Folira` | All users |
+
+`/CURRENTUSER` or `/ALLUSERS` chooses the mode without the dialog, for example `Folira-Setup-<version>-win-x64.exe /CURRENTUSER /SILENT /TASKS="claude,codex" /LOG="C:\Temp\folira-setup.log"`. An upgrade keeps the mode of the installed copy. Installing for one user on a computer that already has an all-users copy creates a second, separate installation; Setup warns before it continues. Setup always writes a log (`Setup Log <date> #<n>.txt` in `%TEMP%` unless `/LOG` names a file).
+
+### Client registration
+
+The tasks page offers Claude Code, the Claude desktop app, Codex and Google Antigravity, all unchecked (`/TASKS` names: `claude`, `claudedesktop`, `codex`, `antigravity`). Registration is always per Windows account: for each selected client Setup runs `folira.exe client-registration adopt --client <client> --from <installation folder> --register` ([client registration](ACCESS.md#client-registration-command)) as the user who started Setup, never elevated. In all-users mode Setup itself runs elevated and starts the engine with the original user's credentials, so only that user's client configuration and registration record (`%LOCALAPPDATA%\Folira`) change; nothing is written to an administrator profile. Other users enable Folira themselves in Folira Setup from the Start menu; Setup says so when it finishes.
+
+A selected client without a `folira` entry is registered with `--access local`. An entry this installation registered stays as it is, including restricted access chosen in Folira Setup. Setup never passes `--replace`: an entry that another program or Folira copy wrote is a conflict and stays unchanged. A conflict or failure does not fail the installation; Setup lists those clients and asks to open Folira Setup, which shows the existing entry and asks before replacing it. When Setup itself was started from an elevated process (Run as administrator, an elevated terminal), it has no non-elevated user to run as, the engine refuses (`elevated_process`) and the selected clients are reported for Folira Setup. In per-user mode the engine's JSON results are in the setup log; in all-users mode the log has only exit codes.
+
+### Layout and upgrade
+
+Each version is installed in its own folder, `<installation folder>\app-<version>\`, with `folira.exe`, the docs, licenses and manifests, and `desktop\Folira.Desktop.exe`. Client entries start `app-<version>\folira.exe`; the Start menu shortcut **Folira Setup** and the uninstall entry point at the current version. MCP clients keep `folira.exe` running for a whole session, so Setup never closes running `folira.exe` processes or replaces their files: an upgrade adds the new version's folder beside the old one.
+
+After the files are installed, Setup runs `client-registration adopt` (without `--register`) for every client as the installing user. Entries that this installation registered with an earlier version, and that are unchanged since, move to the new `folira.exe` with their arguments, without a conflict prompt. Entries of other copies (the portable ZIP, development builds) are left unchanged. Then, in per-user mode, Setup removes older `app-*` folders that nothing runs from: it renames a folder first, which Windows refuses while a program inside it runs, so a version a client session still uses stays and is removed by a later install or by uninstall. Older folders are kept when a client could not be checked or still holds an entry inside the installation that `adopt` could not move (for example an entry edited by hand). Entries Folira cannot see, such as Claude Code project or local-scope entries that start an older version, stop working when that folder is removed; enable Folira again for them.
+
+In all-users mode Setup keeps older version folders, because other users' client entries may still start them; uninstall removes all versions. Each user moves to the new version with **Enable** in Folira Setup, which currently asks to replace the entry of the older version as it would for any other Folira copy. Reinstalling a version that is already installed restores missing files only and never replaces existing ones; to repair changed files, uninstall and install again.
+
+### Uninstall
+
+Uninstall from Windows Settings > Apps > Installed apps. It removes only installation-owned files: all `app-*` version folders, folders an upgrade could not finish deleting (`.remove-*`), the shortcut and the uninstall entry. It never deletes documents, working copies, checkpoints, exported PDFs, `%LOCALAPPDATA%\Folira\reports`, the registration record or its `registration-backups`. Close client sessions first: files of a `folira.exe` that is still running cannot be deleted, and Windows reports them as not removed.
+
+- **Per-user installation:** before deleting files, the uninstaller runs `adopt` and then `remove` for every client as the user. Entries this installation owns are removed. An entry Folira did not write, or that changed since, is preserved (exit 2); preserved entries and clients that could not be checked are listed in a message and the uninstall log, and neither stops the uninstall.
+- **All-users installation** (and any uninstaller that runs with administrator rights, which includes a per-user installation made from an elevated process): the uninstaller cannot change client settings. They belong to each user, the engine refuses changes from an elevated process, and the uninstaller cannot start a program as the original user. It changes no client entry and first asks for confirmation, explaining that every user who enabled Folira should open Folira Setup and **Disable** it for each client before uninstalling. Entries left behind keep pointing at the removed `folira.exe`: `client-registration status` reports them with `commandExists: false`, and the client fails to start Folira until the entry is removed or replaced.
