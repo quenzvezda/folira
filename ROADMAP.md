@@ -16,6 +16,8 @@ This roadmap defines the intended first release and the evidence required to shi
 
 **Update 2026-12-18** · `main` now holds the lean-tool-surface redesign. Word `read` gets the lean default as well: `format: "table"` (default) omits empty `images`/`unsupported` lists and returns a table block as rows of cell text, with an object only for a merged cell or a cell that is not one plain paragraph (several paragraphs, a heading or styled paragraph, an image, a nested table in the same shape); row, cell and cell-paragraph locators are derived by one rule (`<table locator>/row/r/cell/c[/block/k]`) and are the ones `edit_word` and `replace_word_text` accept. `format: "detailed"` keeps the earlier structure, `compact` stays workbook-only. A 50 x 13 table of short text shrinks from 139,864 to 3,457 bytes, a prose document by 17%. Pages now split a main-body table block between whole rows when it does not fit `maxPageBytes` (parts carry `firstRow` and `rowCount`, the continuation resumes at the next row), so a 3,000-byte page no longer returns one 67 KB table block and a table block above 220,000 bytes no longer fails with `item_limit`; a single row or paragraph above the budget is still sent whole. `compare` drops the empty lists from its Word blocks. See [Word read formats](docs/TOOLS.md#word-read-formats).
 
+**Update 2026-12-22** · The tables of an HTML file are readable as sheets as well. Reports that web applications export as `.xls` are usually one long HTML table, and as a document they could not be read by range or by key. The outermost tables that are not layout wrappers are now sheets `table1`, `table2`, ... for `read` ranges, `find_rows`, `search` with sheets and `compare` with ranges; `inspect` lists them in `data.source.tables`. Cells stay text as shown, `colspan`/`rowspan` are merged areas, and nested tables are text of their cell. The document view is unchanged. See [tables as sheets](docs/TOOLS.md#tables-of-an-html-file-as-sheets).
+
 ## Product direction
 
 Provide local document tools that agents can call without generating one-off scripts for routine Office work. Prioritize reliable results, explicit document semantics, bounded resource use, and reviewable changes.
@@ -220,7 +222,7 @@ In a reported field test, `read_word` and `read_document` returned `invalid_inpu
 
 Status 2026-12-17: Word text search with continuation (`search`) and binary `.doc` reading through an Office-converted copy are done. An HTML export saved as `.doc` is now refused with `unsupported_format` saying that it is HTML and that Folira does not open it in Office; the direct HTML parser below is still planned.
 
-Status 2026-12-18: done. The format is detected from the content; HTML saved as `.doc`, `.xls`, `.htm` or `.html` is read directly by a bounded static parser into a cached internal `.docx` snapshot, without Word or Office, and searched with row and cell locators for table hits (`html-test`). Still open beyond this milestone: HTML read as a sheet (`find_rows`), CSS formatting, MHT and XML Spreadsheet 2003.
+Status 2026-12-18: done. The format is detected from the content; HTML saved as `.doc`, `.xls`, `.htm` or `.html` is read directly by a bounded static parser into a cached internal `.docx` snapshot, without Word or Office, and searched with row and cell locators for table hits (`html-test`). Still open beyond this milestone: CSS formatting, MHT and XML Spreadsheet 2003. HTML tables as sheets (`find_rows`) followed on 2026-12-22.
 
 Work:
 

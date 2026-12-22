@@ -78,6 +78,7 @@ internal static class ContentSniff
 // bytes only, so locators are stable for a revision. Two passes over the source: the first
 // measures tables (grid width, rows, cells, nesting) and writes embedded data-URI images; the
 // second streams word/document.xml with that knowledge, so no tree of the whole page is held.
+// ConvertSheets reads the same page as a workbook instead: one worksheet per table (HtmlSheets).
 internal static class HtmlConversion
 {
     internal const int MaxDepth = 256;
@@ -101,13 +102,16 @@ internal static class HtmlConversion
     // Conversions run by this process (verification observes that the cache serves repeats).
     internal static long Runs;
 
-    internal sealed record Result(long DocumentBytes, int BodyBlocks, string Encoding, int Images, int Tables);
+    // Sheets: the tables ConvertSheets writes as worksheets, in the same order and with the same size.
+    internal sealed record Result(long DocumentBytes, int BodyBlocks, string Encoding, int Images, int Tables, IReadOnlyList<HtmlSheet> Sheets);
 
-    static string DocumentTooLarge => FormattableString.Invariant($"converts to more than {MaxDocumentBytes} bytes of document XML (the reader's part limit)");
+    // The worksheets of its tables are not one XML part, so they may still be readable.
+    static FoliraException DocumentTooLarge() => Limit(FormattableString.Invariant($"converts to more than {MaxDocumentBytes} bytes of document XML (the reader's part limit)"),
+        "Read its tables as sheets instead (inspect with detail=structures lists them), or open it in Word or Excel, save it as .docx or .xlsx and read that copy.");
 
-    internal static FoliraException Limit(string what) => new("unsupported_structure",
+    internal static FoliraException Limit(string what, string? action = null) => new("unsupported_structure",
         "The HTML file " + what + "; Folira does not read it partially.",
-        "Open it in Word or Excel and save it as .docx or .xlsx, then read that copy.");
+        action ?? "Open it in Word or Excel and save it as .docx or .xlsx, then read that copy.");
 
     public static Result Convert(Stream source, string output, CancellationToken ct, Action<string>? progress = null)
     {
@@ -135,11 +139,32 @@ internal static class HtmlConversion
                 }
                 documentBytes = counting.Count;
             }
-            if (documentBytes > MaxDocumentBytes) throw Limit(DocumentTooLarge);
+            if (documentBytes > MaxDocumentBytes) throw DocumentTooLarge();
             package.Finish();
         }
         file.Flush(true);
-        return new(documentBytes, second.BodyBlocks, name, package.Embedded, second.Tables);
+        return new(documentBytes, second.BodyBlocks, name, package.Embedded, second.Tables, second.Sheets);
+    }
+
+    // The page as a workbook snapshot: every outermost table that is not a layout wrapper is one
+    // worksheet (HtmlSheets). Text outside the cells of these tables is not in it.
+    public static IReadOnlyList<HtmlSheet> ConvertSheets(Stream source, string output, CancellationToken ct, Action<string>? progress = null)
+    {
+        Interlocked.Increment(ref Runs);
+        var (encoding, skip, _) = DetectEncoding(source, ct);
+        var stats = new List<TableStat>();
+        Run(source, encoding, skip, new Builder(null, null, stats), ct, progress, 1);
+        using var file = new FileStream(output, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        Builder second;
+        using (var zip = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using var sheets = new HtmlSheets(zip);
+            second = new Builder(null, null, stats, sheets);
+            Run(source, encoding, skip, second, ct, progress, 2);
+            sheets.Finish(second.Sheets);
+        }
+        file.Flush(true);
+        return second.Sheets;
     }
 
     static void Run(Stream source, Encoding encoding, long skip, Builder builder, CancellationToken ct, Action<string>? progress, int pass)
@@ -776,13 +801,13 @@ internal static class HtmlConversion
         public override void Write(byte[] buffer, int offset, int count)
         {
             Count += count;
-            if (Count > MaxDocumentBytes) throw Limit(DocumentTooLarge);
+            if (Count > MaxDocumentBytes) throw DocumentTooLarge();
             inner.Write(buffer, offset, count);
         }
         public override void Write(ReadOnlySpan<byte> buffer)
         {
             Count += buffer.Length;
-            if (Count > MaxDocumentBytes) throw Limit(DocumentTooLarge);
+            if (Count > MaxDocumentBytes) throw DocumentTooLarge();
             inner.Write(buffer);
         }
         protected override void Dispose(bool disposing)
@@ -795,9 +820,12 @@ internal static class HtmlConversion
     // The document model. Tracked elements (blocks, headings, pre, lists and items, tables, rows
     // and cells) sit on a bounded stack with HTML's implied end tags; inline formatting and links
     // are tracked separately and reset at cell boundaries; span, font, a without a usable href
-    // and unknown tags are transparent. The first pass (xml null) only measures.
-    sealed class Builder(TextWriter? xml, Package package, List<TableStat> stats)
+    // and unknown tags are transparent. The first pass only measures (no xml and no sheets); the
+    // second writes either the document (xml, with package) or the worksheets (sheets, without
+    // package: links and images have no place in a cell).
+    sealed class Builder(TextWriter? xml, Package? package, List<TableStat> stats, HtmlSheets? sheets = null)
     {
+        readonly bool measuring = xml is null && sheets is null;
         enum Kind { Block, Heading, Pre, List, Item, Table, Row, Cell }
         enum Mode { Normal, Unwrapped, Flat }
 
@@ -819,6 +847,9 @@ internal static class HtmlConversion
             public int Index, Width, Rows, Cells, Col, RowCells, CellIndex, ChunkRows, ChunkCells;
             public long ChunkEstimate;
             public bool Nested, XmlOpen, RowXml, ParentBody;
+            // An outermost table: its worksheet, and the rows written so far.
+            public HtmlSheet? Sheet;
+            public int SheetRow;
             public Open? ParentCell;
             public readonly List<int> Remaining = [], Span = [];
             public readonly List<bool> Head = [];
@@ -853,6 +884,7 @@ internal static class HtmlConversion
         long tags, paragraphs, cells, estimate;
         public int BodyBlocks { get; private set; }
         public int Tables { get; private set; }
+        public List<HtmlSheet> Sheets { get; } = [];
 
         public void Start(string name, Dictionary<string, string> attributes, bool selfClosing, HashSet<string> truncated)
         {
@@ -913,7 +945,7 @@ internal static class HtmlConversion
                 case "td" or "th": StartCell(name, attributes); return;
                 case "thead" or "tbody" or "tfoot" or "colgroup": TableSection(); return;
                 case "caption": TableSection(); Boundary(); Push(Kind.Block, name); return;
-                case "a": FlushSpace(); link = attributes.TryGetValue("href", out string? href) ? package.Link(href) : 0; return;
+                case "a": FlushSpace(); link = attributes.TryGetValue("href", out string? href) ? package?.Link(href) ?? 0 : 0; return;
             }
             if (FormatBits.TryGetValue(name, out int bit))
             {
@@ -1064,9 +1096,9 @@ internal static class HtmlConversion
 
         void Image(Dictionary<string, string> attributes, HashSet<string> truncated)
         {
-            if (inHead || !attributes.TryGetValue("src", out string? src) || string.IsNullOrWhiteSpace(src)) return;
+            if (package is null || inHead || !attributes.TryGetValue("src", out string? src) || string.IsNullOrWhiteSpace(src)) return;
             int ordinal = imageCounter++;
-            if (xml is null) package.AddImage(src, truncated.Contains("src"), attributes.GetValueOrDefault("alt") ?? "");
+            if (measuring) package.AddImage(src, truncated.Contains("src"), attributes.GetValueOrDefault("alt") ?? "");
             if (paragraphImages >= MaxParagraphImages) Boundary();
             CloseRun();
             if (separator) { Literal(" | "); CloseRun(); }
@@ -1128,6 +1160,7 @@ internal static class HtmlConversion
             segments.Clear();
             paragraphLength = paragraphImages = 0;
             estimate += 110 + characters + characters / 8;
+            if (sheets is not null && Target() is { Cell.Table.Sheet: not null }) sheets.Text(parts.Select(s => s.Text!));
             if (xml is null) return;
             Write(Paragraph(parts, CurrentHeading()));
         }
@@ -1142,12 +1175,12 @@ internal static class HtmlConversion
                 if (s.Link != open)
                 {
                     if (open != 0) p.Append("</hyperlink>");
-                    if (s.Link != 0) p.Append("<hyperlink r:id=\"").Append(package.LinkIds[s.Link]).Append("\">");
+                    if (s.Link != 0) p.Append("<hyperlink r:id=\"").Append(package!.LinkIds[s.Link]).Append("\">");
                     open = s.Link;
                 }
                 if (s.Text is null)
                 {
-                    var (embed, linked, alt) = package.Images[s.Image];
+                    var (embed, linked, alt) = package!.Images[s.Image];
                     p.Append("<r><drawing><wp:inline><wp:docPr id=\"").Append(s.Image + 1).Append("\" name=\"Picture ").Append(s.Image + 1).Append('"');
                     if (alt.Length > 0) p.Append(" descr=\"").Append(Escape(alt, true)).Append('"');
                     p.Append("/><a:graphic><a:graphicData><a:blip");
@@ -1365,7 +1398,7 @@ internal static class HtmlConversion
             else
             {
                 table.Index = tableCounter++;
-                if (xml is null) stats.Add(new TableStat());
+                if (measuring) stats.Add(new TableStat());
                 else
                 {
                     var stat = stats[table.Index];
@@ -1373,6 +1406,12 @@ internal static class HtmlConversion
                     // content is read as blocks of the enclosing container.
                     table.Mode = stat.Cells == 1 && stat.Rows == 1 || stat.Width == 1 && stat.Nested ? Mode.Unwrapped : Mode.Normal;
                     table.Width = stat.Width;
+                    if (table.Mode == Mode.Normal)
+                    {
+                        // A table in a cell of a worksheet is text of that cell ("a | b" per row).
+                        if (!stack.Any(o => o.Table is { Mode: not Mode.Unwrapped })) StartSheet(table, stat);
+                        else if (sheets is not null) table.Mode = Mode.Flat;
+                    }
                 }
                 int parent = InnermostTable();
                 if (parent >= 0 && stack[parent].Table!.Mode != Mode.Flat) stack[parent].Table!.Nested = true;
@@ -1381,6 +1420,16 @@ internal static class HtmlConversion
             table.ParentCell = cell;
             table.ParentBody = cell is null && foster is null;
             Push(Kind.Table, "table", table);
+        }
+
+        // Numbered in document order in both conversions, so the list that inspect returns with the
+        // document names the worksheets the workbook snapshot has. A table without cells has none.
+        void StartSheet(TableState table, TableStat stat)
+        {
+            if (stat.Cells == 0) return;
+            table.Sheet = new HtmlSheet(HtmlSheets.Prefix + (Sheets.Count + 1).ToString(CultureInfo.InvariantCulture), stat.Width);
+            Sheets.Add(table.Sheet);
+            sheets?.Open(table.Sheet);
         }
 
         void TableSection()
@@ -1445,8 +1494,9 @@ internal static class HtmlConversion
                     table.Span[start + k] = colspan;
                 }
             table.Col = start + colspan;
-            if (xml is null) { table.Width = Math.Max(table.Width, table.Col); return; }
+            if (measuring) { table.Width = Math.Max(table.Width, table.Col); return; }
             EnsureRow(table);
+            if (sheets is not null) { sheets.Cell(table.SheetRow, start + 1, colspan, rowspan); return; }
             var tc = new StringBuilder("<tc>");
             if (colspan > 1 || rowspan > 1)
             {
@@ -1455,7 +1505,7 @@ internal static class HtmlConversion
                 if (rowspan > 1) tc.Append("<vMerge w:val=\"restart\"/>");
                 tc.Append("</tcPr>");
             }
-            xml.Write(tc.ToString());
+            xml!.Write(tc.ToString());
             table.ChunkCells++;
             estimate += 130;
         }
@@ -1482,8 +1532,9 @@ internal static class HtmlConversion
             int span = table.Span[at];
             for (int k = at; k < at + span && k < table.Remaining.Count; k++) table.Remaining[k]--;
             table.Col = at + span;
-            if (xml is null) { table.Width = Math.Max(table.Width, table.Col); return; }
+            if (measuring) { table.Width = Math.Max(table.Width, table.Col); return; }
             EnsureRow(table);
+            if (xml is null) return;
             xml.Write(span > 1 ? "<tc><tcPr><gridSpan w:val=\"" + span.ToString(CultureInfo.InvariantCulture) + "\"/><vMerge/></tcPr><p/></tc>" : "<tc><tcPr><vMerge/></tcPr><p/></tc>");
             table.ChunkCells++;
             estimate += 240;
@@ -1494,6 +1545,7 @@ internal static class HtmlConversion
             formats.RemoveRange(cell.FormatMark, formats.Count - cell.FormatMark);
             Flags();
             link = cell.LinkSave;
+            if (sheets is not null && cell.Table!.Sheet is not null) sheets.EndCell();
             if (xml is null || cell.Table!.Mode != Mode.Normal) return;
             if (!cell.Wrote) { xml.Write("<p/>"); estimate += 110; }
             xml.Write("</tc>");
@@ -1508,7 +1560,7 @@ internal static class HtmlConversion
             int head = -1;
             for (int c = table.Col; c < table.Remaining.Count; c++)
                 if (table.Remaining[c] > 0 && table.Head[c]) { head = c; break; }
-            if (xml is null)
+            if (measuring)
             {
                 while (head >= 0)
                 {
@@ -1527,12 +1579,13 @@ internal static class HtmlConversion
                 int next = c + 1;
                 while (next < table.Width && !(next < table.Remaining.Count && table.Remaining[next] > 0 && table.Head[next])) next++;
                 EnsureRow(table);
-                xml.Write(next - c > 1 ? "<tc><tcPr><gridSpan w:val=\"" + (next - c).ToString(CultureInfo.InvariantCulture) + "\"/></tcPr><p/></tc>" : "<tc><p/></tc>");
+                xml?.Write(next - c > 1 ? "<tc><tcPr><gridSpan w:val=\"" + (next - c).ToString(CultureInfo.InvariantCulture) + "\"/></tcPr><p/></tc>" : "<tc><p/></tc>");
                 table.ChunkCells++;
                 estimate += 240;
                 table.Col = next;
             }
-            xml.Write("</tr>");
+            xml?.Write("</tr>");
+            if (sheets is not null && table.Sheet is not null) sheets.EndRow();
             table.RowXml = false;
             if (table.Fostered.Count > 0)
             {
@@ -1545,6 +1598,13 @@ internal static class HtmlConversion
         void EnsureRow(TableState table)
         {
             if (table.RowXml) return;
+            table.SheetRow++;
+            if (sheets is not null)
+            {
+                sheets.Row(table.SheetRow);
+                table.RowXml = true;
+                return;
+            }
             if (table.XmlOpen && (table.ChunkRows >= ChunkRows || table.ChunkCells >= ChunkCells || estimate - table.ChunkEstimate >= ChunkJsonBytes))
                 CloseTableXml(table);
             if (!table.XmlOpen)
@@ -1572,7 +1632,7 @@ internal static class HtmlConversion
 
         void EndTable(TableState table)
         {
-            if (xml is null)
+            if (measuring)
             {
                 if (table.Mode != Mode.Flat)
                 {
@@ -1585,6 +1645,12 @@ internal static class HtmlConversion
                 return;
             }
             if (table.Mode != Mode.Normal) return;
+            if (table.Sheet is not null) table.Sheet.Rows = table.SheetRow;
+            if (sheets is not null)
+            {
+                if (table.Sheet is not null) sheets.Close(table.Sheet);
+                return;
+            }
             CloseTableXml(table);
             foreach (string paragraph in table.Fostered) WriteBeside(table, paragraph);
             table.Fostered.Clear();

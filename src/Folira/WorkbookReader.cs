@@ -14,6 +14,8 @@ public sealed partial class WorkbookReader : IDisposable
     // (structures, comments) refuse a delimited file.
     readonly ZipArchive? package;
     readonly DelimitedText? delimited;
+    // The tables of an HTML file (HtmlSheets): an internal package that replace_values never writes.
+    readonly bool htmlTables;
     ZipArchive zip => package ?? throw new InputException("A CSV file has no workbook package parts such as comments, defined names or tables.");
     readonly List<string> strings = [];
     readonly List<string?> formats = [];
@@ -36,6 +38,7 @@ public sealed partial class WorkbookReader : IDisposable
         // .xlsm has the same workbook parts; its VBA part is never read. An .xls/.xlsb path reaches
         // the reader only when its content is an .xlsx package (LegacyConversions.Attach).
         if (Path.GetExtension(path).ToLowerInvariant() is not (".xlsm" or ".xls" or ".xlsb")) Kind(path, ".xlsx");
+        htmlTables = HtmlSheets.Is(path);
         package = Open(path);
         var zip = package;
         try
@@ -61,7 +64,7 @@ public sealed partial class WorkbookReader : IDisposable
                 }
                 Sheets.Add(new((string)sheet.Attribute("name")!, Resolve("xl/workbook.xml", rel), (string?)sheet.Attribute("state") ?? "visible"));
             }
-            if (Sheets.Count > 100 || Sheets.Select(s => s.Name).Distinct().Count() != Sheets.Count)
+            if (Sheets.Count > (htmlTables ? HtmlSheets.MaxSheets : 100) || Sheets.Select(s => s.Name).Distinct().Count() != Sheets.Count)
                 throw new InvalidDataException("Worksheet bounds");
             if (zip.GetEntry("xl/sharedStrings.xml") is not null)
                 foreach (var si in Load(zip, "xl/sharedStrings.xml").Root!.Elements(S + "si"))

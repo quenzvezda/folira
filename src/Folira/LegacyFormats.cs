@@ -262,7 +262,8 @@ internal static class LegacyContainer
 // Folira-owned Office saves from a private copy (Office.RunAsync, convert mode: owned
 // process, shared lane, timeout and quarantine). HTML saved under one of these names, or as
 // .htm/.html, is converted without Office by HtmlConversion into a .docx snapshot in the same
-// cache; an OpenXML package under a legacy name is read directly. Snapshots are cached by path
+// cache, and into a second one with its tables as worksheets when a workbook read asks for
+// them; an OpenXML package under a legacy name is read directly. Snapshots are cached by path
 // and revision (at most 4, 10 minutes each, deleted on expiry and shutdown), so paging does not
 // convert again. The original file is only read, never opened by Office; its revision stays
 // the identity.
@@ -274,7 +275,7 @@ public sealed class LegacyConversions : IDisposable
     // timeout, for example), so a retry finds the finished snapshot instead of starting over.
     internal static TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(120);
 
-    sealed class Entry(string source, string revision, ArtifactLease lease, SourceLease content, bool macros, double convertMs, string? contentFormat = null)
+    sealed class Entry(string source, string revision, ArtifactLease lease, SourceLease content, bool macros, double convertMs, string? contentFormat = null, bool sheets = false, IReadOnlyList<HtmlSheet>? tables = null)
     {
         public string Source { get; } = source;
         public string Revision { get; } = revision;
@@ -284,6 +285,10 @@ public sealed class LegacyConversions : IDisposable
         public double ConvertMs { get; } = convertMs;
         // "html" for a snapshot converted without Office; null for an Office conversion.
         public string? ContentFormat { get; } = contentFormat;
+        // An HTML file has two snapshots: the document, and (Sheets) its tables as worksheets.
+        // Tables lists those worksheets for the document snapshot.
+        public bool Sheets { get; } = sheets;
+        public IReadOnlyList<HtmlSheet>? Tables { get; } = tables;
         public long Created { get; } = Stopwatch.GetTimestamp();
         public int Pins;
         public bool Expired, Removed;
@@ -378,8 +383,9 @@ public sealed class LegacyConversions : IDisposable
     static string Key(string path, string revision) => path.ToUpperInvariant() + "|" + revision;
 
     // Makes sure a converted snapshot of the current revision exists and pins it until the
-    // returned value is disposed. Returns null for formats read directly.
-    public async Task<IDisposable?> PrepareAsync(string path, string? expectedRevision, CancellationToken ct)
+    // returned value is disposed. Returns null for formats read directly. sheets asks for the
+    // tables of an HTML file as worksheets; other formats have one snapshot whatever it says.
+    public async Task<IDisposable?> PrepareAsync(string path, string? expectedRevision, CancellationToken ct, bool sheets = false)
     {
         if (!Needed(path)) return null;
         string extension = Path.GetExtension(path).ToLowerInvariant();
@@ -387,19 +393,20 @@ public sealed class LegacyConversions : IDisposable
         bool office = true;
         using (var source = policy.OpenReadSource(path, expectedRevision))
         {
-            string key = Key(source.Path, source.Revision);
+            var (route, _) = Classify(source, extension);
+            if (route == Route.Direct) return null;
+            office = route == Route.Office;
+            sheets &= route == Route.Html;
+            string key = Key(source.Path, source.Revision) + (sheets ? "|sheets" : "");
             lock (gate)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
                 Expire();
-                if (Find(source.Path, source.Revision) is { } hit) return PinOf(hit);
+                if (Find(source.Path, source.Revision, sheets) is { } hit) return PinOf(hit);
                 pending.TryGetValue(key, out task);
             }
             if (task is null)
             {
-                var (route, _) = Classify(source, extension);
-                if (route == Route.Direct) return null;
-                office = route == Route.Office;
                 // The size question was asked for the content seen before the file was opened.
                 if (office && source.Use != SourceUse.Process)
                     throw new FoliraException("source_changed", "The file changed while Folira checked its content.", "Retry the request.");
@@ -437,7 +444,7 @@ public sealed class LegacyConversions : IDisposable
                         stage = null;
                         // HTML is converted from the held source, in this request.
                         if (office) _ = ConvertAsync(owned, key, source.Path, source.Revision, mine, input, extension, facts);
-                        else await ConvertHtmlAsync(owned, key, source, mine, ct);
+                        else await ConvertHtmlAsync(owned, key, source, mine, sheets, ct);
                     }
                 }
                 finally { stage?.Dispose(); }
@@ -453,19 +460,21 @@ public sealed class LegacyConversions : IDisposable
     }
 
     // HTML: a managed conversion of the held source (no Office, nothing fetched) into an
-    // internal .docx. A cancelled or failed conversion is not cached.
-    async Task ConvertHtmlAsync(TaskCompletionSource<Entry> completion, string key, SourceLease source, ArtifactLease stage, CancellationToken ct)
+    // internal .docx, or an .xlsx of its tables. A cancelled or failed conversion is not cached.
+    async Task ConvertHtmlAsync(TaskCompletionSource<Entry> completion, string key, SourceLease source, ArtifactLease stage, bool sheets, CancellationToken ct)
     {
         bool owned = true;
         try
         {
-            string output = Path.Combine(stage.DirectoryPath, "converted.docx");
+            string output = Path.Combine(stage.DirectoryPath, sheets ? HtmlSheets.FileName : "converted.docx");
             var clock = Stopwatch.StartNew();
             NativeProgress.Report("Reading the HTML file without Office");
-            await Task.Run(() => HtmlConversion.Convert(source.Stream, output, ct, NativeProgress.Report), ct);
+            var tables = await Task.Run(() => sheets
+                ? HtmlConversion.ConvertSheets(source.Stream, output, ct, NativeProgress.Report)
+                : HtmlConversion.Convert(source.Stream, output, ct, NativeProgress.Report).Sheets, ct);
             source.Verify();
             var content = new SourceLease(output, null, policy.InternalSourceBytes);
-            var entry = new Entry(source.Path, source.Revision, stage, content, false, clock.Elapsed.TotalMilliseconds, "html");
+            var entry = new Entry(source.Path, source.Revision, stage, content, false, clock.Elapsed.TotalMilliseconds, "html", sheets, tables);
             owned = false;
             Store(key, entry);
             completion.SetResult(entry);
@@ -486,8 +495,9 @@ public sealed class LegacyConversions : IDisposable
         {
             pending.Remove(key);
             if (disposed) { Remove(entry); throw new ObjectDisposedException(nameof(LegacyConversions)); }
-            // An older revision of the same file is no longer readable through the cache.
-            foreach (var old in entries.Where(e => e.Source.Equals(entry.Source, StringComparison.OrdinalIgnoreCase)).ToArray())
+            // An older revision of the same file is no longer readable through the cache; the other
+            // snapshot of the same HTML revision is.
+            foreach (var old in entries.Where(e => e.Source.Equals(entry.Source, StringComparison.OrdinalIgnoreCase) && (e.Revision != entry.Revision || e.Sheets == entry.Sheets)).ToArray())
             {
                 old.Expired = true;
                 if (old.Pins == 0) Remove(old);
@@ -555,15 +565,15 @@ public sealed class LegacyConversions : IDisposable
     // Points a read of the original file at its converted snapshot. The caller pinned the
     // snapshot with PrepareAsync; a missing one means the file changed after that. An OpenXML
     // package under a legacy name needs no snapshot and is read in place.
-    internal void Attach(SourceLease lease)
+    internal void Attach(SourceLease lease, bool sheets = false)
     {
         if (!Needed(lease.Path)) return;
         lock (gate)
         {
-            if (Find(lease.Path, lease.Revision, includeExpired: true) is { } entry)
+            if (Find(lease.Path, lease.Revision, sheets, includeExpired: true) is { } entry)
             {
                 if (entry.ContentFormat is null) lease.UseConverted(entry.Content.Path, entry.Macros);
-                else lease.UseSnapshot(entry.Content.Path, entry.ContentFormat);
+                else lease.UseSnapshot(entry.Content.Path, entry.ContentFormat, entry.Sheets ? null : entry.Tables);
                 return;
             }
         }
@@ -573,8 +583,9 @@ public sealed class LegacyConversions : IDisposable
     }
 
     // A pinned snapshot stays readable after it expires, until its last pin is released.
-    Entry? Find(string path, string revision, bool includeExpired = false)
-        => entries.Where(e => !e.Removed && (includeExpired || !e.Expired) && e.Source.Equals(path, StringComparison.OrdinalIgnoreCase) && e.Revision == revision).OrderBy(e => e.Expired).FirstOrDefault();
+    // An Office conversion answers both kinds of read; an HTML snapshot only its own.
+    Entry? Find(string path, string revision, bool sheets, bool includeExpired = false)
+        => entries.Where(e => !e.Removed && (includeExpired || !e.Expired) && (e.ContentFormat is null || e.Sheets == sheets) && e.Source.Equals(path, StringComparison.OrdinalIgnoreCase) && e.Revision == revision).OrderBy(e => e.Expired).FirstOrDefault();
 
     IDisposable PinOf(Entry entry)
     {

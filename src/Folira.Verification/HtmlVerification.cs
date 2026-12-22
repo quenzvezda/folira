@@ -93,6 +93,7 @@ public static class HtmlVerification
         try
         {
             await Mapping(tools, files);
+            await Sheets(tools, files);
             await Sniffing(tools, files);
             await Robustness(tools, files, directory);
             await Bounds(tools, files);
@@ -255,15 +256,17 @@ public static class HtmlVerification
         Check(md.Contains("# Synthetic Report", StringComparison.Ordinal) && md.Contains("| **Name** | **Value** | **Note** |", StringComparison.Ordinal) && md.Contains("Green apple", StringComparison.Ordinal)
             && md.Contains("![Pixel](rId", StringComparison.Ordinal) && Format(exported) == "html", "export_word_markdown writes the HTML document as Markdown");
 
-        // Workbook-only arguments and tools are refused with an explanation.
-        Refused(await tools.Read(xls, ranges: [new("Sheet1", "A1:B2")]), "invalid_input", "ranges on HTML saved as .xls", "ranges", "HTML document (.xls)", "startBlock");
-        Refused(await tools.Read(xls, sheet: "Sheet1", part: "comments"), "invalid_input", "sheet on HTML saved as .xls", "sheet", "HTML");
-        Refused(await tools.Read(xls, sheet: "Sheet1"), "invalid_input", "a top-level sheet on HTML saved as .xls", "sheet", "HTML document (.xls)", "startBlock");
-        Refused(await tools.Inspect(xls, detail: "structures"), "invalid_input", "detail=structures on HTML", "detail", "read as a document");
-        Refused(await tools.Search(xls, "Apple", sheets: ["Sheet1"]), "invalid_input", "search sheets on HTML", "sheets", "HTML");
-        Refused(await tools.FindRows(xls, ["Sheet1"], "Name", "x", ["Value"]), "invalid_input", "find_rows on HTML saved as .xls", "workbooks only", "HTML document (.xls)", "search");
-        Refused(await tools.FindRows(xls, ["Sheet1"], "Name", "2026-01-01", ["Value"], keyType: "date"), "invalid_input", "find_rows keyType on HTML", "workbooks only");
-        Refused(await tools.Compare(xls, doc, new RangeSelection("Sheet1", "A1"), new RangeSelection("Sheet1", "A1")), "invalid_input", "compare ranges on HTML", "left", "HTML");
+        // Workbook arguments choose the sheet view; mixed with document arguments they are refused
+        // before anything is converted.
+        Refused(await tools.Read(xls, ranges: [new("table1", "A1:B2")], startBlock: 2), "invalid_input", "ranges with startBlock on HTML", "startBlock", "the tables of an HTML document (.xls)", "do not mix both");
+        Refused(await tools.Read(xls, sheet: "table1", part: "comments"), "invalid_input", "comments of an HTML table", "part=comments", "HTML");
+        Refused(await tools.Read(xls, sheet: "table1"), "invalid_input", "a sheet without ranges on HTML", "ranges is required", "table1");
+        Refused(await tools.Read(xls, skipBlanks: true), "invalid_input", "skipBlanks without ranges on HTML", "skipBlanks", "HTML document (.xls)");
+        Refused(await tools.Inspect(xls, detail: "structures", maxLevel: 2), "invalid_input", "detail=structures with maxLevel on HTML", "maxLevel", "do not mix both");
+        Refused(await tools.Search(xls, "Apple", sheets: ["table1"], scope: "all"), "invalid_input", "search sheets with scope on HTML", "scope", "do not mix both");
+        Refused(await tools.FindRows(xls, ["table1"], "Name", "2026-01-01", ["Value"], keyType: "date"), "invalid_input", "find_rows keyType=date on HTML", "keyType=date", "never dates");
+        Refused(await tools.Compare(xls, doc, new RangeSelection("table1", "A1")), "invalid_input", "compare of HTML with one range", "left and right are required");
+        Refused(await tools.Compare(xls, doc, mode: "raw"), "invalid_input", "compare mode without ranges on HTML", "mode", "HTML document (.xls)");
 
         // Write, native and render tools keep refusing HTML, pointing at the read tools.
         string webPage = Path.Combine(files, "page.html");
@@ -272,11 +275,107 @@ public static class HtmlVerification
         Refused(await tools.CreateWorkingCopy(doc, Path.Combine(files, "copy.doc"), revision), "unsupported_format", "create_working_copy refuses HTML saved as .doc", "HTML saved as .doc");
         Refused(await tools.ReplaceWordText(doc, Path.Combine(files, "replaced.doc"), revision, "Apple", "Pear"), "unsupported_format", "replace_word_text refuses HTML saved as .doc");
         Refused(await tools.ReadNativeRange(xls, "Sheet1", "A1:A1"), "unsupported_format", "read_native_range refuses HTML saved as .xls");
-        Refused(await tools.RenderPages(webPage, [1]), "unsupported_format", "render_pages refuses .html", "Reading .htm and .html files as documents");
+        Refused(await tools.RenderPages(webPage, [1]), "unsupported_format", "render_pages refuses .html", "Reading .htm and .html files is supported");
         Refused(await tools.ExportPdf(simple, Path.Combine(files, "simple.pdf")), "unsupported_format", "export_pdf refuses .htm");
 
         Check(File.ReadAllBytes(xls).SequenceEqual(original) && Revision(xls) == revision, "reading leaves the HTML source byte-identical");
         Check(HtmlConversion.Runs == runs + 3, $"each revision converts once (export.xls, export.doc, simple.htm); refused tools never convert page.html ({HtmlConversion.Runs - runs})");
+    }
+
+    static string?[] Row(JsonElement item) => item.GetProperty("values").EnumerateArray().Select(v => v.ValueKind == JsonValueKind.Null ? null : v.GetString()).ToArray();
+
+    // The tables of an HTML file read as worksheets by the workbook tools.
+    static async Task Sheets(Tools tools, string files)
+    {
+        string xls = Path.Combine(files, "export.xls");
+        long runs = HtmlConversion.Runs;
+        var outline = Data(await tools.Inspect(xls));
+        Check(outline.GetProperty("source").GetProperty("tables").GetRawText() == "[{\"sheet\":\"table1\",\"area\":\"A1:C5\"}]" && HtmlConversion.Runs == runs, "inspect lists the tables that can be read as sheets, from the cached document snapshot");
+        var read = Data(await tools.Read(xls, ranges: [new(null, "A1:C5")]));
+        var rows = read.GetProperty("result").GetProperty("items").EnumerateArray().Select(Row).ToArray();
+        Check(rows.Select(r => string.Join("|", r)).SequenceEqual(["Name|Value|Note", "Span two||Tall", "A|B|", "Ragged only||", "Outer\nInner one | Inner two|x|y"]) && rows[1][1] is null && rows[2][2] is null,
+            "ranges read a table as a sheet: a merged area holds its text once, a nested table is text of its cell: " + string.Join(" / ", rows.Select(r => string.Join("|", r))));
+        Check(Format(read) == "html" && read.GetProperty("source").GetProperty("revision").GetString() == Revision(xls)
+            && read.GetProperty("result").GetProperty("metadata").GetProperty("selections")[0].GetProperty("locatorPrefix").GetString() == "table1#", "a sheet read reports the original revision, contentFormat html and table1# locators");
+        await tools.Read(xls, sheet: "table1", ranges: [new(null, "A2")]);
+        await tools.Read(xls);
+        Check(HtmlConversion.Runs == runs + 1, "the sheet snapshot is converted once and cached next to the document snapshot");
+        var structures = Items(await tools.Inspect(xls, detail: "structures")).EnumerateArray().ToArray();
+        Check(structures.Where(i => i.TryGetProperty("structure", out var s) && s.GetString() == "mergedArea").Select(i => i.GetProperty("ref").GetString()).SequenceEqual(["A2:B2", "C2:C3"])
+            && structures.Any(i => i.TryGetProperty("storedCellArea", out var area) && area.GetString() == "A1:C5"), "detail=structures lists the sheets and the merged areas of colspan and rowspan");
+
+        // A web application's export: a layout wrapper, a title table, a long data table with a
+        // nested table and codes that look like numbers, an empty table and a second small table.
+        string export = Path.Combine(files, "tracking.xls");
+        var html = new StringBuilder("<html><body>Outside text<table><tr><td><h1>Wrapper title</h1><table border=1><caption>Caption text</caption><thead><tr><th>No<th>Code<th>Status<th>Detail</thead><tbody>");
+        for (int i = 1; i <= 130; i++)
+            html.Append(System.Globalization.CultureInfo.InvariantCulture, $"<tr><td>{i}<td>{i:00000}</td><td>{(i % 2 == 0 ? "Open" : "Done")}</td><td>{(i == 77 ? "<p>First</p><p>Second<br>line</p><table><tr><td>n1<td>n2<tr><td>n3<td>1.234,50</table>" : i == 78 ? "&nbsp;" : "row &amp; " + i)}</td></tr>");
+        html.Append("</tbody></table></td></tr></table><table></table><table><tr><td rowspan=9>Key</td><td colspan=2>Wide</td></tr><tr><td>00042</td><td>last</td></tr></table></body></html>");
+        await File.WriteAllTextAsync(export, html.ToString());
+        Check(Data(await tools.Inspect(export)).GetProperty("source").GetProperty("tables").GetRawText() == "[{\"sheet\":\"table1\",\"area\":\"A1:D131\"},{\"sheet\":\"table2\",\"area\":\"A1:C2\"}]",
+            "a one-cell layout table and an empty table are not sheets; a long table is one sheet");
+        var found = Items(await tools.FindRows(export, ["table1"], "Code", "00077", ["No", "Status", "Detail"])).EnumerateArray().ToArray();
+        Check(found.Length == 2 && found[0].GetProperty("status").GetString() == "unique_key" && found[1].GetProperty("row").GetInt32() == 78
+            && found[1].GetProperty("values").GetProperty("Detail").GetString() == "First\nSecond\nline\nn1 | n2\nn3 | 1.234,50" && found[1].GetProperty("values").GetProperty("No").GetString() == "77",
+            "find_rows finds a row by key in an HTML table; values stay text as shown: " + string.Join(" ", found.Select(f => f.GetRawText())));
+        Check(Items(await tools.FindRows(export, ["table1"], "Status", "Open", ["Code"], filters: [new ColumnFilter("No", "78")])).EnumerateArray().Count(i => i.TryGetProperty("values", out _)) == 1, "find_rows filters apply to an HTML table");
+        var blank = Items(await tools.Read(export, ranges: [new("table1", "D79:D79")]));
+        Check(blank[0].GetProperty("values")[0].ValueKind == JsonValueKind.Null, "a cell with only &nbsp; is blank");
+        var hits = Items(await tools.Search(export, "00042", sheets: ["table1", "table2"], headerRow: 1)).EnumerateArray().ToArray();
+        var second = hits.Single(i => i.TryGetProperty("summary", out _) && i.GetProperty("sheet").GetString() == "table2");
+        Check(hits.Count(i => i.TryGetProperty("locator", out _)) == 2 && hits.Any(i => i.TryGetProperty("locator", out var l) && l.GetString() == "table1#B43") && hits.Any(i => i.TryGetProperty("locator", out var l) && l.GetString() == "table2#B2")
+            && second.GetProperty("replaceableCount").GetInt32() == 0, "search with sheets returns cell locators of HTML tables, none replaceable");
+        Check(!Items(await tools.Search(export, "Outside text", sheets: ["table1"])).EnumerateArray().Any(i => i.TryGetProperty("locator", out _)) && Items(await tools.Search(export, "Outside text")).ToString().Contains("block/1", StringComparison.Ordinal),
+            "text outside the tables is found in the document, not in the sheets");
+        Check(Items(await tools.Inspect(export, detail: "structures")).EnumerateArray().Where(i => i.TryGetProperty("structure", out var s) && s.GetString() == "mergedArea").Select(i => i.GetProperty("ref").GetString()).SequenceEqual(["A1:A2", "B1:C1"]),
+            "a rowspan past the end of its table is clipped to the last row");
+        Refused(await tools.Read(export, ranges: [new("Sheet1", "A1")]), "sheet_not_found", "a guessed sheet name lists the tables", "\"table1\", \"table2\"");
+        Refused(await tools.Read(export, ranges: [new(null, "A1")]), "invalid_input", "a range without a sheet in a file with several tables", "sheet is required");
+
+        // Pages of one query survive the expiry of the snapshot: the conversion is deterministic.
+        var paged = new List<string>();
+        string? next = null;
+        do
+        {
+            var page = Data(await tools.Read(export, ranges: [new("table1", "A1:D131")], pageSize: 40, continuation: next)).GetProperty("result");
+            paged.AddRange(page.GetProperty("items").EnumerateArray().Select(i => i.GetRawText()));
+            next = page.GetProperty("pagination").Next();
+            tools.Conversions.ExpireAll();
+        }
+        while (next is not null);
+        Check(paged.Count == 131 && paged.Distinct().Count() == 131, "a sheet read pages through the whole table, also after its snapshot expired");
+
+        // compare: an HTML table with a workbook of the same values, and with a changed export.
+        string workbook = Path.Combine(files, "tracking.xlsx");
+        Data(await tools.CreateWorkbook(workbook, new([new("Data", [new("A1", text: "Key"), new("B1", text: "Wide"), new("B2", text: "00042"), new("C2", text: "changed")])])));
+        var differences = Items(await tools.Compare(export, workbook, new("table2", "A1:C2"), new("Data", "A1:C2")));
+        Check(differences.GetArrayLength() == 1 && differences[0].GetProperty("left").GetProperty("locator").GetString() == "table2#C2", "compare with ranges compares an HTML table with a workbook: " + differences);
+        string docx = Path.Combine(files, "simple-sheets.docx");
+        Data(await tools.CreateWord(docx, new([new("paragraph", "x")])));
+        Refused(await tools.Compare(export, docx, new("table2", "A1"), new("table1", "A1")), "invalid_input", "an HTML table and a Word document are not compared by ranges", "same type");
+        string old = Revision(export);
+        await File.WriteAllTextAsync(export, html.ToString().Replace("last", "newer", StringComparison.Ordinal));
+        Check(Items(await tools.Read(export, ranges: [new("table2", "C2")]))[0].GetProperty("values")[0].GetString() == "newer", "a changed export is converted again");
+        Refused(await tools.Read(export, ranges: [new("table2", "C2")], expectedRevision: old), "stale_revision", "the old revision of a changed export is refused");
+
+        string plain = Path.Combine(files, "plain.htm");
+        await File.WriteAllTextAsync(plain, "<p>No tables here</p><table><tr><td>layout</td></tr></table>");
+        Check(!Data(await tools.Inspect(plain)).GetProperty("source").TryGetProperty("tables", out _), "inspect lists no tables for a page without data tables");
+        Refused(await tools.Read(plain, ranges: [new(null, "A1")]), "sheet_not_found", "a page without data tables has no sheets", "no data table", "startBlock");
+
+        long characters = HtmlSheets.MaxCharacters;
+        try
+        {
+            HtmlSheets.MaxCharacters = 2000;
+            tools.Conversions.ExpireAll();
+            Refused(await tools.Read(export, ranges: [new("table1", "A1")]), "unsupported_structure", "the worksheet size bound is refused cleanly", "more than 2000 characters");
+        }
+        finally { HtmlSheets.MaxCharacters = characters; }
+        string many = Path.Combine(files, "many-tables.htm");
+        await File.WriteAllTextAsync(many, string.Concat(Enumerable.Range(1, HtmlSheets.MaxSheets + 1).Select(i => $"<table><tr><td>a{i}<td>b</table>")));
+        var listed = Data(await tools.Inspect(many)).GetProperty("source");
+        Check(listed.GetProperty("tables").GetArrayLength() == Tools.MaxListedTables && listed.GetProperty("tableCount").GetInt32() == HtmlSheets.MaxSheets + 1, "inspect lists the first tables and counts all");
+        Refused(await tools.Read(many, ranges: [new("table1", "A1")]), "unsupported_structure", "more tables than sheets allowed are refused, never cut", "more than 1000 tables");
     }
 
     // Content decides the route for .xls, .xlsb, .doc, .htm and .html.
@@ -409,7 +508,7 @@ public static class HtmlVerification
         var soup = Stopwatch.StartNew();
         string scratch = Path.Combine(directory, "soup");
         Directory.CreateDirectory(scratch);
-        int converted = 0;
+        int converted = 0, sheetsRead = 0;
         for (int doc = 0; doc < 60; doc++)
         {
             var text = new StringBuilder();
@@ -429,7 +528,23 @@ public static class HtmlVerification
             using var source = new MemoryStream(Encoding.UTF8.GetBytes(text.ToString()));
             try
             {
-                HtmlConversion.Convert(source, output, CancellationToken.None);
+                var tables = HtmlConversion.Convert(source, output, CancellationToken.None).Sheets;
+                // Both snapshots number and measure the tables alike, and every sheet reads.
+                if (tables.Count > 0)
+                {
+                    Directory.CreateDirectory(Path.Combine(scratch, "sheets-" + doc));
+                    string package = Path.Combine(scratch, "sheets-" + doc, HtmlSheets.FileName);
+                    var sheets = HtmlConversion.ConvertSheets(source, package, CancellationToken.None);
+                    using var workbook = new WorkbookReader(package);
+                    if (!sheets.Select(s => (s.Name, s.Area)).SequenceEqual(tables.Select(s => (s.Name, s.Area))) || !workbook.Sheets.Select(s => s.Name).SequenceEqual(tables.Select(s => s.Name)))
+                        throw new InvalidOperationException("FAIL: the document and the sheets of soup document " + doc + " disagree about its tables");
+                    foreach (var sheet in sheets)
+                        foreach (var (row, cells) in workbook.Rows(sheet.Name))
+                            if (row > sheet.Rows || cells.Any(c => ReadingPackage.Address(c.Address).Col > sheet.Columns))
+                                throw new InvalidOperationException("FAIL: a cell lies outside the area of " + sheet.Name + " in soup document " + doc);
+                    _ = workbook.InspectDetail("structures", 1000, CancellationToken.None).Count();
+                    sheetsRead += sheets.Count;
+                }
                 using var word = new WordReader(output);
                 int blocks = 0;
                 for (int start = 1; ; start += 1000)
@@ -446,6 +561,8 @@ public static class HtmlVerification
             catch (FoliraException e) when (e.Code == "unsupported_structure" && e.Message.Contains("nests elements", StringComparison.Ordinal)) { converted++; }
         }
         Check(converted == 60 && soup.ElapsedMilliseconds < 120_000, $"60 random tag-soup documents convert and read through every Word reader ({soup.ElapsedMilliseconds} ms)");
+        Check(sheetsRead > 0, $"the tables of the tag-soup documents read as sheets with the same names and areas ({sheetsRead} sheets)");
+        RandomGrids(scratch);
         string first = Path.Combine(scratch, "same-1.docx"), second = Path.Combine(scratch, "same-2.docx");
         byte[] sample = File.ReadAllBytes(Path.Combine(files, "export.xls"));
         using (var a = new MemoryStream(sample)) HtmlConversion.Convert(a, first, CancellationToken.None);
@@ -527,6 +644,74 @@ public static class HtmlVerification
             HtmlConversion.MaxDocumentBytes = documentBytes;
         }
         Check(Entries(tools) <= LegacyConversions.MaxEntries, "the snapshot cache stays within its entry bound");
+    }
+
+    // Random tables with colspans, rowspans, ragged rows, omitted end tags, nested tables and layout
+    // wrappers: every cell and merged area is where a separate walk of the HTML grid puts it.
+    static void RandomGrids(string scratch)
+    {
+        var random = new Random(20261222);
+        int tables = 0, cellsSeen = 0, areasSeen = 0;
+        for (int doc = 0; doc < 80; doc++)
+        {
+            var html = new StringBuilder("<html><body>");
+            var expected = new List<(Dictionary<string, string> Cells, HashSet<string> Merged)>();
+            for (int t = random.Next(1, 5); t > 0; t--)
+            {
+                bool wrapped = random.Next(4) == 0, closed = random.Next(2) == 0;
+                int rows = random.Next(2, 70), width = random.Next(2, 9);
+                var cells = new Dictionary<string, string>();
+                var spans = new List<(int Row, int Column, int Rows, int Columns)>();
+                var taken = new HashSet<(int Row, int Column)>();
+                html.Append("<p>between</p>").Append(wrapped ? "<table><tr><td>" : "").Append("<table>");
+                for (int r = 1; r <= rows; r++)
+                {
+                    html.Append("<tr>");
+                    // The first row is full, so the table is never a layout wrapper.
+                    for (int c = 1; c <= width; c++)
+                    {
+                        if (taken.Contains((r, c))) continue;
+                        if (r > 1 && c > 1 && random.Next(12) == 0) break;
+                        int columns = r > 1 && random.Next(6) == 0 ? random.Next(2, 4) : 1, down = random.Next(8) == 0 ? random.Next(2, 6) : 1;
+                        while (columns > 1 && Enumerable.Range(c, columns).Any(x => x > width || taken.Contains((r, x)))) columns--;
+                        for (int y = r; y < r + down; y++)
+                            for (int x = c; x < c + columns; x++) taken.Add((y, x));
+                        string value = random.Next(9) == 0 ? "" : $"v{r}.{c}";
+                        string inner = value.Length > 0 && random.Next(25) == 0 ? "<table><tr><td>in</td><td rowspan=2>ner</td></tr><tr><td>x</td></tr></table>" : "";
+                        html.Append(r == 1 ? "<th" : "<td").Append(columns > 1 ? $" colspan={columns}" : "").Append(down > 1 ? $" rowspan='{down}'" : "").Append('>').Append(value).Append(inner).Append(closed ? r == 1 ? "</th>" : "</td>" : "");
+                        string address = ReadingPackage.Column(c) + r;
+                        if (value.Length > 0) cells[address] = value + (inner.Length > 0 ? "\nin | ner\nx" : "");
+                        if (columns > 1 || down > 1) spans.Add((r, c, down, columns));
+                        c += columns - 1;
+                    }
+                    html.Append(closed ? "</tr>\n" : "\n");
+                }
+                html.Append("</table>").Append(wrapped ? "</td></tr></table>" : "");
+                var merged = spans.Select(s => (s, Last: Math.Min(rows, s.Row + s.Rows - 1))).Where(s => s.Last > s.s.Row || s.s.Columns > 1)
+                    .Select(s => $"{ReadingPackage.Column(s.s.Column)}{s.s.Row}:{ReadingPackage.Column(s.s.Column + s.s.Columns - 1)}{s.Last}").ToHashSet();
+                expected.Add((cells, merged));
+            }
+            Directory.CreateDirectory(Path.Combine(scratch, "grid-" + doc));
+            string package = Path.Combine(scratch, "grid-" + doc, HtmlSheets.FileName);
+            using var source = new MemoryStream(Encoding.UTF8.GetBytes(html.Append("</body></html>").ToString()));
+            HtmlConversion.ConvertSheets(source, package, CancellationToken.None);
+            using var workbook = new WorkbookReader(package);
+            if (workbook.Sheets.Count != expected.Count) throw new InvalidOperationException($"FAIL: grid document {doc} has {workbook.Sheets.Count} sheets, not {expected.Count}");
+            var areas = JsonSerializer.SerializeToElement(workbook.InspectDetail("structures", 1000, CancellationToken.None).ToArray()).EnumerateArray().Where(i => i.TryGetProperty("structure", out var s) && s.GetString() == "mergedArea").ToLookup(i => i.GetProperty("sheet").GetString(), i => i.GetProperty("ref").GetString()!);
+            for (int i = 0; i < expected.Count; i++)
+            {
+                string sheet = "table" + (i + 1);
+                var actual = workbook.Rows(sheet).SelectMany(r => r.Cells).ToDictionary(c => c.Address, c => c.Value!);
+                if (actual.Count != expected[i].Cells.Count || expected[i].Cells.Any(c => actual.GetValueOrDefault(c.Key) != c.Value))
+                    throw new InvalidOperationException($"FAIL: cells of {sheet} in grid document {doc}: " + string.Join(", ", expected[i].Cells.Where(c => actual.GetValueOrDefault(c.Key) != c.Value).Take(3)) + " of " + actual.Count);
+                if (!expected[i].Merged.SetEquals(areas[sheet]))
+                    throw new InvalidOperationException($"FAIL: merged areas of {sheet} in grid document {doc}: " + string.Join(", ", expected[i].Merged.Except(areas[sheet]).Take(3)) + " / " + string.Join(", ", areas[sheet].Except(expected[i].Merged).Take(3)));
+                tables++;
+                cellsSeen += actual.Count;
+                areasSeen += expected[i].Merged.Count;
+            }
+        }
+        Check(tables > 100 && areasSeen > 1000, $"random HTML tables read as sheets with every cell and merged area in place ({tables} tables, {cellsSeen} cells, {areasSeen} merged areas)");
     }
 
     static int Entries(Tools tools) => JsonSerializer.SerializeToElement(tools.Conversions.State).GetProperty("entries").GetInt32();
@@ -620,6 +805,13 @@ public static class HtmlVerification
         long searched = clock.ElapsedMilliseconds;
         var hit = Data(await Call("search", ("path", path), ("query", "MIDDLE-CELL-TOKEN")));
         Check(hit.GetProperty("result").GetProperty("items").ToString().Contains("/row/6/cell/4", StringComparison.Ordinal) && last.Contains("\"match\":\"LAST-MARKER\"", StringComparison.Ordinal), "search finds the last paragraph and a cell token deep in the export with its cell locator");
+        clock.Restart();
+        var cell = Data(await Call("read", ("path", path), ("sheet", "table778"), ("ranges", new[] { new { range = "A6:H6" } })));
+        long asSheet = clock.ElapsedMilliseconds;
+        var everywhere = Data(await Call("search", ("path", path), ("query", "MIDDLE-CELL-TOKEN"), ("contextCells", 0))).GetProperty("result").GetProperty("items");
+        Check(cell.GetProperty("result").GetProperty("items")[0].GetProperty("values")[3].GetString() == "MIDDLE-CELL-TOKEN v5.3" && summary.ValueKind == JsonValueKind.Object
+            && outline.GetProperty("source").GetProperty("tableCount").GetInt32() == 1000, "one of 1,000 tables of the large export is read as a sheet");
+        Measure(FormattableString.Invariant($"large HTML server first sheet read (conversion included) {asSheet} ms, search result items of all sheets {everywhere.GetArrayLength()}"));
         using var process = Process.GetProcessById(transport.ProcessId ?? throw new InvalidOperationException("server process unknown"));
         process.Refresh();
         Measure(FormattableString.Invariant($"large HTML server first inspect (conversion included) {first} ms, cached read {cached} ms, cached search {searched} ms, server peak working set {process.PeakWorkingSet64} bytes"));

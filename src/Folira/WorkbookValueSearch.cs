@@ -47,8 +47,8 @@ public sealed partial class WorkbookReader
                     if (on is null)
                         continue;
                     count++;
-                    // replace_values does not write CSV files, so none of their cells is replaceable.
-                    if (delimited is null && Replaceable(cell, on))
+                    // replace_values does not write CSV or HTML files, so none of their cells is replaceable.
+                    if (delimited is null && !htmlTables && Replaceable(cell, on))
                         replaceable++;
                     if (buffer is null || count > remaining)
                         continue;

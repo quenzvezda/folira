@@ -18,14 +18,14 @@ public partial class Tools
             detail,
             maxStructureItems,
             csv
-        }, cancellationToken, p => WorkbookItems(p, csv, cancellationToken, w => w.InspectDetail(detail, maxStructureItems, cancellationToken)), inspect: true);
+        }, cancellationToken, p => WorkbookItems(p, csv, cancellationToken, w => w.InspectDetail(detail, maxStructureItems, cancellationToken)), inspect: true, sheets: true);
     [McpServerTool(Name = "find_rows", Title = "Find workbook rows by key",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [McpMeta("anthropic/alwaysLoad", true)]
-    [Description("Find workbook rows by key across 1-16 sheets, returning named header columns; "
-        + "header rows may differ per sheet. Use it when you know the key column, else search. "
-        + "Matching is exact on stored values; keyType=date, headerMatch, keyMatch and filters loosen it. "
-        + "Missing or ambiguous headers and duplicate keys are reported, never guessed.")]
+    [Description("Find workbook rows by key across 1-16 sheets, returning named header columns; header rows may "
+        + "differ per sheet. HTML tables: sheets table1, .... Use it when you know the key column, else "
+        + "search. Matching is exact on stored values; keyType=date, headerMatch, keyMatch and filters "
+        + "loosen it. Missing or ambiguous headers and duplicate keys are reported.")]
     public Task<CallToolResult> FindRows(string path, string[] sheets, string keyHeader, string key, string[] columns, int? headerRow = null, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default,
         [AllowedValues("stored", "date")] string keyType = "stored",
         [RangeFormats] string format = "table",
@@ -37,9 +37,9 @@ public partial class Tools
         => RouteAsync(progress, cancellationToken, [(path, expectedRevision)], () =>
         {
             WorkbookOnly(path, "find_rows", "Use search to find text in a Word document.");
-            string target = ReadFormats.Describe(ReadFormat.Workbook, path);
+            string target = IsHtml(path) ? ReadFormats.HtmlTables(path) : ReadFormats.Describe(ReadFormat.Workbook, path);
             CheckCsv(path, target, csv);
-            if (ReadFormats.IsDelimited(path))
+            if (ReadFormats.IsDelimited(path) || IsHtml(path))
                 ReadFormats.Refuse(target + ": its values are text, never dates", "Match the stored text with keyType=stored.", ("keyType=date", keyType == "date"));
             return () => ReadPage(path, expectedRevision, continuation, pageSize, new
             {
@@ -56,8 +56,8 @@ public partial class Tools
                 filters,
                 csv
             }, cancellationToken, p => WorkbookItems(p, csv, cancellationToken, w => IsExactLookup(headerMatch, keyMatch, filters) ? w.Find(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format) : w.FindMatching(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format, headerMatch, keyMatch, filters)),
-                metadata: p => DelimitedText.NulMetadata(p, csv, cancellationToken));
-        });
+                metadata: p => DelimitedText.NulMetadata(p, csv, cancellationToken), sheets: true);
+        }, () => true);
     // The workbook branch of the read tool (ReadTools.cs); not an MCP tool itself.
     public CallToolResult ReadComments(string path, string? sheet, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default, int? maxPageBytes = null)
         => ReadPage(path, expectedRevision, continuation, pageSize, new
@@ -130,7 +130,7 @@ public partial class Tools
             right,
             mode,
             csv
-        }, cancellationToken, (a, b) => CompareRangeItems(a, left, b, right, mode, csv, cancellationToken), (a, b) => CompareNulMetadata(a, b, csv, cancellationToken));
+        }, cancellationToken, (a, b) => CompareRangeItems(a, left, b, right, mode, csv, cancellationToken), (a, b) => CompareNulMetadata(a, b, csv, cancellationToken), sheets: true);
     // Dropped NUL characters are not differences, so the result says which side had them.
     static object? CompareNulMetadata(string a, string b, CsvOptions? csv, CancellationToken ct)
     {
@@ -156,12 +156,12 @@ public partial class Tools
             rightStartBlock,
             count
         }, cancellationToken, (a, b) => CompareWordItems(a, b, leftStartBlock, rightStartBlock, count, cancellationToken));
-    CallToolResult ComparePage(string a, string b, string? ar, string? br, int pageSize, string? continuation, object query, CancellationToken ct, Func<string, string, IEnumerable<object>> read, Func<string, string, object?>? metadata = null)
+    CallToolResult ComparePage(string a, string b, string? ar, string? br, int pageSize, string? continuation, object query, CancellationToken ct, Func<string, string, IEnumerable<object>> read, Func<string, string, object?>? metadata = null, bool sheets = false)
         => Guard(() =>
         {
             ct.ThrowIfCancellationRequested();
-            using var l = OpenRead(a, ar);
-            using var r = OpenRead(b, br);
+            using var l = OpenRead(a, ar, sheets);
+            using var r = OpenRead(b, br, sheets);
             var page = pagination.Page(read(l.ContentPath, r.ContentPath), new
             {
                 leftPath = l.Path.ToUpperInvariant(),

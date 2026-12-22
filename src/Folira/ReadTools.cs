@@ -18,8 +18,9 @@ public partial class Tools
     // .xls/.xlsb/.doc source is converted through Office, or HTML without Office (or found in the
     // conversion cache) asynchronously, with progress reports, so a refused argument never starts
     // a conversion and the server keeps serving other requests meanwhile. The snapshot stays
-    // pinned during the read.
-    async Task<CallToolResult> RouteAsync(IProgress<ProgressNotificationValue>? progress, CancellationToken ct, (string Path, string? Revision)[] sources, Func<Func<CallToolResult>> route)
+    // pinned during the read. sheets, asked after route, says whether route chose the workbook
+    // branch, which reads the tables of an HTML file from a snapshot of their own.
+    async Task<CallToolResult> RouteAsync(IProgress<ProgressNotificationValue>? progress, CancellationToken ct, (string Path, string? Revision)[] sources, Func<Func<CallToolResult>> route, Func<bool>? sheets = null)
     {
         using var progressScope = NativeProgress.Begin(progress);
         var pins = new List<IDisposable>();
@@ -27,7 +28,7 @@ public partial class Tools
         {
             var read = route();
             foreach (var (path, revision) in sources)
-                if (await conversions.PrepareAsync(path, revision, ct) is { } pin) pins.Add(pin);
+                if (await conversions.PrepareAsync(path, revision, ct, sheets?.Invoke() ?? false) is { } pin) pins.Add(pin);
             return read();
         }
         catch (Exception e) { return Contract.Result(Guid.NewGuid().ToString("N"), error: e); }
@@ -36,14 +37,23 @@ public partial class Tools
 
     ReadFormat FormatOf(string path, string supported = ReadFormats.Supported) => ReadFormats.Of(policy.Authorize(path), supported);
 
-    // The action of a refused argument of the other file type: HTML gets its own explanation.
-    string OtherType(string path) => LegacyConversions.IsHtml(policy.Authorize(path)) ? ReadFormats.HtmlAction : OtherTypeAction;
+    bool IsHtml(string path) => LegacyConversions.IsHtml(policy.Authorize(path));
 
-    // Tools that read workbooks only refuse a Word document with a pointer to the tool that reads it.
+    // The family that reads this call: HTML is a document, unless the call has workbook arguments;
+    // then its tables are read as worksheets by the workbook branch.
+    ReadFormat ViewOf(string path, bool workbookArguments) => workbookArguments && IsHtml(path) ? ReadFormat.Workbook : FormatOf(path);
+
+    string Target(ReadFormat view, string path) => view == ReadFormat.Workbook && IsHtml(path) ? ReadFormats.HtmlTables(path) : ReadFormats.Describe(view, path);
+
+    // The action of a refused argument of the other file type: HTML gets its own explanation.
+    string OtherType(string path) => IsHtml(path) ? ReadFormats.HtmlAction : OtherTypeAction;
+
+    // Tools that read workbooks only refuse a Word document with a pointer to the tool that reads
+    // it. HTML passes: its tables are worksheets.
     void WorkbookOnly(string path, string tool, string action)
     {
-        if (FormatOf(path, ReadFormats.Workbooks) != ReadFormat.Workbook)
-            throw new InputException($"{tool} reads workbooks only, not {ReadFormats.Describe(ReadFormat.Word, path)}.", LegacyConversions.IsHtml(policy.Authorize(path)) ? ReadFormats.HtmlAction : action);
+        if (!IsHtml(path) && FormatOf(path, ReadFormats.Workbooks) != ReadFormat.Workbook)
+            throw new InputException($"{tool} reads workbooks only, not {ReadFormats.Describe(ReadFormat.Word, path)}.", action);
     }
 
     // The csv override belongs to .csv/.tsv files; elsewhere it is refused like any argument
@@ -73,40 +83,42 @@ public partial class Tools
     [McpServerTool(Name = "inspect", Title = "Inspect workbook or document",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [McpMeta("anthropic/alwaysLoad", true)]
-    [Description("Start here. Workbook (.xlsx/.xlsm/.xls/.xlsb): worksheets, visibility, stored-cell bounding box; "
-        + "detail=structures adds defined names, tables, merges and validations (maxStructureItems each). "
-        + ".csv/.tsv: one text sheet csv, delimiter and encoding. "
-        + "Word (.docx/.docm/.doc): heading outline with locator, block (read startBlock), level, text; maxLevel "
-        + "filters.")]
+    [Description("Start here. Workbook (.xlsx/.xlsm/.xls/.xlsb): worksheets, visibility, stored-cell area; "
+        + "detail=structures adds defined names, tables, merges and validations. .csv/.tsv: one text sheet "
+        + "csv. Word (.docx/.docm/.doc): headings with locator, block (read startBlock), level; maxLevel "
+        + "filters. HTML: as Word; source.tables lists its tables as sheets.")]
     public Task<CallToolResult> Inspect(string path,
         [AllowedValues("summary", "structures")] string detail = "summary", int maxStructureItems = 200,
         int maxLevel = 9,
         [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null,
         CsvOptions? csv = null, CancellationToken cancellationToken = default,
         IProgress<ProgressNotificationValue>? progress = null)
-        => RouteAsync(progress, cancellationToken, [(path, expectedRevision)], () =>
+    {
+        bool sheets = false;
+        return RouteAsync(progress, cancellationToken, [(path, expectedRevision)], () =>
         {
-            var format = FormatOf(path);
-            string target = ReadFormats.Describe(format, path);
+            var format = ViewOf(path, detail == "structures");
+            string target = Target(format, path);
             CheckCsv(path, target, csv);
-            if (format == ReadFormat.Workbook)
+            if (sheets = format == ReadFormat.Workbook)
             {
-                ReadFormats.Refuse(target, OtherTypeAction, ("maxLevel", maxLevel != 9));
+                ReadFormats.Refuse(target, OtherType(path), ("maxLevel", maxLevel != 9));
                 if (ReadFormats.IsDelimited(path))
                     ReadFormats.Refuse(target + ": it has no defined names, tables, merged areas or validations", "Omit detail and maxStructureItems for a CSV file.", ("detail=structures", detail != "summary"), ("maxStructureItems", maxStructureItems != 200));
                 return () => InspectWorkbook(path, pageSize, continuation, expectedRevision, cancellationToken, detail, maxStructureItems, csv);
             }
             ReadFormats.Refuse(target, OtherType(path), ("detail", detail != "summary"), ("maxStructureItems", maxStructureItems != 200));
             return () => ReadWordOutline(path, maxLevel, pageSize, continuation, expectedRevision, cancellationToken);
-        });
+        }, () => sheets);
+    }
 
     [McpServerTool(Name = "read", Title = "Read workbook or document",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [McpMeta("anthropic/alwaysLoad", true)]
-    [Description("Stored content, never recalculated. Workbook: ranges (1-8; sheet optional if only one; .csv/.tsv: "
-        + "sheet csv), skipBlanks; part=comments with sheet. Word (.docx/.docm/.doc): "
-        + "startBlock, count, includeRuns, includeRevisions, skipEmpty; part comments, headers, footers, notes, "
-        + "related. format: table (default), detailed, compact (workbooks). Paged; maxPageBytes.")]
+    [Description("Stored content, never recalculated. Workbook: ranges (1-8; sheet optional if one; .csv: sheet "
+        + "csv), skipBlanks; part=comments with sheet. Word: startBlock, count, includeRuns, "
+        + "includeRevisions, skipEmpty; part comments, headers, footers, notes, related. HTML: as Word, or "
+        + "its tables by ranges. format: table (default), detailed, compact (workbooks). Paged.")]
     public Task<CallToolResult> Read(string path,
         [ReadParts] string part = "body",
         RangeSelection[]? ranges = null, string? sheet = null, [RangeFormats] string format = "table", bool skipBlanks = false,
@@ -115,15 +127,19 @@ public partial class Tools
         [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null,
         CsvOptions? csv = null, CancellationToken cancellationToken = default,
         IProgress<ProgressNotificationValue>? progress = null)
-        => RouteAsync(progress, cancellationToken, [(path, expectedRevision)], () =>
+    {
+        bool sheets = false;
+        return RouteAsync(progress, cancellationToken, [(path, expectedRevision)], () =>
         {
-            var kind = FormatOf(path);
-            string target = ReadFormats.Describe(kind, path);
+            var kind = ViewOf(path, ranges is not null || sheet is not null);
+            string target = Target(kind, path);
             CheckCsv(path, target, csv);
-            if (kind == ReadFormat.Workbook)
+            if (sheets = kind == ReadFormat.Workbook)
             {
-                ReadFormats.Refuse(target, OtherTypeAction, ("startBlock", startBlock != 1), ("count", count != 100), ("includeRuns", includeRuns),
+                ReadFormats.Refuse(target, OtherType(path), ("startBlock", startBlock != 1), ("count", count != 100), ("includeRuns", includeRuns),
                     ("includeRevisions", includeRevisions), ("skipEmpty", skipEmpty));
+                if (part != "body" && IsHtml(path))
+                    throw new InputException($"part={part} does not apply to {target}.", ReadFormats.HtmlAction);
                 if (part == "comments")
                 {
                     if (ReadFormats.IsDelimited(path))
@@ -156,15 +172,16 @@ public partial class Tools
                 _ => throw new InputException("part must be body, comments, headers, footers, notes or related."),
             };
             return () => ReadWordParts(path, kinds, includeRuns, pageSize, continuation, expectedRevision, cancellationToken, maxPageBytes, format);
-        });
+        }, () => sheets);
+    }
 
     [McpServerTool(Name = "search", Title = "Search workbook or document text",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [McpMeta("anthropic/alwaysLoad", true)]
-    [Description("Find text when you do not know where it is. Workbook: stored values and formula caches of "
-        + "all/given sheets; per-sheet counts, then cell locators with row context (headerRow, contextCells). "
-        + "Word: paragraph text with locators and context, match contains or containsCaseInsensitive; "
-        + "scope=all adds headers, footers, notes and comments.")]
+    [Description("Find text anywhere. Workbook: stored values and formula caches of all/given sheets; per-sheet "
+        + "counts, then cell locators with row context (headerRow, contextCells). Word: paragraph text "
+        + "with locators and context, match contains or containsCaseInsensitive; scope=all adds headers, "
+        + "footers, notes and comments. HTML: as Word, or its tables with sheets.")]
     public Task<CallToolResult> Search(string path, string query,
         [ValueModes] string match = "containsCaseInsensitive",
         [Description("Default 200 for workbooks, 60 for Word.")] int? contextChars = null,
@@ -174,14 +191,16 @@ public partial class Tools
         [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null,
         CsvOptions? csv = null, CancellationToken cancellationToken = default,
         IProgress<ProgressNotificationValue>? progress = null)
-        => RouteAsync(progress, cancellationToken, [(path, expectedRevision)], () =>
+    {
+        bool inSheets = false;
+        return RouteAsync(progress, cancellationToken, [(path, expectedRevision)], () =>
         {
-            var format = FormatOf(path);
-            string target = ReadFormats.Describe(format, path);
+            var format = ViewOf(path, sheets is not null || headerRow is not null || contextCells != 8);
+            string target = Target(format, path);
             CheckCsv(path, target, csv);
-            if (format == ReadFormat.Workbook)
+            if (inSheets = format == ReadFormat.Workbook)
             {
-                ReadFormats.Refuse(target, OtherTypeAction, ("scope", scope != "body"));
+                ReadFormats.Refuse(target, OtherType(path), ("scope", scope != "body"));
                 return () => SearchValues(path, query, sheets, match, headerRow, contextCells, contextChars ?? 200, maxMatches ?? 500, pageSize, continuation, expectedRevision, cancellationToken, csv);
             }
             ReadFormats.Refuse(target, OtherType(path), ("sheets", sheets is not null), ("headerRow", headerRow is not null), ("contextCells", contextCells != 8));
@@ -193,7 +212,8 @@ public partial class Tools
                 _ => throw new InputException($"match={match} does not apply to {target}: Word search finds text inside paragraphs.", "Use match contains (case-sensitive) or containsCaseInsensitive."),
             };
             return () => FindWordText(path, query, wordMatch, contextChars ?? 60, maxMatches ?? 100, scope, pageSize, continuation, expectedRevision, cancellationToken);
-        });
+        }, () => inSheets);
+    }
 
     [McpServerTool(Name = "compare", Title = "Compare workbooks or documents",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
@@ -207,24 +227,31 @@ public partial class Tools
         [PageSize] int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null,
         CsvOptions? csv = null, CancellationToken cancellationToken = default,
         IProgress<ProgressNotificationValue>? progress = null)
-        => RouteAsync(progress, cancellationToken, [(leftPath, expectedLeftRevision), (rightPath, expectedRightRevision)], () =>
+    {
+        bool sheets = false;
+        return RouteAsync(progress, cancellationToken, [(leftPath, expectedLeftRevision), (rightPath, expectedRightRevision)], () =>
         {
-            var format = FormatOf(leftPath);
-            var other = FormatOf(rightPath);
+            bool ranged = left is not null || right is not null;
+            var format = ViewOf(leftPath, ranged);
+            var other = ViewOf(rightPath, ranged);
             if (format != other)
-                throw new InputException($"compare needs two files of the same type, not {ReadFormats.Describe(format, leftPath)} and {ReadFormats.Describe(other, rightPath)}.", "Compare two workbooks or two Word documents.");
-            string target = ReadFormats.Describe(format, leftPath);
-            // A workbook and a CSV file may be compared; csv applies to the side(s) that are CSV.
+                throw new InputException($"compare needs two files of the same type, not {ReadFormats.Describe(format, leftPath)} and {ReadFormats.Describe(other, rightPath)}.", IsHtml(leftPath) || IsHtml(rightPath)
+                    ? "Compare two workbooks or two Word documents. With left and right ranges, the tables of an HTML file are sheets table1, table2, ... and compare with a workbook."
+                    : "Compare two workbooks or two Word documents.");
+            string target = Target(format, leftPath);
+            // A workbook, a CSV file and the tables of an HTML file may be compared; csv applies to
+            // the side(s) that are CSV.
             CheckCsv(ReadFormats.IsDelimited(leftPath) ? leftPath : rightPath, ReadFormats.IsDelimited(leftPath) ? target : ReadFormats.Describe(other, rightPath), csv);
-            if (format == ReadFormat.Workbook)
+            if (sheets = format == ReadFormat.Workbook)
             {
                 ReadFormats.Refuse(target, OtherTypeAction, ("leftStartBlock", leftStartBlock != 1), ("rightStartBlock", rightStartBlock != 1), ("count", count != 100));
                 if (left is null || right is null)
                     throw new InputException("left and right are required to compare workbooks: one {sheet, range} each, of the same size.");
                 return () => CompareRanges(leftPath, left, rightPath, right, mode, pageSize, continuation, expectedLeftRevision, expectedRightRevision, cancellationToken, csv);
             }
-            ReadFormats.Refuse(target, LegacyConversions.IsHtml(policy.Authorize(leftPath)) || LegacyConversions.IsHtml(policy.Authorize(rightPath)) ? ReadFormats.HtmlAction : OtherTypeAction,
+            ReadFormats.Refuse(target, IsHtml(leftPath) || IsHtml(rightPath) ? ReadFormats.HtmlAction : OtherTypeAction,
                 ("left", left is not null), ("right", right is not null), ("mode", mode != "value"));
             return () => CompareWord(leftPath, rightPath, leftStartBlock, rightStartBlock, count, pageSize, continuation, expectedLeftRevision, expectedRightRevision, cancellationToken);
-        });
+        }, () => sheets);
+    }
 }

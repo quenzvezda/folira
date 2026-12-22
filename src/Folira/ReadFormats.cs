@@ -5,7 +5,9 @@ namespace Folira;
 // .xlsm and .docm are read directly like .xlsx and .docx (macros are never read or run);
 // .xls, .xlsb and .doc are read through an Office-converted snapshot (LegacyConversions). HTML
 // (.htm/.html, or saved as .xls/.xlsb/.doc by a web application) belongs to the Word family: it
-// is read as a document through a snapshot converted without Office (HtmlConversion).
+// is read as a document through a snapshot converted without Office (HtmlConversion). A call with
+// workbook arguments (ranges, sheet, sheets, find_rows, ...) reads its tables as worksheets
+// instead (HtmlSheets); ReadTools.cs decides that per call.
 public enum ReadFormat { Workbook, Word }
 
 // The one place where a read tool decides which reader family handles a file: from the
@@ -34,8 +36,11 @@ public static class ReadFormats
         return kind + " (" + extension + ")";
     }
 
-    // HTML is read as a document whatever its extension: workbook arguments are refused with this.
-    public const string HtmlAction = "This file is HTML and is read as a document, not as a sheet: inspect lists its headings, read pages its blocks with startBlock and count, search finds text.";
+    // One call reads HTML as a document or its tables as sheets: mixed arguments are refused with this.
+    public const string HtmlAction = "This file is HTML. Read it as a document (read with startBlock and count) or read its tables as sheets table1, table2, ... (ranges, sheet, sheets, find_rows); do not mix both in one call. inspect lists the tables in source.tables.";
+
+    // How refusals name an HTML file in a call that reads its tables as sheets.
+    public static string HtmlTables(string path) => "the tables of " + Describe(ReadFormat.Word, path);
 
     // .csv and .tsv: delimited text read as one worksheet named csv.
     public static bool IsDelimited(string path) => DelimitedText.Is(path);

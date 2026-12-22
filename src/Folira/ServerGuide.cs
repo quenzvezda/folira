@@ -19,7 +19,7 @@ public static class ServerGuide
         text.Append("Folira ").Append(write ? "reads and edits" : "works with")
             .Append(" local Excel workbooks (.xlsx spreadsheets").Append(read ? "; read only: .xlsm, .xls, .xlsb, and .csv/.tsv as one text sheet csv" : "")
             .Append(") and Word documents (.docx").Append(read ? "; read only: .docm, .doc" : "").Append(").");
-        if (read) text.Append(" Reads never change the file; Office converts a copy of binary .xls/.xlsb/.doc; HTML named .xls/.doc/.htm is read as a document.");
+        if (read) text.Append(" Reads never change the file; Office converts a copy of binary .xls/.xlsb/.doc; HTML named .xls/.doc/.htm is a document; its tables are also sheets table1, ...");
         string? office = (render, native) switch
         {
             (true, true) => "Rendering, PDF export and native Excel tools",
@@ -30,16 +30,16 @@ public static class ServerGuide
         if (office is not null) text.Append(' ').Append(office).Append(" use a Folira-owned Office.");
         text.Append('\n');
         if (read)
-            text.Append("Flow: inspect (sheets or Word headings) -> find_rows (rows by key) or search "
+            text.Append("Flow: inspect (sheets or headings) -> find_rows (rows by key) or search "
                 + "(any text) -> read (ranges or Word blocks; part: comments, headers, footers, notes). compare diffs "
                 + "ranges or documents.\n");
         if (read || native)
             text.Append("Paging: while pagination.hasMore, call again with continuation=pagination.next and the same "
                 + "arguments.\n");
         text.Append("source.revision (the file's SHA256) is expectedRevision for follow-up reads and every edit; "
-            + "a changed file is refused, never mixed. Locators hold within one revision.\n");
+            + "a changed file is refused. Locators hold within one revision.\n");
         if (read || write || native || render)
-            text.Append("Above the size limit Folira asks the user; if declined (source_limit), retry only if the user asks.\n");
+            text.Append("Above the size limit Folira asks the user; if declined (source_limit), do not retry.\n");
         if (read || native)
             text.Append("Values are as last saved; reads never recalculate: formula results can be stale.");
         if (native)

@@ -31,11 +31,11 @@ public static class Contract
         string hint = extension is ".csv" or ".tsv"
             ? "Reading .csv and .tsv files is supported by inspect, read, search, find_rows and compare. To change, render or recalculate the data, save it in Excel as an Excel Workbook (.xlsx) and use that copy."
             : extension is ".xls" or ".xlsm" or ".xlsb"
-            ? "Reading .xlsm, .xls and .xlsb files is supported by inspect, read, search, find_rows and compare (HTML saved as .xls is read as a document, without find_rows). To change, render or recalculate the data, save it in Excel as an Excel Workbook (.xlsx) and use that copy."
+            ? "Reading .xlsm, .xls and .xlsb files is supported by inspect, read, search, find_rows and compare (HTML saved as .xls is read as a document, its tables also as sheets table1, table2, ...). To change, render or recalculate the data, save it in Excel as an Excel Workbook (.xlsx) and use that copy."
             : extension is ".doc" or ".docm"
             ? "Reading .docm and .doc files (also HTML saved as .doc) is supported by inspect, read, search, compare, read_word_image and export_word_markdown. To change or render the document, save it in Word as a Word Document (.docx) and use that copy."
             : extension is ".htm" or ".html"
-            ? "Reading .htm and .html files as documents is supported by inspect, read, search, compare, read_word_image and export_word_markdown. To edit or render it, save it in Word as .docx or in Excel as .xlsx and use that copy."
+            ? "Reading .htm and .html files is supported by inspect, read, search, find_rows, compare, read_word_image and export_word_markdown. To edit or render it, save it in Word as .docx or in Excel as .xlsx and use that copy."
             : extension is ".rtf" or ".odt"
                 ? "Open it in Word and save it as a Word Document (.docx), then retry."
                 : "Save the document as .xlsx or .docx, then retry.";
@@ -334,10 +334,13 @@ public sealed class SourceLease : IDisposable
         ConvertedFrom = System.IO.Path.GetExtension(Path).ToLowerInvariant();
         ConvertedMacros = macros;
     }
-    internal void UseSnapshot(string contentPath, string contentFormat)
+    // The worksheets an HTML file read as a document also has (inspect lists them).
+    internal IReadOnlyList<HtmlSheet>? HtmlTables { get; private set; }
+    internal void UseSnapshot(string contentPath, string contentFormat, IReadOnlyList<HtmlSheet>? tables = null)
     {
         ContentPath = contentPath;
         ContentFormat = contentFormat;
+        HtmlTables = tables;
     }
     internal void UseDirect(string contentFormat) => ContentFormat = contentFormat;
     // Source identity for responses: the caller already knows the path it passed, so only the
@@ -418,7 +421,7 @@ public sealed class ArtifactLease : IDisposable
         {
             if (Retain) { directoryGuard.Dispose(); guard.Dispose(); return; }
             // Delete only our known outputs, never enumerate or recursively follow a tree.
-            foreach (string name in new[] { "page-0.png", "page-1.png", "page-2.png", "page-3.png", "page-4.png", "page-5.png", "page-6.png", "page-7.png", "source.pdf", "preview.pdf", "preview.png", "working.xlsx", "working.docx", "source.xlsx", "source.docx", "source.csv", "source.tsv", "source.xlsm", "source.docm", "source.xls", "source.xlsb", "source.doc", "source.htm", "source.html", "converted.xlsx", "converted.docx", "calculated.xlsx", "working-" + Id + ".xlsx" }) File.Delete(Path.Combine(DirectoryPath, name));
+            foreach (string name in new[] { "page-0.png", "page-1.png", "page-2.png", "page-3.png", "page-4.png", "page-5.png", "page-6.png", "page-7.png", "source.pdf", "preview.pdf", "preview.png", "working.xlsx", "working.docx", "source.xlsx", "source.docx", "source.csv", "source.tsv", "source.xlsm", "source.docm", "source.xls", "source.xlsb", "source.doc", "source.htm", "source.html", "converted.xlsx", "converted.docx", HtmlSheets.FileName, "calculated.xlsx", "working-" + Id + ".xlsx" }) File.Delete(Path.Combine(DirectoryPath, name));
             directoryGuard.Dispose();
             System.IO.Directory.Delete(DirectoryPath, false);
             if (internalCache) policy.UnregisterInternal(DirectoryPath);

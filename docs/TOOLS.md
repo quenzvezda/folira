@@ -54,7 +54,7 @@ Only tools of enabled sets are listed by `tools/list`; calling another one fails
 
 ## Structured reading tools
 
-All paths must be saved `.xlsx`, `.xlsm`, `.xls`, `.xlsb`, `.docx`, `.docm`, `.doc`, `.csv`, `.tsv`, `.htm` or `.html` files authorized by the active access policy. These tools use direct package processing without starting Office; only binary `.xls`, `.xlsb` and `.doc` start a Folira-owned Office, which converts a private copy to `.xlsx`/`.docx` that the same readers then read (see [macro-enabled and legacy files](#macro-enabled-and-legacy-files)). HTML, also when saved as `.xls` or `.doc`, is read as a document without Office (see [HTML files](#html-files-and-web-exports-saved-as-xls-or-doc)).
+All paths must be saved `.xlsx`, `.xlsm`, `.xls`, `.xlsb`, `.docx`, `.docm`, `.doc`, `.csv`, `.tsv`, `.htm` or `.html` files authorized by the active access policy. These tools use direct package processing without starting Office; only binary `.xls`, `.xlsb` and `.doc` start a Folira-owned Office, which converts a private copy to `.xlsx`/`.docx` that the same readers then read (see [macro-enabled and legacy files](#macro-enabled-and-legacy-files)). HTML, also when saved as `.xls` or `.doc`, is read without Office, as a document or its tables as sheets (see [HTML files](#html-files-and-web-exports-saved-as-xls-or-doc)).
 
 `inspect`, `read`, `search` and `compare` serve both file types: each decides from the file extension (in one place, `src/Folira/ReadFormats.cs`) whether the workbook or the Word reader handles the call, so paging, revision checks and results are those of that reader. An argument of the other file type, or of another `part`, is refused with `invalid_input` when it differs from its default; it is never silently ignored. `compare` needs two files of the same type. A `{sheet, range}` selection (in `read` and `compare`, and in `replace_values`) may omit `sheet` when the workbook has exactly one worksheet; with several worksheets that is `invalid_input` naming their count, unless the top-level `sheet` of `read` names the worksheet.
 
@@ -180,7 +180,7 @@ Snapshots are cached per server by path and original revision: at most 4, each f
 
 ### HTML files and web exports saved as .xls or .doc
 
-Web applications often export a report as HTML with an `.xls` or `.doc` name, and Word and Excel save HTML as `.htm`. Folira reads such files as documents, without Office and without fetching anything: `inspect` (headings), `read` (blocks by `startBlock`/`count`, `includeRuns`), `search`, `compare` (with another HTML file or a `.docx`), `read_word_image` and `export_word_markdown` work as for a `.docx`. A file named `.xls`, `.xlsb`, `.doc`, `.htm` or `.html` is HTML when it starts (after an optional BOM, white space, an XML declaration or comments) with `<!DOCTYPE html`, `<html`, `<head`, `<body`, `<table` or `<meta`; a `.htm`/`.html` file is read as HTML whenever it is text. `data.source.contentFormat` is `html` and `data.source.revision` is the SHA-256 of the original file. Workbook-only arguments (`ranges`, `sheet`, `sheets`, `detail: "structures"`, `find_rows`, `left`/`right` ranges in `compare`) are refused with `invalid_input`, whose action says the file is read as a document. Write, native and render tools refuse HTML with `unsupported_format`.
+Web applications often export a report as HTML with an `.xls` or `.doc` name, and Word and Excel save HTML as `.htm`. Folira reads such files as documents, without Office and without fetching anything: `inspect` (headings), `read` (blocks by `startBlock`/`count`, `includeRuns`), `search`, `compare` (with another HTML file or a `.docx`), `read_word_image` and `export_word_markdown` work as for a `.docx`. A file named `.xls`, `.xlsb`, `.doc`, `.htm` or `.html` is HTML when it starts (after an optional BOM, white space, an XML declaration or comments) with `<!DOCTYPE html`, `<html`, `<head`, `<body`, `<table` or `<meta`; a `.htm`/`.html` file is read as HTML whenever it is text. `data.source.contentFormat` is `html` and `data.source.revision` is the SHA-256 of the original file. Its tables can also be read [as sheets](#tables-of-an-html-file-as-sheets). Write, native and render tools refuse HTML with `unsupported_format`.
 
 On the first read of a revision a managed parser converts the HTML in two streaming passes into an internal `.docx` snapshot, cached like Office snapshots (by path and revision, at most 4, 10 minutes, deleted at shutdown); it needs no Office, native lane or Office registration and works with `FOLIRA_DISABLE_OFFICE=1`. A failed conversion is not cached. The mapping, close to what a browser shows:
 
@@ -194,12 +194,35 @@ On the first read of a revision a managed parser converts the HTML in two stream
 - Images: a `data:` URI with base64 PNG, JPEG, GIF or BMP bytes is embedded, typed by its bytes rather than its declared type (`read_word_image` extracts PNG and JPEG). Any other `src` (http, relative, `file:`, `cid:`, UNC) is reported as a linked image with `target`, `supported: false` and `reason`, and is never fetched or opened. Links, stylesheets, frames and objects are never fetched either.
 - A paragraph longer than 32,000 characters, or with more than 32 images or 2,000 differently formatted runs, continues in the next paragraph.
 
-Bounds: nesting deeper than 256 elements, more than 10 million tags, 1 million top-level blocks, 3 million paragraphs or table cells, a row wider than 16,384 columns or more than 256 MB of embedded images refuse the file with `unsupported_structure`; so does a snapshot whose `document.xml` would exceed the 32 MB part limit of the readers. Nothing is read partially. The size limit of the server and its question above it apply as for any read (HTML counts as reading). In a local measurement a 39.7 MB synthetic export (1,000 sections with 96,000 paragraphs, 1,100 tables with about 90,000 cells, 100 of them nested, 40,000 list items, 1,400 remote images) converted in 2–3 s into a 27.7 MB `document.xml` with 139,334 blocks; later reads and searches of the cached snapshot took about 1.4 s each, and the server's peak working set was about 400 MB. Mapping CSS formatting, reading HTML as a sheet for `find_rows`, MHT (`.mht`) and XML Spreadsheet 2003 are not supported.
+Bounds: nesting deeper than 256 elements, more than 10 million tags, 1 million top-level blocks, 3 million paragraphs or table cells, a row wider than 16,384 columns or more than 256 MB of embedded images refuse the file with `unsupported_structure`; so does a snapshot whose `document.xml` would exceed the 32 MB part limit of the readers. Nothing is read partially. The size limit of the server and its question above it apply as for any read (HTML counts as reading). In a local measurement a 39.7 MB synthetic export (1,000 sections with 96,000 paragraphs, 1,100 tables with about 90,000 cells, 100 of them nested, 40,000 list items, 1,400 remote images) converted in 2–3 s into a 27.7 MB `document.xml` with 139,334 blocks; later reads and searches of the cached snapshot took about 1.4 s each, and the server's peak working set was about 400 MB. Mapping CSS formatting, MHT (`.mht`) and XML Spreadsheet 2003 are not supported.
+
+#### Tables of an HTML file as sheets
+
+The tables of an HTML file are also worksheets named `table1`, `table2`, ... in document order, so an application's `.xls` report works with the workbook tools. `inspect` lists them in `data.source.tables` as `{"sheet":"table1","area":"A1:M3917"}` (at most 50; `tableCount` gives the total when there are more). The arguments choose the view:
+
+| Call | Reads the tables as sheets |
+| --- | --- |
+| `inspect` | `detail: "structures"`: sheets, stored areas and merged areas. |
+| `read` | `ranges` (with `sheet`, optional when the file has one table). |
+| `search` | `sheets`, `headerRow` or a `contextCells` other than the default 8. |
+| `find_rows` | Always. |
+| `compare` | `left` and `right`, also against an `.xlsx`, `.csv` or other workbook file. |
+
+Every other call reads the document, and document arguments (`startBlock`, `scope`, `maxLevel`, a `part` other than `body`, ...) together with sheet arguments are refused with `invalid_input`.
+
+- A sheet is an outermost table with at least one cell. Layout tables, which the document view unwraps too, are not sheets; the tables inside them are.
+- A cell holds its text exactly as shown, never a number or a date: `00042` and `1.234,50` stay text, and a blank cell is `null`. List items keep the markers of the document view. Paragraphs and `<br>` are line breaks. A nested table is text of its cell, one line per row with ` | ` between cells.
+- `colspan` and `rowspan` become merged areas with the text in the top left cell, so a header that spans columns names only its first column. Header rows are ordinary rows; pass `headerRow` when the header is not row 1.
+- Captions, images and text outside the tables are only in the document view.
+- Locators are `table1#B7`. They are for reading: write, native and render tools refuse HTML, and `search` reports `replaceableCount` 0.
+
+The sheets have an internal `.xlsx` snapshot of their own, made only when a call asks for sheets and cached like the document snapshot. More than 1,000 tables, a table longer than 1,048,576 rows or more than 200 million characters of worksheet XML refuse the sheet view with `unsupported_structure`; the document view may still work, and the other way round.
 
 | Code | When |
 | --- | --- |
-| `invalid_input` | A workbook-only argument or `find_rows` on an HTML file. |
-| `unsupported_structure` | The HTML exceeds a bound above, or a linked image is passed to `read_word_image`. |
+| `invalid_input` | Document and sheet arguments in one call, or `keyType: "date"` in `find_rows` (cells are text). |
+| `sheet_not_found` | A sheet name that is not one of the file's tables (the message lists them), or a file without a data table. |
+| `unsupported_structure` | The HTML exceeds a bound above or below, or a linked image is passed to `read_word_image`. |
 | `unsupported_format` | A write, native or render tool, or content that is not HTML under an `.htm`/`.html` name. |
 ### What reading responses no longer repeat
 
