@@ -304,6 +304,13 @@ public static class HtmlVerification
         Check(structures.Where(i => i.TryGetProperty("structure", out var s) && s.GetString() == "mergedArea").Select(i => i.GetProperty("ref").GetString()).SequenceEqual(["A2:B2", "C2:C3"])
             && structures.Any(i => i.TryGetProperty("storedCellArea", out var area) && area.GetString() == "A1:C5"), "detail=structures lists the sheets and the merged areas of colspan and rowspan");
 
+        // Symbols that reports use by name, decoded alike in both views.
+        string symbols = Path.Combine(files, "symbols.xls");
+        await File.WriteAllTextAsync(symbols, "<table><tr><td>&Delta; &radic; &sum; &alpha;&omega; &hArr; &lang;x&rang; &spades;</td><td>&zznone;</td></tr></table>");
+        const string decoded = "\u0394 \u221A \u2211 \u03B1\u03C9 \u21D4 \u27E8x\u27E9 \u2660";
+        Check(Row(Items(await tools.Read(symbols, ranges: [new(null, "A1:B1")]))[0]).SequenceEqual([decoded, "&zznone;"])
+            && Items(await tools.Search(symbols, decoded, match: "contains")).GetArrayLength() > 0, "Greek letters and mathematical symbols decode by their HTML 4 names in both views");
+
         // A web application's export: a layout wrapper, a title table, a long data table with a
         // nested table and codes that look like numbers, an empty table and a second small table.
         string export = Path.Combine(files, "tracking.xls");

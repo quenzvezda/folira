@@ -184,7 +184,7 @@ Web applications often export a report as HTML with an `.xls` or `.doc` name, an
 
 On the first read of a revision a managed parser converts the HTML in two streaming passes into an internal `.docx` snapshot, cached like Office snapshots (by path and revision, at most 4, 10 minutes, deleted at shutdown); it needs no Office, native lane or Office registration and works with `FOLIRA_DISABLE_OFFICE=1`. A failed conversion is not cached. The mapping, close to what a browser shows:
 
-- Encoding: a BOM, then a `<meta charset>` or `http-equiv` declaration in the first 4 KB, then UTF-8 when the bytes are valid UTF-8, else Windows-1252. Named, numeric and legacy entities are decoded (`&#128;`–`&#159;` as Windows-1252, as browsers do).
+- Encoding: a BOM, then a `<meta charset>` or `http-equiv` declaration in the first 4 KB, then UTF-8 when the bytes are valid UTF-8, else Windows-1252. Named (HTML 4), numeric and legacy entities are decoded (`&#128;`–`&#159;` as Windows-1252, as browsers do).
 - Not content: `head` (including `title`), `script`, `style`, `template`, `noscript`, `iframe`, `textarea`, comments (also `<!--[if ...]>` blocks and the `<xml>` islands inside them; `<![if ...]>` markers are dropped and their content kept), VML (`v:` elements), `svg`, `math`, `object`, form controls. Other prefixed elements such as `o:p` are transparent.
 - White space collapses as in a browser; `&nbsp;` is read as a space; `<br>` is a line break; `pre` keeps spaces and line breaks. Paragraphs with nothing visible are dropped.
 - `h1`–`h6` become headings 1–6 (the `inspect` outline). Block elements (`p`, `div`, `li`, `blockquote`, ...) become paragraphs; missing end tags are implied as in HTML.
