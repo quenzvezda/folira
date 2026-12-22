@@ -199,7 +199,7 @@ public static class RestructureVerification
         var insert = Ops(new RestructureOperation("insertRows", sheet: "Data", row: 2));
         foreach (string mode in new[] { "timeout", "busy", "crash" })
         {
-            using var native = new NativeExcel(policy, timeout: TimeSpan.FromMilliseconds(mode == "timeout" ? 1000 : 10_000), fake: mode);
+            using var native = new NativeExcel(policy, timeout: mode == "timeout" ? NativeVerification.FaultTimeout : TimeSpan.FromSeconds(30), fake: mode);
             using var writes = new DocumentWrites(policy, native);
             string output = Path.Combine(directory, "fake-" + mode + ".xlsx");
             string code = mode switch { "timeout" => "native_timeout", "busy" => "office_busy", _ => "worker_protocol_failed" };
@@ -415,7 +415,7 @@ public static class RestructureVerification
             Check(Cells(followUp, "Data", "A2")["A2"].Value == "EDITED" && Cells(followUp, "Summary", "B1")["B1"].Value == "100", "edit_workbook accepts and recalculates a restructured (Excel-saved) output");
 
             var close = Data(await tools.CloseNativeSession());
-            Check(close.GetProperty("lastCleanup").GetString() == "graceful" && identities.All(i => i.Exited()), "explicit close leaves no owned Excel behind");
+            Check(NativeVerification.CleanClose(close) && identities.All(i => i.Exited()), "explicit close leaves no owned Excel behind");
         }
 
         // Idle shutdown after a restructure, with a short configured deadline.
@@ -430,7 +430,7 @@ public static class RestructureVerification
             var identity = result.GetProperty("officeIdentity").Deserialize<OwnedIdentity>()!;
             var wait = Stopwatch.StartNew();
             while (native.WorkerPid is not null && wait.Elapsed < TimeSpan.FromSeconds(20)) await Task.Delay(250);
-            Check(native.WorkerPid is null && identity.Exited() && JsonSerializer.SerializeToElement(native.State).GetProperty("lastCleanup").GetString() == "graceful", "idle shutdown after restructure leaves no owned Excel behind");
+            Check(native.WorkerPid is null && identity.Exited() && NativeVerification.CleanClose(JsonSerializer.SerializeToElement(native.State)), "idle shutdown after restructure leaves no owned Excel behind");
         }
         Check(Directory.GetDirectories(directory, ".folira-*").Length == 0 && !policy.InternalDirectories.Any() && !Office.NativeQuarantined, "no retained staging directories, snapshots or quarantine after native restructure tests");
         await File.WriteAllTextAsync(Path.Combine(directory, "restructure-evidence.json"), JsonSerializer.Serialize(evidence, Program.Json));

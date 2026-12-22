@@ -124,7 +124,7 @@ public static class NativeReadLimitVerification
                 Console.WriteLine($"MEASURE: tool {range} (appearance={appearance}): first page {firstMs:F0} ms / {firstBytes} chars, {pages} pages, all pages {totalMs:F0} ms");
             }
             var (closeError, closed) = Parse(await tools.CloseNativeSession());
-            Check(!closeError && closed.GetProperty("data").GetProperty("lastCleanup").GetString() == "graceful", "native session closes gracefully after large reads");
+            Check(!closeError && NativeVerification.CleanClose(closed.GetProperty("data")), "native session closes gracefully after large reads");
         }
         Check(!policy.InternalDirectories.Any() && !Office.NativeQuarantined, "no retained snapshots or quarantine after large native reads");
         await File.WriteAllTextAsync(Path.Combine(directory, "native-read-measurements.json"), JsonSerializer.Serialize(evidence, Program.Json));

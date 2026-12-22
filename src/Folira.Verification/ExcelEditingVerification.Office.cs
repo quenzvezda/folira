@@ -132,7 +132,7 @@ public static partial class ExcelEditingVerification
             evidence["sharedFormulas"] = await SharedFormulaNative(directory, tools, identities);
 
             var close = Data(await tools.CloseNativeSession());
-            Check(close.GetProperty("lastCleanup").GetString() is "graceful" or "recovered" && identities.All(i => i.Exited()),
+            Check(close.GetProperty("lastCleanup").GetString() is "graceful" or "stopped_after_quit" or "recovered" && identities.All(i => i.Exited()),
                 $"no owned Excel process remains ({identities.Select(i => i.Pid).Distinct().Count()} owned processes observed)");
         }
         Check(Directory.GetDirectories(directory, ".folira-*").Length == 0 && !Office.NativeQuarantined, "no retained staging directories or native quarantine");

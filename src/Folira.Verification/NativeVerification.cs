@@ -11,6 +11,13 @@ namespace Folira;
 public static class NativeVerification
 {
     static void Check(bool test, string name) { if (!test) { Console.WriteLine("FAIL " + name); throw new InvalidOperationException("FAIL " + name); } Console.WriteLine("PASS " + name); }
+    // The timeout of a call includes starting the worker. One that expires before the worker has
+    // identified itself quarantines the native tools, rightly, so it must outlast a start on a busy
+    // machine; the fake worker then hangs for 30 seconds.
+    internal static readonly TimeSpan FaultTimeout = TimeSpan.FromSeconds(5);
+    // Settings restored and Quit accepted. How fast Excel then exits is up to Excel; one that lingers
+    // is stopped, which the state reports apart from a cleanup that failed ("recovered").
+    internal static bool CleanClose(JsonElement state) => state.GetProperty("lastCleanup").GetString() is "graceful" or "stopped_after_quit";
     static JsonElement Json(object data) => JsonSerializer.SerializeToElement(data);
     static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
     static void Put(ZipArchive z, string name, string xml)
@@ -62,7 +69,7 @@ public static class NativeVerification
             }
             var identity = Json(samples[0]).GetProperty("native").GetProperty("officeIdentity").Deserialize<OwnedIdentity>()!;
             var closed = Json(await n.CloseAsync());
-            Check(identity.Exited() && closed.GetProperty("lastCleanup").GetString() == "graceful", "large repeated-read benchmark owned cleanup");
+            Check(identity.Exited() && CleanClose(closed), "large repeated-read benchmark owned cleanup");
         }
         parent.Refresh();
         Check(Hash(source) == hash, "large benchmark source unchanged");
@@ -105,7 +112,7 @@ public static class NativeVerification
             var id = result.GetProperty("native").GetProperty("officeIdentity").Deserialize<OwnedIdentity>()!;
             var clock = Stopwatch.StartNew();
             while (n.WorkerPid is not null && clock.Elapsed < TimeSpan.FromSeconds(45)) await Task.Delay(250);
-            Check(id.Exited() && n.WorkerPid is null && Json(n.State).GetProperty("lastCleanup").GetString() == "graceful", "actual 30-second Excel idle shutdown/cleanup");
+            Check(id.Exited() && n.WorkerPid is null && CleanClose(Json(n.State)), "actual 30-second Excel idle shutdown/cleanup");
             evidence.Add(new { idleCleanupMs = clock.Elapsed.TotalMilliseconds, state = n.State });
         }
     }
@@ -115,7 +122,7 @@ public static class NativeVerification
         var policy = new FilePolicy([root]); string source = Path.Combine(root, "synthetic.xlsx"); string original = Hash(source);
         foreach (string mode in new[] { "busy", "crash", "wrong-id", "timeout", "modal", "mismatch" })
         {
-            using var n = new NativeExcel(policy, timeout: TimeSpan.FromMilliseconds(mode is "timeout" or "modal" ? 1000 : 10000), fake: mode);
+            using var n = new NativeExcel(policy, timeout: mode is "timeout" or "modal" ? FaultTimeout : TimeSpan.FromSeconds(30), fake: mode);
             string code = mode == "busy" ? "office_busy" : mode is "crash" or "wrong-id" ? "worker_protocol_failed" : mode == "mismatch" ? "ownership_mismatch" : "native_timeout";
             Task<object> pending = n.ReadAsync(source, "Data", "A1", false, null);
             if (mode == "timeout") await Failure(() => n.ReadAsync(source, "Data", "A1", false, null), "native_busy", "no overlap during timed out work");
@@ -124,15 +131,22 @@ public static class NativeVerification
             Check(!policy.InternalDirectories.ToArray().Any(), mode + " snapshot cleanup");
             if (mode == "mismatch") { Check(Json(n.State).GetProperty("quarantined").GetBoolean() && Office.NativeQuarantined, "unproven identity quarantines all native work"); using (var refused = JsonDocument.Parse(await Office.RunAsync("excel", "1", "", "", testWorker: true))) Check(refused.RootElement.GetProperty("code").GetString() == "cleanup_unknown", "unknown cache cleanup refuses legacy render lane"); Office.NativeQuarantined = false; /* reset only after synthetic no-Office fixture */ }
         }
+        foreach (string mode in new[] { "ok", "linger" })
+        {
+            using var n = new NativeExcel(policy, fake: mode);
+            await n.ReadAsync(source, "Data", "A1", false, null);
+            string? cleanup = Json(await n.CloseAsync()).GetProperty("lastCleanup").GetString();
+            Check(cleanup == (mode == "ok" ? "graceful" : "stopped_after_quit") && n.WorkerPid is null && !policy.InternalDirectories.ToArray().Any(), "close reports " + cleanup);
+        }
         foreach (bool cancel in new[] { false, true })
         {
-            using var n = new NativeExcel(policy, timeout: TimeSpan.FromSeconds(cancel ? 10 : 1), fake: "ok");
+            using var n = new NativeExcel(policy, timeout: cancel ? TimeSpan.FromSeconds(30) : FaultTimeout, fake: "ok");
             using var cts = new CancellationTokenSource();
             var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            n.BeforePublication = async token => { reached.SetResult(); await Task.Delay(10000, token); };
+            n.BeforePublication = async token => { reached.SetResult(); await Task.Delay(20000, token); };
             string output = Path.Combine(root, cancel ? "cancelled-output.xlsx" : "timeout-output.xlsx");
             Task<object> pending = n.ReadAsync(source, "Data", "A1", false, null, cts.Token, output);
-            await reached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
             if (cancel) cts.Cancel();
             await Failure(() => pending, cancel ? "native_cancelled" : "native_timeout", cancel ? "cancel after worker save boundary" : "timeout at prepublication boundary");
             Check(!File.Exists(output) && Hash(source) == original && n.WorkerPid is null, "no late publication after " + (cancel ? "cancellation" : "timeout"));
@@ -184,6 +198,8 @@ public static class NativeVerification
         {
             var identity = OwnedIdentity.From(self) with { StartedUtcTicks = self.StartTime.ToUniversalTime().Ticks + 1 };
             Check(!identity.Stop() && !self.HasExited, "ownership mismatch cannot terminate existing process");
+            var running = OwnedIdentity.Running(self.ProcessName);
+            Check(running(OwnedIdentity.From(self)) && !running(identity), "processes running before a start are recognised by PID and creation time");
         }
         string marker = Path.Combine(root, "parent-exit.txt");
         using (var harness = Process.Start(VerificationHost.StartInfo("native-parent-harness", marker))!)
@@ -191,7 +207,11 @@ public static class NativeVerification
             var until = Stopwatch.StartNew();
             while (!File.Exists(marker) && until.Elapsed < TimeSpan.FromSeconds(15)) await Task.Delay(100);
             Check(File.Exists(marker), "parent-exit fixture worker started");
-            string[] reported = File.ReadAllLines(marker);
+            // The harness renames the marker into place, and a rename holds the file open with delete
+            // access until just after the new name is visible; File.ReadAllLines refuses that.
+            string[] reported;
+            using (var text = new StreamReader(new FileStream(marker, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)))
+                reported = (await text.ReadToEndAsync()).Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
             int pid = int.Parse(reported[0]);
             using var child = Process.GetProcessById(pid);
             harness.Kill(false); await harness.WaitForExitAsync();
@@ -282,7 +302,7 @@ public static class NativeVerification
                 Check(read.GetProperty("cache").GetProperty("cachedWorkbooks").GetInt32() <= 2, "real LRU bound " + i); evidence.Add(read);
             }
             var id = native.GetProperty("officeIdentity").Deserialize<OwnedIdentity>()!;
-            var closed = Json(await n.CloseAsync()); Check(id.Exited() && closed.GetProperty("lastCleanup").GetString() == "graceful", "real graceful settings restore and owned Excel exit");
+            var closed = Json(await n.CloseAsync()); Check(id.Exited() && CleanClose(closed), "real graceful settings restore and owned Excel exit");
         }
         await ExtraRealTests(policy, root, source, evidence, skipLongIdle);
         if (!skipBenchmark) await BenchmarkAsync(Path.Combine(directory, "benchmark"));

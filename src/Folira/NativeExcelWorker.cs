@@ -49,7 +49,8 @@ public static partial class NativeExcelWorker
         var books = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         var refs = new List<object>();
         object? visible = null, security = null, alerts = null, events = null, ask = null, calculation = null, calculateBeforeSave = null;
-        bool owned = false, clean = true;
+        bool owned = false, clean = true, stopped = false;
+        Thread? exit = null;
         T Keep<T>(T value) where T : class { refs.Add(value); return value; }
         void ReleaseRequest(int keep = 0)
         {
@@ -59,12 +60,12 @@ public static partial class NativeExcelWorker
         try
         {
             var started = DateTime.UtcNow;
-            var before = Process.GetProcessesByName("EXCEL").Select(p => { using (p) return OwnedIdentity.From(p); }).ToArray();
+            var wasRunning = OwnedIdentity.Running("EXCEL");
             app = Activator.CreateInstance(Type.GetTypeFromProgID("Excel.Application")!);
             GetWindowThreadProcessId(new IntPtr((int)app!.Hwnd), out uint pid);
             using var process = Process.GetProcessById((int)pid);
             var candidate = OwnedIdentity.From(process);
-            if (candidate.StartedUtcTicks < started.AddSeconds(-2).Ticks || before.Any(p => p.Pid == candidate.Pid && p.StartedUtcTicks == candidate.StartedUtcTicks) || !Path.GetFileName(candidate.Executable).Equals("EXCEL.EXE", StringComparison.OrdinalIgnoreCase))
+            if (candidate.StartedUtcTicks < started.AddSeconds(-2).Ticks || wasRunning(candidate) || !Path.GetFileName(candidate.Executable).Equals("EXCEL.EXE", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Cannot prove private Excel ownership");
             owned = true;
             identity = candidate; // Only a proven new process is visible to the watchdog.
@@ -276,6 +277,7 @@ public static partial class NativeExcelWorker
                 catch { clean = false; }
                 if (controller is not null) { try { controller.Close(false); } catch { clean = false; } Release((object)controller); }
                 try { app.Quit(); } catch { clean = false; }
+                if (clean && identity is not null) (exit = new Thread(() => stopped = StopLingering(identity)) { IsBackground = true }).Start();
             }
             if (app is not null) Release((object)app);
             // Release queued COM wrappers on their owning STA before waiting for Excel.
@@ -283,14 +285,29 @@ public static partial class NativeExcelWorker
             Marshal.CleanupUnusedObjectsInCurrentContext();
             if (owned && identity is not null)
             {
+                exit?.Join();
                 using var p = identity.Open();
                 if (p is not null && !p.WaitForExit(5000)) clean = false;
             }
             Volatile.Write(ref done, true);
         }
-        Reply(new { success = clean, code = clean ? "closed" : "cleanup_failed" });
+        Reply(new { success = clean, code = !clean ? "cleanup_failed" : stopped ? "stopped_after_quit" : "closed" });
         return clean ? 0 : 1;
     }
+    // Excel normally exits a few seconds after Quit, but now and then only after a minute, and the
+    // release of the last COM reference blocks until it does. Its workbooks are closed, its settings
+    // restored and Quit accepted by then, so nothing is lost by stopping the owned process; that
+    // also ends the blocked release. Runs beside the STA thread and touches no COM object.
+    static bool StopLingering(OwnedIdentity identity)
+    {
+        try
+        {
+            using var p = identity.Open();
+            return p is not null && !p.WaitForExit(ExitWaitMs) && identity.Stop();
+        }
+        catch { return false; } // the caller checks the exit itself
+    }
+    const int ExitWaitMs = 10_000;
     static bool HasRangeShape(object? value, int rows, int columns)
         => value is Array array ? array.Rank == 2 && array.GetLength(0) == rows && array.GetLength(1) == columns : rows == 1 && columns == 1;
 
@@ -308,7 +325,7 @@ public static partial class NativeExcelWorker
         {
             using var d = JsonDocument.Parse(line);
             activeCommandId = mode == "wrong-id" ? "foreign-command" : d.RootElement.GetProperty("commandId").GetString();
-            if (d.RootElement.GetProperty("operation").GetString() == "close") { Reply(new { success = true }); return 0; }
+            if (d.RootElement.GetProperty("operation").GetString() == "close") { Reply(new { success = true, code = mode == "linger" ? "stopped_after_quit" : "closed" }); return 0; }
             if (mode is "timeout" or "modal") Thread.Sleep(30000);
             if (mode == "crash") return 23;
             if (mode == "busy") { Reply(new { success = false, code = "office_busy" }); continue; }

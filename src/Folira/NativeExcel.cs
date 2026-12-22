@@ -17,6 +17,19 @@ public sealed record OwnedIdentity(int Pid, long StartedUtcTicks, string Executa
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
     static extern bool TerminateProcess(Microsoft.Win32.SafeHandles.SafeProcessHandle process, uint exitCode);
     public static OwnedIdentity From(Process p) => new(p.Id, p.StartTime.ToUniversalTime().Ticks, p.MainModule!.FileName!);
+    // Tells whether an identity was already running when this was called. Reads only the PID and the
+    // creation time: another Excel, such as the user's, may be starting or exiting right now, and its
+    // executable path is unreadable then. One without a readable time matches by PID alone.
+    public static Func<OwnedIdentity, bool> Running(string name)
+    {
+        var running = Process.GetProcessesByName(name).Select(p =>
+        {
+            using (p)
+                try { return (p.Id, Started: (long?)p.StartTime.ToUniversalTime().Ticks); }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return (p.Id, Started: null); }
+        }).ToArray();
+        return identity => running.Any(r => r.Id == identity.Pid && (r.Started is null || r.Started == identity.StartedUtcTicks));
+    }
     public Process? Open()
     {
         Process? process = null; bool retained = false;
@@ -122,7 +135,7 @@ public sealed partial class NativeExcel : IDisposable
         var pi = Office.StartInfo("native-excel-worker", parent.Id.ToString(), parent.StartTime.ToUniversalTime().Ticks.ToString(), fake ?? "real");
         pi.RedirectStandardInput = true;
         var earliest = DateTime.UtcNow;
-        var before = fake is null ? Process.GetProcessesByName("EXCEL").Select(p => { using (p) return OwnedIdentity.From(p); }).ToArray() : [];
+        var wasRunning = fake is null ? OwnedIdentity.Running("EXCEL") : _ => false;
         worker = Process.Start(pi)!;
         stderr = DrainAsync(worker.StandardError);
         JsonElement hello = await LineAsync();
@@ -131,7 +144,7 @@ public sealed partial class NativeExcel : IDisposable
         if (candidate is null || (fake is null && !Path.GetFileName(candidate.Executable).Equals("EXCEL.EXE", StringComparison.OrdinalIgnoreCase))) throw Error("ownership_mismatch", "Native Excel identity is invalid.");
         using var owned = candidate.Open();
         if (owned is null) throw Error("ownership_mismatch", "Native Excel identity no longer matches a running process.");
-        if (fake is null && (candidate.StartedUtcTicks < earliest.AddSeconds(-2).Ticks || before.Any(p => p.Pid == candidate.Pid && p.StartedUtcTicks == candidate.StartedUtcTicks))) throw Error("ownership_mismatch", "Excel process was not newly created for this worker.");
+        if (fake is null && (candidate.StartedUtcTicks < earliest.AddSeconds(-2).Ticks || wasRunning(candidate))) throw Error("ownership_mismatch", "Excel process was not newly created for this worker.");
         office = candidate;
     }
     static async Task DrainAsync(StreamReader reader) { char[] b = new char[4096]; while (await reader.ReadAsync(b) != 0) { } }
@@ -173,12 +186,13 @@ public sealed partial class NativeExcel : IDisposable
         if (worker is null) return;
         try
         {
-            await SendAsync(new { operation = "close" }).WaitAsync(TimeSpan.FromSeconds(10));
+            // Longer than the worker's own wait for Excel's exit (10 s) and its stop (10 s).
+            var closed = await SendAsync(new { operation = "close" }).WaitAsync(TimeSpan.FromSeconds(30));
             await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
             if (office is null || !office.Exited()) throw Error("cleanup_unknown", "Owned Excel exit was not confirmed.");
             await stderr!;
             worker.Dispose(); worker = null; office = null;
-            lastCleanup = "graceful";
+            lastCleanup = closed.TryGetProperty("code", out var code) && code.GetString() == "stopped_after_quit" ? "stopped_after_quit" : "graceful";
             foreach (var s in snapshots) s.Artifacts.Dispose();
             snapshots.Clear();
         }
