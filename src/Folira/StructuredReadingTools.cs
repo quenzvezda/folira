@@ -55,7 +55,8 @@ public partial class Tools
                 keyMatch,
                 filters,
                 csv
-            }, cancellationToken, p => WorkbookItems(p, csv, cancellationToken, w => IsExactLookup(headerMatch, keyMatch, filters) ? w.Find(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format) : w.FindMatching(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format, headerMatch, keyMatch, filters)));
+            }, cancellationToken, p => WorkbookItems(p, csv, cancellationToken, w => IsExactLookup(headerMatch, keyMatch, filters) ? w.Find(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format) : w.FindMatching(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format, headerMatch, keyMatch, filters)),
+                metadata: p => DelimitedText.NulMetadata(p, csv, cancellationToken));
         });
     // The workbook branch of the read tool (ReadTools.cs); not an MCP tool itself.
     public CallToolResult ReadComments(string path, string? sheet, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default, int? maxPageBytes = null)
@@ -129,7 +130,15 @@ public partial class Tools
             right,
             mode,
             csv
-        }, cancellationToken, (a, b) => CompareRangeItems(a, left, b, right, mode, csv, cancellationToken));
+        }, cancellationToken, (a, b) => CompareRangeItems(a, left, b, right, mode, csv, cancellationToken), (a, b) => CompareNulMetadata(a, b, csv, cancellationToken));
+    // Dropped NUL characters are not differences, so the result says which side had them.
+    static object? CompareNulMetadata(string a, string b, CsvOptions? csv, CancellationToken ct)
+    {
+        var sides = new Dictionary<string, object>();
+        if (DelimitedText.NulMetadata(a, csv, ct) is { } left) sides["left"] = left;
+        if (DelimitedText.NulMetadata(b, csv, ct) is { } right) sides["right"] = right;
+        return sides.Count == 0 ? null : sides;
+    }
     // csv applies to whichever side is a .csv/.tsv file.
     static IEnumerable<object> CompareRangeItems(string a, RangeSelection left, string b, RangeSelection right, string mode, CsvOptions? csv, CancellationToken ct)
     {
@@ -147,7 +156,7 @@ public partial class Tools
             rightStartBlock,
             count
         }, cancellationToken, (a, b) => CompareWordItems(a, b, leftStartBlock, rightStartBlock, count, cancellationToken));
-    CallToolResult ComparePage(string a, string b, string? ar, string? br, int pageSize, string? continuation, object query, CancellationToken ct, Func<string, string, IEnumerable<object>> read)
+    CallToolResult ComparePage(string a, string b, string? ar, string? br, int pageSize, string? continuation, object query, CancellationToken ct, Func<string, string, IEnumerable<object>> read, Func<string, string, object?>? metadata = null)
         => Guard(() =>
         {
             ct.ThrowIfCancellationRequested();
@@ -158,7 +167,7 @@ public partial class Tools
                 leftPath = l.Path.ToUpperInvariant(),
                 rightPath = r.Path.ToUpperInvariant(),
                 query
-            }, l.Revision + ":" + r.Revision, pageSize, continuation, ct, softPageBytes: PageLimits.SoftPageBytes, bindItems: l.ConvertedFrom is not null || r.ConvertedFrom is not null);
+            }, l.Revision + ":" + r.Revision, pageSize, continuation, ct, metadata: metadata?.Invoke(l.ContentPath, r.ContentPath), softPageBytes: PageLimits.SoftPageBytes, bindItems: l.ConvertedFrom is not null || r.ConvertedFrom is not null);
             l.Verify();
             r.Verify();
             ct.ThrowIfCancellationRequested();

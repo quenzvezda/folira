@@ -32,6 +32,8 @@ public sealed record CsvOptions
 // Quoting follows RFC 4180 with one leniency: a quote opens a quoted section only at the start of a
 // field, so a quote inside an unquoted field (5" pipe) is literal text returned as stored. Ambiguous
 // quoting (text after a closing quote, a quote left open) is refused with its record number, never repaired.
+// Sparse NUL characters (padding of some database exports) are dropped: the file is read as if they were
+// not there and their number is reported. NULs in the pattern of binary data or UTF-16 are refused (CheckNuls).
 // Opening scans the whole file once, so the limits and the quoting check hold for every request,
 // however small its range; reads stream the file again and never hold it in memory. The scan of
 // a held revision is kept in CsvScans with a sparse index of record byte offsets, so later calls
@@ -68,6 +70,8 @@ internal sealed class DelimitedText
         public int MaxRow { get; set; }
         public int MinColumn { get; set; } = int.MaxValue;
         public int MaxColumn { get; set; }
+        // NUL characters in the whole file, all of them dropped from what is read.
+        public long NulCharacters { get; set; }
         // Offsets[k]: byte position of record k * IndexInterval + 1, always outside quoted fields.
         public List<long> Offsets { get; } = [];
     }
@@ -107,7 +111,8 @@ internal sealed class DelimitedText
             int read;
             try { read = reader.ReadBlock(buffer, 0, buffer.Length); }
             catch (DecoderFallbackException) { throw NotValid(encodingName, "in its first " + SampleChars + " characters"); }
-            sample = new string(buffer, 0, read);
+            // Detection ignores NULs as the parser does; the scan decides whether they are acceptable.
+            sample = new string(buffer, 0, read).Replace("\0", "", StringComparison.Ordinal);
             complete = read < buffer.Length;
         }
         char? sep = SepLine(sample);
@@ -305,13 +310,13 @@ internal sealed class DelimitedText
         return counts;
     }
 
-    // One complete pass: quoting, binary content and the limits are checked for the whole file,
+    // One complete pass: quoting, binary content (CheckNuls) and the limits are checked for the whole file,
     // and the byte offset of every IndexInterval-th record start is kept for seeking.
     static void Scan(string path, Layout layout, CancellationToken ct)
     {
         Interlocked.Increment(ref Scans);
         using var reader = OpenText(path, layout.Encoding, layout.Preamble);
-        var parser = new Parser(reader, layout.Delimiter, layout.EncodingName, layout.Preamble, 0);
+        var parser = new Parser(reader, layout.Delimiter, layout.EncodingName, layout.Preamble, 0, checkNuls: true);
         if (layout.SepLine) parser.SkipLine();
         layout.Offsets.Add(parser.Offset);
         var fields = new List<(int Column, string? Text)>();
@@ -341,6 +346,7 @@ internal sealed class DelimitedText
             }
         }
         layout.Records = parser.Record;
+        layout.NulCharacters = parser.NulCharacters;
     }
 
     public IEnumerable<(int Row, List<StoredCell> Cells)> Rows(int minRow, int maxRow, ISet<int>? selectedColumns, CancellationToken ct)
@@ -383,9 +389,15 @@ internal sealed class DelimitedText
                 ["encodingSource"] = layout.EncodingSource,
             };
             if (layout.SepLine) dialect["sepLine"] = true;
+            if (layout.NulCharacters > 0) dialect["nulCharacters"] = layout.NulCharacters;
             return dialect;
         }
     }
+
+    // The metadata of results that do not carry the dialect (search, find_rows, compare): the number
+    // of dropped NUL characters, or null for a file without any and for every other file type.
+    internal static object? NulMetadata(string path, CsvOptions? options, CancellationToken ct)
+        => Is(path) && new DelimitedText(path, options, ct).layout.NulCharacters is > 0 and var count ? new { csv = new { nulCharacters = count } } : null;
 
     public object Inspect() => new Dictionary<string, object?>
     {
@@ -402,18 +414,26 @@ internal sealed class DelimitedText
     // beginning of record startRecord + 1. Record and field numbers in errors are 1-based; a record
     // may span several lines when a quoted field holds line breaks. Offset is the byte position of
     // the next unread character, so between records it is where the next record starts.
-    sealed class Parser(TextReader reader, char delimiter, string encodingName, long start, int startRecord)
+    // NUL characters are skipped wherever they stand, as if the file did not hold them; checkNuls
+    // (the complete scan) counts them and refuses the file when they do not look like padding.
+    sealed class Parser(TextReader reader, char delimiter, string encodingName, long start, int startRecord, bool checkNuls = false)
     {
+        // NULs may be at most one in NulShare characters of a window, other control characters one in ControlShare.
+        const int NulShare = 4, ControlShare = 200;
         readonly char[] buffer = new char[1 << 16];
         readonly StringBuilder field = new();
         // A quote opens a quoted section only at the start of a field; inside an unquoted field it is plain text.
         readonly SearchValues<char> stops = SearchValues.Create([delimiter, '\r', '\n', '\0']);
         readonly SearchValues<char> quoteOrNul = SearchValues.Create(['"', '\0']);
+        // C0 control characters that text does not use (all but NUL, tab, LF, VT, FF, CR and the delimiter).
+        readonly SearchValues<char> controls = SearchValues.Create([.. Enumerable.Range(1, 31).Select(c => (char)c).Where(c => c is not (>= '\t' and <= '\r') && c != delimiter)]);
         readonly Func<ReadOnlySpan<char>, long> bytes = ByteCounter(encodingName);
         int position, length;
+        bool firstWindow = true;
         // Bytes of the characters before buffer[0].
         long consumed = start;
         public int Record { get; private set; } = startRecord;
+        public long NulCharacters { get; private set; }
         public long Offset => consumed + bytes(buffer.AsSpan(0, position));
 
         bool Fill()
@@ -422,13 +442,52 @@ internal sealed class DelimitedText
                 return true;
             consumed += bytes(buffer.AsSpan(0, length));
             length = 0;
-            try { length = reader.Read(buffer, 0, buffer.Length); }
+            // ReadBlock fills the buffer except at the end of the file, so CheckNuls always sees the same windows.
+            try { length = reader.ReadBlock(buffer, 0, buffer.Length); }
             catch (DecoderFallbackException) { throw NotValid(encodingName, $"near record {Record + 1}"); }
             position = 0;
+            if (checkNuls) CheckNuls();
             return length > 0;
         }
 
-        int Peek() => Fill() ? buffer[position] : -1;
+        // Text or not, for one window of 65536 characters counted from the start of the text. A window
+        // without NULs is never judged. In UTF-16 read as bytes about every second character of
+        // Latin text is NUL, and other scripts and binary data mix NULs with other control characters;
+        // padding does neither. A shorter last window is measured against a full one, so that a few NULs
+        // at the end of a long file weigh no more than elsewhere. A ZIP package (.xlsx) is recognized by
+        // its signature too, since its first parts may be stored uncompressed.
+        void CheckNuls()
+        {
+            bool first = firstWindow;
+            firstWindow = false;
+            var window = buffer.AsSpan(0, length);
+            int nuls = window.Count('\0');
+            if (nuls == 0) return;
+            int size = first ? length : buffer.Length;
+            if (first && window.StartsWith("PK\u0003\u0004")) throw Binary("a ZIP package signature");
+            if ((long)nuls * NulShare > size) throw Binary($"NUL characters in more than {100 / NulShare}% of the text");
+            int others = 0;
+            for (int at; (at = window.IndexOfAny(controls)) >= 0; window = window[(at + 1)..])
+                if ((long)++others * ControlShare > size) throw Binary("NUL characters among other control characters");
+            NulCharacters += nuls;
+        }
+
+        void SkipNuls()
+        {
+            int next = buffer.AsSpan(position, length - position).IndexOfAnyExcept('\0');
+            position = next < 0 ? length : position + next;
+        }
+
+        // The next character that is not NUL.
+        int Peek()
+        {
+            while (Fill())
+            {
+                if (buffer[position] != '\0') return buffer[position];
+                SkipNuls();
+            }
+            return -1;
+        }
 
         void EndOfLine()
         {
@@ -453,8 +512,8 @@ internal sealed class DelimitedText
             $"CSV quoting is malformed in record {Record + 1}, field {column}: {problem}. Nothing was repaired.",
             "Fix the quoting in the file: quote the whole field and double each quote inside it. If the delimiter was detected wrongly, pass csv.delimiter.");
 
-        static FoliraException Binary() => new("invalid_document",
-            "The file contains NUL characters, so it is binary data or UTF-16 text without a byte order mark; it is not read as CSV.",
+        FoliraException Binary(string found) => new("invalid_document",
+            $"The file contains {found} near record {Record + 1}, so it is binary data or UTF-16 text without a byte order mark, not text with a few NUL characters as padding; it is not read as CSV.",
             "Use a text .csv/.tsv file; for UTF-16 without a byte order mark pass csv.encoding utf-16le or utf-16be.");
 
         static FoliraException TooLong() => new("item_limit", $"A field exceeds {MaxFieldChars} characters; it has not been silently shortened.", "Use a file with shorter fields.");
@@ -492,7 +551,7 @@ internal sealed class DelimitedText
                         if (keep) field.Append(chunk);
                         if (stop < 0) { position = length; continue; }
                         position += stop;
-                        if (buffer[position] == '\0') throw Binary();
+                        if (buffer[position] == '\0') { SkipNuls(); continue; }
                         position++;
                         if (Peek() == '"')
                         {
@@ -522,7 +581,7 @@ internal sealed class DelimitedText
                         if (stop < 0) { position = length; continue; }
                         position += stop;
                         char c = buffer[position];
-                        if (c == '\0') throw Binary();
+                        if (c == '\0') { SkipNuls(); continue; }
                         if (c == delimiter) { position++; endOfRecord = false; }
                         else { EndOfLine(); endOfRecord = true; }
                         break;

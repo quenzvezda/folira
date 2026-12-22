@@ -25,6 +25,7 @@ public partial class Tools
             contextChars,
             maxMatches,
             csv
-        }, cancellationToken, p => WorkbookItems(p, csv, cancellationToken, w => w.SearchValues(sheets, query, match, headerRow, contextCells, contextChars, maxMatches, cancellationToken)));
+        }, cancellationToken, p => WorkbookItems(p, csv, cancellationToken, w => w.SearchValues(sheets, query, match, headerRow, contextCells, contextChars, maxMatches, cancellationToken)),
+            metadata: p => DelimitedText.NulMetadata(p, csv, cancellationToken));
     }
 }

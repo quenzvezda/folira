@@ -93,7 +93,7 @@ public static class TabularVerification
             Check(dialect.GetProperty("encoding").GetString() == name && dialect.GetProperty("encodingSource").GetString() == "bom" && dialect.GetProperty("delimiter").GetString() == "\t", name + " BOM and a detected tab");
             Check(Values(Rows(path, "A2:B2")[0]).SequenceEqual(["001", "João"]), name + " values decode");
         }
-        // UTF-16 without BOM is not guessed: NUL bytes refuse it, csv.encoding reads it.
+        // UTF-16 without BOM is not guessed: its NUL bytes refuse it, csv.encoding reads it.
         string utf16Bare = Write(files, "utf16-bare.csv", "a,b\r\n1,2\r\n", new UnicodeEncoding(false, false));
         Refused(tools.Inspect(utf16Bare).Result, "invalid_document", "UTF-16 without BOM is refused as binary", "NUL", "utf-16le");
         Check(Values(Rows(utf16Bare, "A2:B2", new CsvOptions { Encoding = "utf-16le" })[0]).SequenceEqual(["1", "2"]) && Inspect(utf16Bare, new CsvOptions { Encoding = "utf-16le" }).GetProperty("csv").GetProperty("encodingSource").GetString() == "override", "csv.encoding utf-16le reads BOM-less UTF-16");
@@ -157,7 +157,9 @@ public static class TabularVerification
                 $"a quote at the start and at the end of an unquoted field is literal text exactly as stored ({d})");
         }
         Refused(tools.Read(Write(files, "afterquote.csv", "a,b\n1,2\n\"abc\"def,3\n"), ranges: [new RangeSelection(null, "A1")]).Result, "invalid_document", "text after a closing quote is refused even for a range before it", "record 3", "field 1", "closing quote");
-        Refused(tools.Inspect(Write(files, "binary.csv", "a,b\n1,2\0x\n")).Result, "invalid_document", "NUL bytes are refused as binary", "NUL");
+        // One NUL in text is padding: dropped and reported, not refused as binary.
+        string oneNul = Write(files, "one-nul.csv", "a,b\n1,2\0x\n");
+        Check(Inspect(oneNul).GetProperty("csv").GetProperty("nulCharacters").GetInt64() == 1 && Values(Rows(oneNul, "A2:B2")[0]).SequenceEqual(["1", "2x"]), "a single NUL inside a field is dropped and reported");
         Refused(tools.Inspect(Write(files, "zip.csv", File.ReadAllBytes(Fixture(files)))).Result, "invalid_document", "a workbook renamed to .csv is refused as binary", "NUL");
 
         // A CSV that Excel-like programs hold open for writing is read from a private copy of its saved version.
@@ -260,10 +262,123 @@ public static class TabularVerification
         Refused(tools.Inspect(Write(files, "wide.csv", new string(',', DelimitedText.MaxColumns) + "\n")).Result, "scan_limit", "more than 16384 fields in a record is refused", "16384");
         Refused(tools.Inspect(Write(files, "long.csv", "a\n" + new string('x', 64001) + "\n")).Result, "item_limit", "a field above 64000 characters is refused", "64000");
 
+        NulPadding(tools, files, semicolon);
         await ProtocolAsync(directory, files, semicolon);
         SoftBudget(tools, files);
         await LargeAsync(directory);
         await IndexedAsync(directory);
+    }
+
+    // Sparse NUL padding is read as if the NULs were not there and reported; NULs in the pattern of
+    // binary data or UTF-16 are refused, wherever in the file they start.
+    static void NulPadding(Tools tools, string files, string clean)
+    {
+        JsonElement Csv(string path, CsvOptions? csv = null) => Items(tools.Inspect(path, csv: csv).Result)[0].GetProperty("csv");
+        JsonElement Rows(string path, string range) => Items(tools.Read(path, ranges: [new RangeSelection(null, range)]).Result);
+        const string N = "\0\0\0";
+
+        // Every position: unquoted and quoted fields, fields of NULs only, around quotes, line breaks and the end.
+        string[] lines =
+        [
+            "Id,Start,Middle,End,Other",
+            $"1,{N}alpha,al{N}pha,alpha{N},x",
+            $"2,\"{N}be,ta\",\"be{N},ta\",\"be,ta{N}\",x",
+            $"3,{N},\"{N}\",,x",
+            $"4,{N}\"q,r\",\"q\"{N},\"a\"\0\"b\",{N}",
+            $"{N}5,\"two{N}\r\0\nlines\",7{N}.5,00{N}1,x{N}",
+            string.Concat(Enumerable.Repeat("filler text ", 12)),
+        ];
+        string text = string.Join("\r\n", lines) + "\r\0\n" + N;
+        string places = Write(files, "nul-places.csv", text);
+        var info = Items(tools.Inspect(places).Result)[0];
+        Check(info.GetProperty("csv").GetProperty("nulCharacters").GetInt64() == text.Count(c => c == '\0') && info.GetProperty("records").GetInt32() == 7, "inspect counts every NUL; NULs in and after the last line break add no record: " + info);
+        var rows = Rows(places, "A1:E7");
+        Check(Values(rows[1]).SequenceEqual(["1", "alpha", "alpha", "alpha", "x"]), "NULs at the start, middle and end of unquoted fields are dropped");
+        Check(Values(rows[2]).SequenceEqual(["2", "be,ta", "be,ta", "be,ta", "x"]), "NULs at the start, middle and end of quoted fields are dropped; the delimiter stays quoted");
+        Check(Values(rows[3]).SequenceEqual(["3", null, null, null, "x"]), "a field of NULs only is blank, quoted or not");
+        Check(Values(rows[4]).SequenceEqual(["4", "q,r", "q", "a\"b", null]), "NULs before, after and between quotes do not change the quoting");
+        Check(Values(rows[5]).SequenceEqual(["5", "two\r\nlines", "7.5", "001", "x"]), "NULs around a quoted line break and at the start and end of a record are dropped");
+        string stripped = Write(files, "nul-stripped.csv", text.Replace("\0", ""));
+        Check(Items(tools.Inspect(stripped).Result)[0].GetProperty("storedCellCount").GetInt64() == info.GetProperty("storedCellCount").GetInt64() && Rows(stripped, "A1:E7").GetRawText() == rows.GetRawText(), "the file reads exactly like the same file without NULs");
+        Refused(tools.Inspect(Write(files, "nul-quote.csv", $"Key,Description\n1,\"x{N}\"y\n")).Result, "invalid_document", "malformed quoting next to NULs keeps its error", "record 2", "field 2", "closing quote");
+        Refused(tools.Inspect(Write(files, "nul-open.csv", $"Key,Description\n1,\"x{N}\n")).Result, "invalid_document", "an open quote after NULs keeps its error", "record 2", "not closed");
+        string sep = Write(files, "nul-sep.csv", $"sep=;\r\nA;B,C\r\n{N}1;2,5\r\n");
+        Check(Csv(sep).GetProperty("delimiterSource").GetString() == "sepLine" && Values(Rows(sep, "A2:B2")[0]).SequenceEqual(["1", "2,5"]), "a sep= line still names the delimiter");
+        string utf16 = Write(files, "nul-utf16.csv", $"Kode;Nama;Kota\r\n001;{N}João;Köln und so weiter\r\n", new UnicodeEncoding(false, true));
+        Check(Csv(utf16).GetProperty("nulCharacters").GetInt64() == 3 && Values(Rows(utf16, "A2:B2")[0]).SequenceEqual(["001", "João"]), "padding in real UTF-16 counts characters, not zero bytes");
+
+        // Every result that dropped NULs says so; results of clean files are unchanged.
+        long? Reported(CallToolResult result) => Page(result).TryGetProperty("metadata", out var m) && m.TryGetProperty("csv", out var c) && c.TryGetProperty("nulCharacters", out var n) ? n.GetInt64() : null;
+        long total = text.Count(c => c == '\0');
+        Check(Reported(tools.Read(places, ranges: [new RangeSelection(null, "A1")]).Result) == total, "read reports the NULs of the file in metadata.csv");
+        var search = tools.Search(places, "alpha", match: "exact").Result;
+        Check(Items(search)[0].GetProperty("matchCount").GetInt32() == 3 && Reported(search) == total, "search matches text next to NULs exactly and reports them");
+        var find = tools.FindRows(places, ["csv"], "Id", "5", ["Middle", "End"]).Result;
+        Check(Items(find)[0].GetProperty("status").GetString() == "unique_key" && Items(find)[1].GetProperty("values").GetProperty("End").GetString() == "001" && Reported(find) == total, "find_rows matches a key next to NULs and reports them");
+        var area = new RangeSelection(null, "A1:E7");
+        var compare = tools.Compare(places, stripped, area, area).Result;
+        Check(Items(compare).GetArrayLength() == 0 && Page(compare).GetProperty("metadata").GetProperty("left").GetProperty("csv").GetProperty("nulCharacters").GetInt64() == total && !Page(compare).GetProperty("metadata").TryGetProperty("right", out _),
+            "compare finds no difference but reports the NULs of the left file");
+        foreach (string path in new[] { clean, stripped })
+            Check(!Csv(path).TryGetProperty("nulCharacters", out _) && !Page(tools.Read(path, ranges: [new RangeSelection(null, "A1")]).Result).GetProperty("metadata").GetProperty("csv").TryGetProperty("nulCharacters", out _), "a file without NULs has no nulCharacters: " + Path.GetFileName(path));
+        Check(!Page(tools.Search(clean, "plain").Result).TryGetProperty("metadata", out _) && !Page(tools.FindRows(clean, ["csv"], "Id", "00123", ["Name"]).Result).TryGetProperty("metadata", out _)
+            && !Page(tools.Compare(clean, clean, new RangeSelection(null, "A1"), new RangeSelection(null, "A1")).Result).TryGetProperty("metadata", out _), "search, find_rows and compare of clean files have no metadata");
+
+        // The first NUL far behind the detection sample; index seeks and pages across padded records.
+        string Record(int i, string pad) => i == 1 ? "Id|Name|City\n" : $"\"r{i}\"|\"{(i > 20000 ? pad : "")}Name {i}\"|Köln {(i > 20000 && i % 3 == 0 ? pad : "")}{i}\n";
+        const int count = 40000;
+        string far = Write(files, "nul-far.csv", string.Concat(Enumerable.Range(1, count).Select(i => Record(i, N))));
+        long expected = Enumerable.Range(20001, count - 20000).Sum(i => i % 3 == 0 ? 6L : 3L);
+        long scans = DelimitedText.Scans;
+        info = Items(tools.Inspect(far).Result)[0];
+        Check(info.GetProperty("csv").GetProperty("nulCharacters").GetInt64() == expected && info.GetProperty("records").GetInt32() == count && info.GetProperty("csv").GetProperty("delimiter").GetString() == "|", $"NULs that start after {File.ReadAllBytes(far).AsSpan().IndexOf((byte)0)} bytes are read and counted: " + info);
+        string?[] Expected(int i) => i == 1 ? ["Id", "Name", "City"] : ["r" + i, "Name " + i, "Köln " + i];
+        foreach (var (from, to) in new[] { (1, 3), (19998, 20005), (20479, 20483), (30719, 30723), (39998, 40000) })
+        {
+            rows = Rows(far, $"A{from}:C{to}");
+            Check(rows.GetArrayLength() == to - from + 1 && Enumerable.Range(from, to - from + 1).All(i => rows[i - from].GetProperty("row").GetInt32() == i && Values(rows[i - from]).SequenceEqual(Expected(i))), $"rows {from}..{to} seek correctly past NULs");
+        }
+        string? next = null;
+        int row = 19990;
+        do
+        {
+            var page = Page(tools.Read(far, ranges: [new RangeSelection(null, "A19990:C20509")], pageSize: 100, continuation: next).Result);
+            foreach (var item in page.GetProperty("items").EnumerateArray())
+            {
+                if (item.GetProperty("row").GetInt32() != row || !Values(item).SequenceEqual(Expected(row))) Check(false, "paged row " + row);
+                row++;
+            }
+            next = page.GetProperty("pagination").GetProperty("hasMore").GetBoolean() ? page.GetProperty("pagination").GetProperty("next").GetString() : null;
+        } while (next is not null);
+        Check(row == 20510 && DelimitedText.Scans == scans + 1, "pages across padded records return every row once, from one scan");
+        Check(Items(tools.FindRows(far, ["csv"], "Name", "Name 39999", ["Id"]).Result)[1].GetProperty("row").GetInt32() == 39999, "find_rows matches a padded key far in the file");
+
+        // The windows of the check: a NUL-padded tail of a long file is measured against a full window.
+        string line = "abcdefg,hi\n";
+        string longText = string.Concat(Enumerable.Repeat(line, 65536 / line.Length + 1));
+        Check(Csv(Write(files, "nul-tail.csv", longText + "x," + new string('\0', 60) + "\n")).GetProperty("nulCharacters").GetInt64() == 60, "NULs in a short last window do not refuse a long file");
+        string strays = string.Concat(Enumerable.Range(0, 4000).Select(i => i % 100 == 0 ? "ab\u001acd,\0x\n" : line));
+        Check(Csv(Write(files, "nul-strays.csv", strays)).GetProperty("nulCharacters").GetInt64() == 40, "a few other control characters next to sparse NULs do not refuse the file");
+
+        // Refused: dense NULs, UTF-16 without a byte order mark in several scripts, binary data; also when they start late.
+        Refused(tools.Inspect(Write(files, "nul-dense.csv", string.Concat(Enumerable.Repeat("ab,\0\0\0\n", 100)))).Result, "invalid_document", "NULs in more than a quarter of the text are refused", "NUL", "25%", "utf-16le");
+        foreach (var (name, words) in new[] { ("latin", "Name,City\r\nZoë,Köln\r\n"), ("cyrillic", "Город,Улица\r\nМосква,Тверская\r\n"), ("chinese", "城市名称和地址信息,客户的完整姓名\r\n上海市浦东新区世纪大道,张伟明先生\r\n") })
+            foreach (bool big in new[] { false, true })
+            {
+                string bare = Write(files, $"nul-{name}-{(big ? "be" : "le")}.csv", string.Concat(Enumerable.Repeat(words, 50)), new UnicodeEncoding(big, false));
+                Refused(tools.Read(bare, ranges: [new RangeSelection(null, "A1")]).Result, "invalid_document", $"UTF-16 {(big ? "BE" : "LE")} without a byte order mark is refused ({name})", "NUL", "utf-16le", "utf-16be");
+                Check(!Csv(bare, new CsvOptions { Encoding = big ? "utf-16be" : "utf-16le" }).TryGetProperty("nulCharacters", out _), $"and is read with csv.encoding, without NULs ({name})");
+            }
+        byte[] random = new byte[200000];
+        new Random(7).NextBytes(random);
+        string lateBinary = Write(files, "nul-late-binary.csv", [.. Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(longText, 4))), .. random]);
+        foreach (var result in new[] { tools.Inspect(lateBinary).Result, tools.Read(lateBinary, ranges: [new RangeSelection(null, "A1")]).Result, tools.Search(lateBinary, "abc").Result, tools.FindRows(lateBinary, ["csv"], "hi", "hi", ["hi"], headerRow: 1).Result })
+            Refused(result, "invalid_document", "binary data after 260 KB of text is refused by every tool", "NUL", "control characters");
+        string stored = Path.Combine(files, "nul-stored-zip.csv");
+        using (var zip = ZipFile.Open(stored, ZipArchiveMode.Create))
+        using (var writer = new StreamWriter(zip.CreateEntry("[Content_Types].xml", CompressionLevel.NoCompression).Open()))
+            writer.Write(string.Concat(Enumerable.Repeat("<Default Extension='xml' ContentType='application/xml'/>\n", 3000)));
+        Refused(tools.Inspect(stored).Result, "invalid_document", "an uncompressed ZIP package is refused by its signature", "ZIP", "text .csv");
     }
 
     // One record of the indexed fixture: an Id, then nine short fields. Every 97th record and the
