@@ -258,6 +258,7 @@ public static class HtmlVerification
         // Workbook-only arguments and tools are refused with an explanation.
         Refused(await tools.Read(xls, ranges: [new("Sheet1", "A1:B2")]), "invalid_input", "ranges on HTML saved as .xls", "ranges", "HTML document (.xls)", "startBlock");
         Refused(await tools.Read(xls, sheet: "Sheet1", part: "comments"), "invalid_input", "sheet on HTML saved as .xls", "sheet", "HTML");
+        Refused(await tools.Read(xls, sheet: "Sheet1"), "invalid_input", "a top-level sheet on HTML saved as .xls", "sheet", "HTML document (.xls)", "startBlock");
         Refused(await tools.Inspect(xls, detail: "structures"), "invalid_input", "detail=structures on HTML", "detail", "read as a document");
         Refused(await tools.Search(xls, "Apple", sheets: ["Sheet1"]), "invalid_input", "search sheets on HTML", "sheets", "HTML");
         Refused(await tools.FindRows(xls, ["Sheet1"], "Name", "x", ["Value"]), "invalid_input", "find_rows on HTML saved as .xls", "workbooks only", "HTML document (.xls)", "search");

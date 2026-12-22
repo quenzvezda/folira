@@ -54,6 +54,22 @@ public partial class Tools
         csv?.Validate();
     }
 
+    // Top-level sheet of a workbook read: the worksheet of every range that names none, as a new
+    // array so the caller's stays as it was. It runs before the query digest is computed, so a
+    // continuation is bound to the worksheets read, not to where they were named.
+    static RangeSelection[] WithDefaultSheet(RangeSelection[]? ranges, string sheet)
+    {
+        static string Clip(string text) => text.Length > 64 ? text[..64] + "..." : text;
+        if (ranges is null or { Length: 0 })
+            throw new InputException($"ranges is required with sheet \"{Clip(sheet)}\": sheet names the worksheet, ranges its cells.",
+                $"Keep sheet \"{Clip(sheet)}\" and add for example ranges:[{{range:\"A1:D60\"}}]; inspect gives the stored cell area of each worksheet.");
+        for (int i = 0; i < ranges.Length; i++)
+            if (ranges[i]?.Sheet is { } named && named != sheet)
+                throw new InputException($"sheet \"{Clip(sheet)}\" and ranges[{i}].sheet \"{Clip(named)}\" name different worksheets.",
+                    "Omit the top-level sheet and name the worksheet in each range; the top-level sheet is only the default for ranges without one.");
+        return ranges.Select(r => r is null ? r! : r with { Sheet = sheet }).ToArray();
+    }
+
     [McpServerTool(Name = "inspect", Title = "Inspect workbook or document",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [McpMeta("anthropic/alwaysLoad", true)]
@@ -118,7 +134,7 @@ public partial class Tools
                 }
                 if (part != "body")
                     throw new InputException($"part={part} does not apply to {target}.", "Workbooks have part=body (ranges) and part=comments.");
-                ReadFormats.Refuse(target + " with part=body", "Name the worksheet inside each range; sheet is for part=comments.", ("sheet", sheet is not null));
+                if (sheet is not null) ranges = WithDefaultSheet(ranges, sheet);
                 if (ranges is null)
                     throw new InputException("ranges is required to read a workbook: 1-8 {sheet, range} selections.", "Locate data with inspect, find_rows or search, then pass its ranges.");
                 return () => ReadRanges(path, ranges, pageSize, continuation, expectedRevision, cancellationToken, format, skipBlanks, maxPageBytes ?? 20000, csv);

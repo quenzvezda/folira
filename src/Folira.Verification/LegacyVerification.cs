@@ -179,6 +179,13 @@ public static class LegacyVerification
         Check(!Data(await tools.Inspect(plainXlsm)).GetProperty("source").TryGetProperty("macros", out _), ".xlsm without a VBA part reports no macros");
         RangeSelection[] all = [new("Data", "A1:C3")];
         Check(Items(await tools.Read(xlsm, ranges: all)).ToString() == Items(await tools.Read(book, ranges: all)).ToString(), ".xlsm ranges read exactly like the .xlsx they came from");
+        RangeSelection[] unnamed = [new(null, "A1:C3")];
+        Check(Items(await tools.Read(xlsm, ranges: unnamed, sheet: "Data")).ToString() == Items(await tools.Read(book, ranges: all)).ToString(), ".xlsm ranges accept a top-level sheet");
+        string csv = Path.Combine(files, "sheet.csv");
+        File.WriteAllText(csv, "Key,Amount\nITEM-001,1\n");
+        Check(Items(await tools.Read(csv, ranges: [new(null, "A1:B2")], sheet: "csv")).ToString() == Items(await tools.Read(csv, ranges: [new("csv", "A1:B2")])).ToString(), "CSV ranges accept the top-level sheet csv");
+        Refused(await tools.Read(csv, ranges: [new(null, "A1")], sheet: "Sheet1"), "sheet_not_found", "another top-level sheet of a CSV file is refused naming csv", "csv");
+        Refused(await tools.Read(csv, sheet: "csv"), "invalid_input", "a top-level sheet of a CSV file still needs ranges", "ranges is required");
         Check(!Data(await tools.Read(xlsm, ranges: all)).GetProperty("source").TryGetProperty("macros", out _), "macros are reported by inspect only");
         Check(Items(await tools.FindRows(xlsm, ["Data"], "Key", "ITEM-002", ["Amount"])).ToString().Contains("unique_key", StringComparison.Ordinal), "find_rows reads .xlsm");
         Check(Data(await tools.Search(xlsm, "ITEM")).GetProperty("result").GetProperty("items").GetArrayLength() > 0, "search reads .xlsm");
@@ -225,6 +232,7 @@ public static class LegacyVerification
             var renamedRead = Data(await tools.Read(renamed, ranges: renamedRange));
             Check(renamedRead.GetProperty("source").GetProperty("contentFormat").GetString() == "xlsx" && renamedRead.GetProperty("result").GetProperty("items").ToString() == Data(await tools.Read(book, ranges: renamedRange)).GetProperty("result").GetProperty("items").ToString(),
                 ".xlsx renamed to .xls is read directly (contentFormat xlsx)");
+            Check(Items(await tools.Read(renamed, ranges: [new(null, "A1:B3")], sheet: "Data")).ToString() == renamedRead.GetProperty("result").GetProperty("items").ToString(), ".xls ranges accept a top-level sheet");
             string fakeXlsb = Path.Combine(files, "renamed.xlsb");
             File.Copy(book, fakeXlsb);
             Check(Data(await tools.Inspect(fakeXlsb)).GetProperty("source").GetProperty("contentFormat").GetString() == "xlsx", ".xlsx renamed to .xlsb is read directly (contentFormat xlsx)");
@@ -255,6 +263,7 @@ public static class LegacyVerification
             Refused(await tools.Inspect(filePass), "backend_unavailable", "FILEPASS alone is left to Excel (default-password workbooks open without a prompt)");
             // Arguments and revisions are checked before any conversion.
             Refused(await tools.Read(xls, startBlock: 2), "invalid_input", "an argument of the other file type is refused before conversion", "startBlock");
+            Refused(await tools.Read(xls, ranges: [new("Other", "A1")], sheet: "Data"), "invalid_input", "a top-level sheet that contradicts a range is refused before conversion", "different worksheets");
             Refused(await tools.Inspect(xls, expectedRevision: "sha256:stale"), "stale_revision", "expectedRevision is checked against the original before conversion");
             Refused(await tools.FindRows(plainDoc, ["Data"], "Key", "x", ["A"]), "invalid_input", "find_rows refuses a .doc before conversion", "workbooks only");
             Check(Revision(xls) == "sha256:" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(xls))).ToLowerInvariant(), "refusals leave the sources unchanged");
@@ -296,6 +305,7 @@ public static class LegacyVerification
         Check(first.GetProperty("result").GetProperty("items").EnumerateArray().Select(i => i.GetProperty("sheet").GetString()).SequenceEqual(["Data", "Notes"]), "converted .xls lists both worksheets");
         Check(cachedMs < firstMs && cachedMs < 3000, "a cached read does not start Office again");
         Check(cached.GetProperty("result").GetProperty("items").ToString() == Items(await tools.Read(book, ranges: all)).ToString(), ".xls values, dates and formula results equal the .xlsx they were saved from: " + cached.GetProperty("result").GetProperty("items"));
+        Check(Items(await tools.Read(xls, ranges: [new(null, "A1:C3")], sheet: "Data")).ToString() == cached.GetProperty("result").GetProperty("items").ToString(), "converted .xls ranges accept a top-level sheet");
         Check(Items(await tools.Compare(xls, book, new("Data", "A1:C3"), new("Data", "A1:C3"))).GetArrayLength() == 0, "compare .xls with .xlsx (value mode) finds no differences");
         var formula = Items(await tools.Read(xls, ranges: [new("Data", "D2:D3")]))[0].ToString();
         Check(formula.Contains("25", StringComparison.Ordinal) && formula.Contains("B2*2", StringComparison.Ordinal), "the .xls formula and its stored result survive the conversion: " + formula);

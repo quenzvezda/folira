@@ -7,8 +7,8 @@ using System.Xml.Linq;
 namespace Folira;
 
 // One {sheet, range} selection. sheet may be omitted (null) when the workbook has exactly one
-// worksheet. JSON binds through the parameterless constructor, so the input schema requires
-// range only.
+// worksheet, or in read when its top-level sheet names the default. JSON binds through the
+// parameterless constructor, so the input schema requires range only.
 public record RangeSelection
 {
     [JsonConstructor]

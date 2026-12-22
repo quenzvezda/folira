@@ -54,6 +54,7 @@ public static partial class ReadingVerification
         Refused(await Call("read", ("path", x), ("part", "comments"), ("sheet", "Data"), ("skipBlanks", true)), "read skipBlanks with workbook comments", "skipBlanks", "part=comments");
         Refused(await Call("read", ("path", x)), "read of a workbook without ranges", "ranges");
         Refused(await Call("read", ("path", x), ("ranges", new[] { new { range = "A1" } })), "a range without sheet in a workbook with several worksheets", "sheet", "worksheets");
+        await DefaultSheetAsync(Call, x, w);
 
         // A single-worksheet workbook lets a selection omit its sheet.
         string single = Path.Combine(directory, "single-sheet");
@@ -62,6 +63,10 @@ public static partial class ReadingVerification
         var implicitSheet = await Call("read", ("path", book), ("ranges", new[] { new { range = "A2" } }));
         Check(Items(implicitSheet)[0].GetRawText().Contains("ITEM-000001") && Result(implicitSheet).GetProperty("result").GetProperty("metadata").GetRawText().Contains("sheet1.xml"),
             "a range without sheet reads the only worksheet");
+        Check(Items(await Call("read", ("path", book), ("sheet", "Data"), ("ranges", new[] { new { range = "A2" } }))).GetRawText() == Items(implicitSheet).GetRawText(), "a top-level sheet may name the only worksheet");
+        var onlyRows = new[] { new { range = "A1:A3" } };
+        string onlyNext = Result(await Call("read", ("path", book), ("sheet", "Data"), ("ranges", onlyRows), ("pageSize", 1))).GetProperty("result").GetProperty("pagination").Next()!;
+        Check(Refusal(await Call("read", ("path", book), ("ranges", onlyRows), ("pageSize", 1), ("continuation", onlyNext))).Code == "invalid_cursor", "a continuation does not accept dropping the sheet name, even with one worksheet");
         Check(Items(await Call("read", ("path", book), ("part", "comments"))).GetArrayLength() == 0, "workbook comments without sheet read the only worksheet");
         Check(Items(await Call("compare", ("leftPath", book), ("rightPath", book), ("left", new { range = "A1:B3" }), ("right", new { range = "A1:B3" }))).GetArrayLength() == 0, "compare accepts ranges without sheet in single-sheet workbooks");
 
@@ -94,6 +99,64 @@ public static partial class ReadingVerification
         string text = Path.Combine(directory, "notes.txt");
         File.WriteAllText(text, "synthetic");
         Check(Refusal(await Call("read", ("path", text))).Code == "unsupported_format", "read refuses an unsupported file type with unsupported_format");
+    }
+
+    // read with a top-level sheet: the worksheet of every range that names none. The workbook has
+    // several worksheets, so a range without any sheet is refused.
+    static async Task DefaultSheetAsync(Func<string, (string Key, object? Value)[], Task<CallToolResult>> call, string x, string w)
+    {
+        Task<CallToolResult> Read(params (string Key, object? Value)[] arguments) => call("read", [("path", x), .. arguments]);
+        static string Body(CallToolResult result) => Result(result).GetProperty("result").GetRawText();
+        object[] named = [new { sheet = "Data", range = "A1:B2" }, new { sheet = "Data", range = "A3:C3" }];
+        object[] unnamed = [new { range = "A1:B2" }, new { range = "A3:C3" }];
+        object[] mixed = [new { sheet = "Data", range = "A1:B2" }, new { range = "A3:C3" }];
+        foreach (string format in new[] { "table", "compact", "detailed" })
+        {
+            string expected = Body(await Read(("ranges", named), ("format", format)));
+            Check(Body(await Read(("sheet", "Data"), ("ranges", unnamed), ("format", format))) == expected, $"a top-level sheet is the worksheet of ranges that name none ({format})");
+            Check(Body(await Read(("sheet", "Data"), ("ranges", named), ("format", format))) == expected, $"a top-level sheet may repeat the worksheet of the ranges ({format})");
+            Check(Body(await Read(("sheet", "Data"), ("ranges", mixed), ("format", format))) == expected, $"a top-level sheet completes only the ranges that need it ({format})");
+        }
+        Check(Body(await Read(("sheet", "Shifted"), ("ranges", new[] { new { range = "B4:D5" } }))) == Body(await Read(("ranges", new[] { new { sheet = "Shifted", range = "B4:D5" } }))), "a top-level sheet reads a worksheet other than the first");
+
+        // Two different worksheets are refused, never chosen between; names are case-sensitive.
+        Refused(await Read(("sheet", "Data"), ("ranges", new object[] { new { range = "A1" }, new { sheet = "Shifted", range = "B4" } })), "a range of another worksheet than the top-level sheet", "\"Data\"", "ranges[1].sheet \"Shifted\"");
+        Refused(await Read(("sheet", "data"), ("ranges", new[] { new { sheet = "Data", range = "A1" } })), "a top-level sheet that differs in case from the range", "\"data\"", "\"Data\"");
+        Check(Action(await Read(("sheet", "Data"), ("ranges", new[] { new { sheet = "Shifted", range = "B4" } }))).Contains("Omit the top-level sheet", StringComparison.Ordinal), "the refusal of two worksheets says how to fix it");
+
+        // No implicit whole-sheet read.
+        foreach (var (without, label) in new[] { (await Read(("sheet", "Data")), "no ranges"), (await Read(("sheet", "Data"), ("ranges", Array.Empty<object>())), "empty ranges") })
+        {
+            Refused(without, $"a top-level sheet with {label}", "ranges is required", "\"Data\"");
+            Check(Action(without) is var action && action.Contains("sheet \"Data\"", StringComparison.Ordinal) && action.Contains("ranges:[{range:\"A1:D60\"}]", StringComparison.Ordinal) && action.Contains("inspect", StringComparison.Ordinal), $"a top-level sheet with {label} gets an example and the inspect hint: {action}");
+        }
+        var missing = Refusal(await Read(("sheet", "Sheet1"), ("ranges", new[] { new { range = "A1" } })));
+        Check(missing.Code == "sheet_not_found" && missing.Message.Contains("\"Sheet1\"", StringComparison.Ordinal) && missing.Message.Contains("\"Data\"", StringComparison.Ordinal), "an unknown top-level sheet is sheet_not_found listing the worksheets: " + missing.Message);
+
+        // A continuation is bound to the resulting ranges, wherever the worksheet was named.
+        var first = Result(await Read(("sheet", "Data"), ("ranges", unnamed), ("pageSize", 1))).GetProperty("result").GetProperty("pagination");
+        string next = first.Next()!;
+        string second = Body(await Read(("sheet", "Data"), ("ranges", unnamed), ("pageSize", 1), ("continuation", next)));
+        Check(second.Contains("\"offset\":1", StringComparison.Ordinal), "a read with a top-level sheet continues with the same arguments");
+        Check(Body(await Read(("ranges", named), ("pageSize", 1), ("continuation", next))) == second && Body(await Read(("sheet", "Data"), ("ranges", mixed), ("pageSize", 1), ("continuation", next))) == second, "the continuation accepts the same worksheet named in the ranges or in both places");
+        Check(Refusal(await Read(("sheet", "Shifted"), ("ranges", unnamed), ("pageSize", 1), ("continuation", next))).Code == "invalid_cursor", "the continuation refuses another top-level sheet");
+        Check(Refusal(await Read(("ranges", unnamed), ("pageSize", 1), ("continuation", next))).Code is "invalid_cursor" or "invalid_input", "the continuation refuses ranges without any sheet");
+
+        // The caller's array and selections stay as they were.
+        using var tools = new Tools(new FilePolicy([Path.GetDirectoryName(x)!]));
+        RangeSelection only = new(null, "A1:B2");
+        RangeSelection[] own = [only];
+        Check(Items(await tools.Read(x, ranges: own, sheet: "Data")).GetArrayLength() == 2 && ReferenceEquals(own[0], only) && only.Sheet is null, "a top-level sheet does not change the caller's ranges");
+
+        // sheet still selects the worksheet of part=comments, which takes no ranges, and does not apply to Word.
+        Refused(await Read(("part", "comments"), ("sheet", "Data"), ("ranges", unnamed)), "read ranges with workbook comments", "ranges", "part=comments");
+        Refused(await call("read", [("path", w), ("sheet", "Data")]), "read sheet on a Word document", "sheet", "Word document (.docx)");
+    }
+
+    static string Action(CallToolResult result)
+    {
+        using var doc = JsonDocument.Parse(result.Content.OfType<TextContentBlock>().First().Text);
+        return doc.RootElement.GetProperty("error").GetProperty("action").GetString() ?? "";
     }
 
     // serve --toolsets: only enabled tools are listed and callable, the instructions name no
