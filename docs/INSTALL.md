@@ -1,6 +1,6 @@
 # Portable Windows installation
 
-The portable ZIP is the evaluation package for the unsigned `0.1.0-preview.10` preview. The build targets Windows x64 with a Windows API minimum of build 19041. The ZIP bundles the .NET runtime. Desktop Excel or Word must be installed and licensed separately for native operations. The optional desktop companion and the [Windows installer](#windows-installer) are in development. [Validation and release status](VALIDATION.md)
+The portable ZIP is the evaluation package for the unsigned `0.1.0-preview.11` preview. The build targets Windows x64 with a Windows API minimum of build 19041. The ZIP bundles the .NET runtime. Desktop Excel or Word must be installed and licensed separately for native operations. The optional desktop companion and the [Windows installer](#windows-installer) are in development. [Validation and release status](VALIDATION.md)
 
 Released versions are on the repository's [GitHub Releases](https://github.com/quenzvezda/folira/releases) page. Each release holds the ZIP, the [Windows installer](#windows-installer) and a `.sha256` for each, built by CI from the files that passed the direct-only checks on a hosted runner without Office checks; its notes state what CI did not verify. To build the ZIP or the installer from source, follow the [build instructions](../CONTRIBUTING.md).
 
@@ -11,10 +11,10 @@ Copy the ZIP and its adjacent `.sha256` from a trusted source. SHA256 detects ch
 Built-in Windows PowerShell supports the basic portable workflow:
 
 ```powershell
-$zip = 'C:\Downloads\folira-0.1.0-preview.10-win-x64.zip'
+$zip = 'C:\Downloads\folira-0.1.0-preview.11-win-x64.zip'
 $expected = (Get-Content ($zip + '.sha256')).Split(' ')[0]
 if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
-$install = 'C:\Tools\Folira\0.1.0-preview.10'
+$install = 'C:\Tools\Folira\0.1.0-preview.11'
 if (Test-Path $install) { throw 'Choose a fresh destination' }
 Expand-Archive -LiteralPath $zip -DestinationPath $install
 & "$install\folira.exe" version
@@ -28,7 +28,7 @@ No installer, administrator rights, global PATH change, registry change or persi
 Create an ordinary local working directory and grant only the document folders needed by that client:
 
 ```powershell
-& 'C:\Tools\Folira\0.1.0-preview.10\folira.exe' config --root 'D:\Documents\Working'
+& 'C:\Tools\Folira\0.1.0-preview.11\folira.exe' config --root 'D:\Documents\Working'
 ```
 
 This prints a neutral JSON launch descriptor (`command`, `args`, `transport`) and changes no client settings; `folira.exe client-registration register --client claude|codex|antigravity|claude-desktop` writes such an entry into a client's user-scope configuration ([client registration](ACCESS.md#client-registration-command)). The command is the absolute `folira.exe` path and arguments are `serve`, `--root`, the absolute existing directory. Pass a separate argument for every value; avoid wrapping the command plus arguments into one shell string. `serve --root` is repeatable; `FOLIRA_ROOTS` with semicolon-separated paths is an alternative. Default serve uses local access; explicit restricted mode without allow entries fails closed. Root access includes files returned to your client/model provider, and should be restricted accordingly.
@@ -40,7 +40,7 @@ Use the exact product-specific configuration and approval settings documented fo
 ## Diagnostics
 
 ```powershell
-& 'C:\Tools\Folira\0.1.0-preview.10\folira.exe' doctor --report 'D:\Documents\folira-diagnostics.json'
+& 'C:\Tools\Folira\0.1.0-preview.11\folira.exe' doctor --report 'D:\Documents\folira-diagnostics.json'
 ```
 
 The destination must be a new absolute path with an existing parent; no file is overwritten. Exported reports omit installation paths and document contents. Review any report before sharing. It contains version, OS/architecture, memory counters, backend registration/test states and known limits. A standalone doctor describes its own process; call MCP `capabilities` to inspect a running server's caches. Test mode intentionally activates Office only when `--test-office` is present. Failed Office startup, busy/modal behavior or uncertain ownership may quarantine the native lane; inspect errors and preserve retained stages until real completion is known. Never terminate all Excel/Word processes as recovery.
@@ -62,7 +62,7 @@ Use [the access/registration guide](ACCESS.md) for user-scope Claude Code instal
 **Partly validated.** `Folira-Setup-<version>-win-x64.exe` is published with each [GitHub release](https://github.com/quenzvezda/folira/releases). CI builds it with `scripts/build-installer.ps1` from the same verified build as the release's ZIP and runs Folira Setup's self-test against the staged files, but does not run the installer; it can also be built locally ([build instructions](../CONTRIBUTING.md#windows-installer)). The per-user mode was piloted on one Windows 11 host (install, registration from Setup and from Folira Setup, upgrade while clients ran the older engine, removal of the older folder, uninstall while clients ran the engine, and the sign-in cleanup); see [validation](VALIDATION.md). The all-users mode has not been run, so what this section says about it is the designed behavior only. The setup file is unsigned, so Windows SmartScreen may warn about an unknown publisher; compare it with its `.sha256` first, as for the ZIP:
 
 ```powershell
-$setup = 'C:\Downloads\Folira-Setup-0.1.0-preview.10-win-x64.exe'
+$setup = 'C:\Downloads\Folira-Setup-0.1.0-preview.11-win-x64.exe'
 $expected = (Get-Content ($setup + '.sha256')).Split(' ')[0]
 if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
 ```
