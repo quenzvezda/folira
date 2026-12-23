@@ -76,11 +76,13 @@ public sealed partial class WorkbookReader
                 int?[]? formats = null;
                 Dictionary<string, object?>? notes = null;
                 bool any = false;
+                var fills = new List<(int, string?)>();
                 for (int col = rect.C1; col <= rect.C2; col++)
                 {
                     string letter = Column(col);
                     if (!selected.TryGetValue((s.Sheet!, letter + row), out var cell)) continue;
                     int k = col - rect.C1;
+                    if (cell.FillColor is not null) fills.Add((col, cell.FillColor));
                     if (cell.ValueType != "blank" || cell.FormulaType is not null) any = true;
                     var (value, exact) = TableValue(cell);
                     values[k] = value;
@@ -91,6 +93,8 @@ public sealed partial class WorkbookReader
                 }
                 if (skipBlanks && !any) continue;
                 var item = new Dictionary<string, object?> { ["selection"] = i, ["row"] = row, ["values"] = values };
+                if (IsHidden(s.Sheet!, row)) item["hidden"] = true;
+                if (FillRuns(fills) is { } colors) item["fills"] = colors;
                 if (formats is not null) item["formats"] = formats;
                 if (notes is not null) item["notes"] = notes;
                 yield return item;
@@ -102,17 +106,24 @@ public sealed partial class WorkbookReader
     // typed values (as in read table) by the requested header and keeps a sparse note
     // for formulas, values that are not the exact stored value, and numbers whose format was
     // interpreted or could not be, so a date serial is never mistaken for a plain number.
-    object LookupRow(string sheet, int row, List<StoredCell> cells, IEnumerable<(string Header, int Column)> columns, string format)
+    // fillColor: the fill the row was found by, whose cells may be outside the requested columns.
+    object LookupRow(string sheet, int row, List<StoredCell> cells, IEnumerable<(string Header, int Column)> columns, string format, string? fillColor = null)
     {
         StoredCell CellAt(int column) => cells.SingleOrDefault(c => Address(c.Address).Col == column) ?? Blank(Column(column) + row);
+        void AddAppearance(Dictionary<string, object?> found)
+        {
+            if (IsHidden(sheet, row)) found["hidden"] = true;
+            if (fillColor is not null)
+                found["fillCells"] = FillAreas(cells, fillColor, row);
+        }
         if (format != "table")
-            return new
-            {
-                sheet,
-                row,
-                locator = Sheet(sheet).Part + "#row:" + row,
-                values = columns.Select(c => { var cell = CellAt(c.Column); return new { header = c.Header, cell = format == "compact" ? (object)CompactCell(cell) : cell }; }).ToArray()
-            };
+        {
+            var full = new Dictionary<string, object?> { ["sheet"] = sheet, ["row"] = row, ["locator"] = Sheet(sheet).Part + "#row:" + row };
+            AddAppearance(full);
+            full["values"] = columns.Select(c => { var cell = CellAt(c.Column); return new { header = c.Header, cell = format == "compact" ? (object)CompactCell(cell) : cell }; }).ToArray();
+            return full;
+        }
+        Dictionary<string, string>? fills = null;
         var values = new Dictionary<string, object?>(StringComparer.Ordinal);
         Dictionary<string, object?>? notes = null;
         foreach (var (header, column) in columns)
@@ -120,6 +131,7 @@ public sealed partial class WorkbookReader
             var cell = CellAt(column);
             var (value, exact) = TableValue(cell);
             values[header] = value;
+            if (cell.FillColor is not (null or White)) (fills ??= new(StringComparer.Ordinal))[header] = cell.FillColor;
             var note = TableNote(cell, exact);
             if (cell.ValueType == "number" && cell.InterpretationStatus is not (null or DefaultStatus))
             {
@@ -131,8 +143,20 @@ public sealed partial class WorkbookReader
                 (notes ??= new(StringComparer.Ordinal))[header] = note;
         }
         var item = new Dictionary<string, object?> { ["sheet"] = sheet, ["row"] = row, ["values"] = values };
+        AddAppearance(item);
+        if (fills is not null) item["fills"] = fills;
         if (notes is not null) item["notes"] = notes;
         return item;
+    }
+
+    // The cells of a row with one fill, neighbours as a range: ["A7","L7:M7"].
+    string[] FillAreas(List<StoredCell> cells, string color, int row)
+    {
+        var areas = new List<(int First, int Last)>();
+        foreach (int column in cells.Where(c => c.FillColor == color).Select(c => Address(c.Address).Col))
+            if (areas.Count > 0 && areas[^1].Last + 1 == column) areas[^1] = (areas[^1].First, column);
+            else areas.Add((column, column));
+        return areas.Select(a => Column(a.First) + row + (a.First == a.Last ? "" : ":" + Column(a.Last) + row)).ToArray();
     }
 
     // exact: the value shown is the stored value itself (not an interpretation or a fallback).

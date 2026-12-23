@@ -57,6 +57,7 @@ public sealed partial class WorkbookReader
             };
             if (declared is not null) item["declaredDimension"] = declared;
             if (Date1904) item["dateSystem"] = "1904";
+            if (hiddenRows.TryGetValue(sheet.Name, out var hidden)) item["hiddenRows"] = hidden.Count;
             if (pictures > 0) item["imageCells"] = pictures;
             if (structures.Contains("drawing") && FloatingImages(sheet).Count is > 0 and var floating) item["floatingImages"] = floating;
             if (structures.Count > 0) item["presentStructuresOutsideCellValueScope"] = structures.Order().ToArray();

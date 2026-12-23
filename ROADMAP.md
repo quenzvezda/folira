@@ -22,6 +22,8 @@ This roadmap defines the intended first release and the evidence required to shi
 
 **Update 2026-12-23** · Pictures in workbooks are readable. A picture placed in a cell, which is stored as `#VALUE!`, is shown as an image by `read` and `find_rows`; `inspect` counts and lists pictures in cells and floating ones, and the new `read_workbook_image` returns the original PNG or JPEG. `render_range` and `export_pdf` accept workbooks that link to other workbooks: the private snapshot is detached from every link target and shows the last saved values. See [images in workbooks](docs/TOOLS.md#images-in-workbooks).
 
+**Update 2026-12-23** · Two reads that could mislead are closed. Fill colours and hidden rows are part of `read`, `search`, `inspect` and `find_rows`, and `find_rows` can select by them (`fillColor`, `visibleOnly`, `key: null`); theme tints give exactly the colour Excel reports. A Word document whose text is an embedded HTML page or Word document (`altChunk`), as web applications export letters, is read, searched, outlined and exported like ordinary blocks. See [fills and hidden rows](docs/TOOLS.md#fills-and-hidden-rows) and [imported content](docs/TOOLS.md#imported-content-in-word-documents).
+
 ## Product direction
 
 Provide local document tools that agents can call without generating one-off scripts for routine Office work. Prioritize reliable results, explicit document semantics, bounded resource use, and reviewable changes.

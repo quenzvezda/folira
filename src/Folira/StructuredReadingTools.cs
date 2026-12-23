@@ -23,15 +23,17 @@ public partial class Tools
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [McpMeta("anthropic/alwaysLoad", true)]
     [Description("Find workbook rows by key across 1-16 sheets, returning named header columns; header rows may "
-        + "differ per sheet. HTML tables: sheets table1, .... Use it when you know the key column, else "
-        + "search. Matching is exact on stored values; keyType=date, headerMatch, keyMatch and filters "
-        + "loosen it. Missing or ambiguous headers and duplicate keys are reported.")]
-    public Task<CallToolResult> FindRows(string path, string[] sheets, string keyHeader, string key, string[] columns, int? headerRow = null, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default,
+        + "differ per sheet. Use it when you know the key column, else search. Exact on stored values; "
+        + "keyType=date, headerMatch, keyMatch loosen it, filters narrow it. key null: any row, e.g. "
+        + "with fillColor. Missing/ambiguous headers and duplicate keys are reported.")]
+    public Task<CallToolResult> FindRows(string path, string[] sheets, string keyHeader, string? key, string[] columns, int? headerRow = null, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default,
         [AllowedValues("stored", "date")] string keyType = "stored",
         [RangeFormats] string format = "table",
         [HeaderModes] string headerMatch = "exact",
         [ValueModes] string keyMatch = "exact",
         ColumnFilter[]? filters = null,
+        [Description("Rows with a cell of this RGB fill in any column, e.g. FFFF00.")] string? fillColor = null,
+        [Description("Leave out rows hidden by a filter or by hand.")] bool visibleOnly = false,
         CsvOptions? csv = null,
         IProgress<ProgressNotificationValue>? progress = null)
         => RouteAsync(progress, cancellationToken, [(path, expectedRevision)], () =>
@@ -40,7 +42,10 @@ public partial class Tools
             string target = IsHtml(path) ? ReadFormats.HtmlTables(path) : ReadFormats.Describe(ReadFormat.Workbook, path);
             CheckCsv(path, target, csv);
             if (ReadFormats.IsDelimited(path) || IsHtml(path))
+            {
                 ReadFormats.Refuse(target + ": its values are text, never dates", "Match the stored text with keyType=stored.", ("keyType=date", keyType == "date"));
+                ReadFormats.Refuse(target + ": its rows have no fills and are never hidden", "Omit fillColor and visibleOnly; filter on values with filters.", ("fillColor", fillColor is not null), ("visibleOnly", visibleOnly));
+            }
             return () => ReadPage(path, expectedRevision, continuation, pageSize, new
             {
                 operation = "find",
@@ -54,8 +59,10 @@ public partial class Tools
                 headerMatch,
                 keyMatch,
                 filters,
+                fillColor,
+                visibleOnly,
                 csv
-            }, cancellationToken, p => WorkbookItems(p, csv, cancellationToken, w => IsExactLookup(headerMatch, keyMatch, filters) ? w.Find(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format) : w.FindMatching(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format, headerMatch, keyMatch, filters)),
+            }, cancellationToken, p => WorkbookItems(p, csv, cancellationToken, w => key is not null && fillColor is null && !visibleOnly && IsExactLookup(headerMatch, keyMatch, filters) ? w.Find(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format) : w.FindMatching(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format, headerMatch, keyMatch, filters, fillColor, visibleOnly)),
                 metadata: p => DelimitedText.NulMetadata(p, csv, cancellationToken), sheets: true);
         }, () => true);
     // The workbook branch of the read tool (ReadTools.cs); not an MCP tool itself.

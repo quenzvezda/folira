@@ -68,12 +68,14 @@ public sealed partial class WorkbookReader
     // matching and additional AND filters. With exact modes and no filters it produces
     // the same items as Find (checked by excel-direct-test).
     const string EmptyColumns = "columns must name 1..32 headers whose values to return; an empty list would return rows without values. Use read to read whole rows.";
-    public IEnumerable<object> FindMatching(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct,
-        string keyType = "stored", string format = "compact", string headerMatch = "exact", string keyMatch = "exact", ColumnFilter[]? filters = null)
+    // key null accepts any row with a value in the key column; fillColor keeps rows with at least
+    // one cell of that fill, whatever its column; visibleOnly leaves out hidden rows.
+    public IEnumerable<object> FindMatching(string[] sheets, string keyHeader, string? key, string[] columns, int? headerRow, CancellationToken ct,
+        string keyType = "stored", string format = "compact", string headerMatch = "exact", string keyMatch = "exact", ColumnFilter[]? filters = null, string? fillColor = null, bool visibleOnly = false)
     {
         if (columns is { Length: 0 }) throw new InputException(EmptyColumns);
-        if (sheets is null || columns is null || key is null || sheets.Length is < 1 or > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) ||
-            columns.Length > 32 || string.IsNullOrWhiteSpace(keyHeader) || keyHeader.Length > 128 || key.Length > 64000 || columns.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 128))
+        if (sheets is null || columns is null || sheets.Length is < 1 or > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) ||
+            columns.Length > 32 || string.IsNullOrWhiteSpace(keyHeader) || keyHeader.Length > 128 || key?.Length > 64000 || columns.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 128))
             throw new InputException("Lookup bounds: sheets 1..16 names, keyHeader 1..128 characters, key up to 64000 characters, columns 1..32 names of 1..128 characters.");
         if (keyType is not ("stored" or "date"))
             throw new InputException("keyType must be stored or date.");
@@ -83,7 +85,10 @@ public sealed partial class WorkbookReader
         TextMatch.Validate(keyMatch, TextMatch.ValueModes, "keyMatch");
         if (keyType == "date" && keyMatch != "exact")
             throw new InputException("keyMatch must be exact for keyType date; date keys already match a whole calendar day.");
-        if (keyType == "stored")
+        if (key is null && (keyType != "stored" || keyMatch != "exact"))
+            throw new InputException("keyType and keyMatch need a key; with key null every row with a value in the key column matches.");
+        fillColor = FillFilter(fillColor);
+        if (key is not null && keyType == "stored")
             TextMatch.RequireUsableExpected(key, keyMatch, "key");
         filters ??= [];
         if (filters.Length > 8 || filters.Any(f => f is null || string.IsNullOrWhiteSpace(f.Header) || f.Header.Length > 128 || f.Value is null || f.Value.Length > 64000))
@@ -96,13 +101,13 @@ public sealed partial class WorkbookReader
         if (headerRow is < 1 or > 1048576)
             throw new InputException("headerRow must be 1..1048576; omit it to detect the header in rows 1..50.");
         DateOnly dateKey = default;
-        if (keyType == "date" && (key.Length != 10 || !DateOnly.TryParseExact(key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dateKey)))
+        if (keyType == "date" && (key!.Length != 10 || !DateOnly.TryParseExact(key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dateKey)))
             throw new InputException("With keyType date, key must be a real calendar date written yyyy-MM-dd.");
-        bool legacyText = headerMatch == "exact" && keyMatch == "exact" && filters.Length == 0;
-        string matching = LookupMatching(keyType, headerMatch, keyMatch, filters.Length);
+        bool legacyText = headerMatch == "exact" && keyMatch == "exact" && filters.Length == 0 && key is not null && fillColor is null && !visibleOnly;
+        string matching = LookupMatching(key is null ? "any" : keyType, headerMatch, keyMatch, filters.Length);
         var comparer = TextMatch.Comparer(headerMatch);
         string HeaderKey(string text) => TextMatch.Normalize(text, headerMatch);
-        bool KeyMatches(StoredCell cell) => keyType == "stored" ? TextMatch.Matches(cell.Value, key, keyMatch) : LookupCalendarDate(cell) == dateKey;
+        bool KeyMatches(StoredCell cell) => key is null ? cell.ValueType != "blank" : keyType == "stored" ? TextMatch.Matches(cell.Value, key, keyMatch) : LookupCalendarDate(cell) == dateKey;
         foreach (string sheet in sheets)
         {
             ct.ThrowIfCancellationRequested();
@@ -133,6 +138,8 @@ public sealed partial class WorkbookReader
             int keyColumn = ColumnOf(keyHeader);
             var filterColumns = filters.Select(f => (Filter: f, Column: ColumnOf(f.Header))).ToArray();
             var testColumns = filterColumns.Select(f => f.Column).Append(keyColumn).ToHashSet();
+            // A fill counts in every column, so that scan parses whole rows.
+            var scanned = fillColor is null ? testColumns : null;
             bool RowMatches(List<StoredCell> cells)
             {
                 StoredCell? At(int column) => cells.FirstOrDefault(c => Address(c.Address).Col == column);
@@ -141,25 +148,43 @@ public sealed partial class WorkbookReader
             }
             // Complete count first; the second scan streams matching rows without retaining
             // all selected cells, so a page never implies uniqueness early.
-            int matches = 0;
-            foreach (var row in Rows(sheet, ct, found.Row + 1, selectedColumns: testColumns))
-                if (RowMatches(row.Cells))
-                    matches++;
-            yield return LookupSummary(sheet, found.Row, matches, keyType, matching, legacyText, headerMatch, keyMatch, filterColumns, needed, found.Map);
+            int matches = 0, hiddenMatches = 0;
+            var colors = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var row in Rows(sheet, ct, found.Row + 1, selectedColumns: scanned))
+            {
+                if (!RowMatches(row.Cells)) continue;
+                if (fillColor is not null)
+                {
+                    var used = row.Cells.Select(c => c.FillColor).OfType<string>().Distinct().ToArray();
+                    foreach (string color in used) colors[color] = colors.GetValueOrDefault(color) + 1;
+                    if (!used.Contains(fillColor)) continue;
+                }
+                if (visibleOnly && IsHidden(sheet, row.Row)) hiddenMatches++;
+                else matches++;
+            }
+            var summary = LookupSummary(sheet, found.Row, matches, key is null, matching, legacyText, headerMatch, keyMatch, filterColumns, needed, found.Map);
+            if (summary is Dictionary<string, object?> loose)
+            {
+                if (fillColor is not null) loose["fillColor"] = fillColor;
+                // Nothing has this fill: the fills there are, as rows per colour.
+                if (fillColor is not null && matches + hiddenMatches == 0) loose["fillColorsFound"] = colors.OrderByDescending(c => c.Value).Take(12).ToDictionary(c => c.Key, c => c.Value);
+                if (visibleOnly) loose["hiddenMatchesLeftOut"] = hiddenMatches;
+            }
+            yield return summary;
             var outputColumns = columns.Distinct(StringComparer.Ordinal).ToArray();
             var selected = outputColumns.Select(ColumnOf).Concat(testColumns).ToHashSet();
-            foreach (var row in Rows(sheet, ct, found.Row + 1, selectedColumns: selected))
+            foreach (var row in Rows(sheet, ct, found.Row + 1, selectedColumns: fillColor is null ? selected : null))
             {
-                if (!RowMatches(row.Cells))
+                if (!RowMatches(row.Cells) || visibleOnly && IsHidden(sheet, row.Row) || fillColor is not null && !row.Cells.Any(c => c.FillColor == fillColor))
                     continue;
-                yield return LookupRow(sheet, row.Row, row.Cells, outputColumns.Select(header => (header, ColumnOf(header))), format);
+                yield return LookupRow(sheet, row.Row, row.Cells, outputColumns.Select(header => (header, ColumnOf(header))), format, fillColor);
             }
         }
     }
 
     static string LookupMatching(string keyType, string headerMatch, string keyMatch, int filterCount)
     {
-        string key = keyType == "stored"
+        string key = keyType == "any" ? "key: none; every row with a value in the key column" : keyType == "stored"
             ? "key: " + TextMatch.Describe(keyMatch) + " on decoded stored/cached values; not displayed text"
             : "key: whole calendar day from supported stored/cache date interpretations or timezone-free ISO date cells; no timezone conversion; formula caches may be stale";
         string filters = filterCount == 0 ? "" : "; " + filterCount + " filter(s) combined with AND, each using its own match mode on decoded stored/cached values; absent cells never match";
@@ -195,10 +220,10 @@ public sealed partial class WorkbookReader
         };
     }
 
-    static object LookupSummary(string sheet, int headerRow, int matches, string keyType, string matching, bool legacyText, string headerMatch, string keyMatch,
+    static object LookupSummary(string sheet, int headerRow, int matches, bool anyKey, string matching, bool legacyText, string headerMatch, string keyMatch,
         (ColumnFilter Filter, int Column)[] filters, string[] needed, Dictionary<string, List<(int Column, string Stored)>> map)
     {
-        string status = matches > 1 ? "duplicate_key" : matches == 1 ? "unique_key" : "key_not_found";
+        string status = anyKey ? matches > 0 ? "rows_found" : "no_rows_found" : matches > 1 ? "duplicate_key" : matches == 1 ? "unique_key" : "key_not_found";
         if (legacyText)
             return new
             {
@@ -208,18 +233,18 @@ public sealed partial class WorkbookReader
                 matchCount = matches,
                 summary = true
             };
-        return new
+        return new Dictionary<string, object?>
         {
-            sheet,
-            status,
-            headerRow,
-            matchCount = matches,
-            matching,
-            headerMatch,
-            keyMatch,
-            resolvedHeaders = needed.Select(h => new { header = h, storedHeader = map[h][0].Stored, column = Column(map[h][0].Column) }).ToArray(),
-            filters = filters.Select(f => new { header = f.Filter.Header, column = Column(f.Column), value = f.Filter.Value, match = f.Filter.Match }).ToArray(),
-            summary = true
+            ["sheet"] = sheet,
+            ["status"] = status,
+            ["headerRow"] = headerRow,
+            ["matchCount"] = matches,
+            ["matching"] = matching,
+            ["headerMatch"] = headerMatch,
+            ["keyMatch"] = keyMatch,
+            ["resolvedHeaders"] = needed.Select(h => new { header = h, storedHeader = map[h][0].Stored, column = Column(map[h][0].Column) }).ToArray(),
+            ["filters"] = filters.Select(f => new { header = f.Filter.Header, column = Column(f.Column), value = f.Filter.Value, match = f.Filter.Match }).ToArray(),
+            ["summary"] = true
         };
     }
 }

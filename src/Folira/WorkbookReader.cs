@@ -82,6 +82,7 @@ public sealed partial class WorkbookReader : IDisposable
                     int id = (int?)xf.Attribute("numFmtId") ?? 0;
                     formats.Add(custom.GetValueOrDefault(id) ?? BuiltIn(id));
                 }
+                LoadFills(styles.Root!, rels);
             }
         }
         catch { zip.Dispose(); throw; }
@@ -144,6 +145,8 @@ public sealed partial class WorkbookReader : IDisposable
             prior = row;
             if (row > maxRow)
                 yield break;
+            bool hidden = r.GetAttribute("hidden") is "1" or "true";
+            if (hidden) NoteHidden(name, row);
             skippedRow = row < minRow;
             if (skippedRow)
                 continue;
@@ -168,7 +171,8 @@ public sealed partial class WorkbookReader : IDisposable
                     ObserveUnselectedCell(cellReader, address, shared);
                     continue;
                 }
-                cells.Add(ParseCell(cellReader, address, shared));
+                var cell = ParseCell(cellReader, address, shared);
+                cells.Add(hidden ? cell with { RowHidden = true } : cell);
             }
             yield return (row, cells);
         }
@@ -268,7 +272,7 @@ public sealed partial class WorkbookReader : IDisposable
             (derived, derivedStatus) = shared.Derive(si, address, !string.IsNullOrEmpty(formula));
         if (ft == "shared")
             semantics += derived is null ? "; shared formula text only at master; follower not expanded" : "; shared formula follower; DerivedFormula translated from the master, not stored text";
-        return new(address, raw, value, valueType, formula, ft, fr, si, semantics, format, interpreted, status, derived, derivedStatus, image);
+        return new(address, raw, value, valueType, formula, ft, fr, si, semantics, format, interpreted, status, derived, derivedStatus, image, fillColors.ElementAtOrDefault(style));
     }
     internal static (string?, string?) Interpret(string raw, string? format, bool date1904)
     {
@@ -371,7 +375,7 @@ public sealed partial class WorkbookReader : IDisposable
                 for (int col = rect.C1; col <= rect.C2; col++)
                 {
                     string address = Column(col) + row;
-                    var cell = selected.GetValueOrDefault((s.Sheet!, address)) ?? Blank(address);
+                    var cell = selected.GetValueOrDefault((s.Sheet!, address)) ?? Blank(address) with { RowHidden = IsHidden(s.Sheet!, row) };
                     if (skipBlanks && cell.ValueType == "blank" && cell.FormulaType is null)
                         continue;
                     yield return format == "compact" ? new { selection = i, cell = CompactCell(cell) } : (object)new
@@ -424,6 +428,8 @@ public sealed partial class WorkbookReader : IDisposable
         Add("Interpretation", cell.Interpretation);
         if (cell.InterpretationStatus != "numeric; display formatting not applied") Add("InterpretationStatus", cell.InterpretationStatus);
         Add("DerivedFormula", cell.DerivedFormula); Add("DerivedFormulaStatus", cell.DerivedFormulaStatus);
+        Add("FillColor", cell.FillColor);
+        if (cell.RowHidden) result.Add("RowHidden", true);
         return result;
     }
     public void Dispose() => package?.Dispose();
