@@ -84,7 +84,7 @@ public partial class Tools
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [McpMeta("anthropic/alwaysLoad", true)]
     [Description("Start here. Workbook (.xlsx/.xlsm/.xls/.xlsb): worksheets, visibility, stored-cell area; "
-        + "detail=structures adds defined names, tables, merges and validations. .csv/.tsv: one text sheet "
+        + "detail=structures adds defined names, tables, merges, validations, images. .csv/.tsv: one text sheet "
         + "csv. Word (.docx/.docm/.doc): headings with locator, block (read startBlock), level; maxLevel "
         + "filters. HTML: as Word; source.tables lists its tables as sheets.")]
     public Task<CallToolResult> Inspect(string path,

@@ -121,6 +121,28 @@ public partial class Tools
                 }, image: ImageContentBlock.FromBytes(image.Bytes, image.Mime));
             });
         });
+    [McpServerTool(Name = "read_workbook_image", Title = "Extract workbook image",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Original embedded PNG/JPEG (max 8 MB) of a workbook, inline. image is the image value of a cell in "
+        + "read, or of an image item in inspect detail=structures, which also lists floating pictures; "
+        + "expectedRevision is the revision returned with it. Nothing external is fetched.")]
+    public Task<CallToolResult> ReadWorkbookImage(string path, string image, string expectedRevision, CancellationToken cancellationToken = default,
+        IProgress<ProgressNotificationValue>? progress = null)
+        => RouteAsync(progress, cancellationToken, [(path, expectedRevision)], () =>
+        {
+            string id = Guid.NewGuid().ToString("N");
+            if (string.IsNullOrWhiteSpace(expectedRevision))
+                throw new InputException("expectedRevision is required with an image name; pass the revision returned by read or inspect.");
+            WorkbookOnly(path, "read_workbook_image", "Use read_word_image for a Word document.");
+            if (ReadFormats.IsDelimited(path) || IsHtml(path))
+                throw new InputException("read_workbook_image reads Excel workbooks only; a CSV file has no images.", "Use read_word_image for the images of an HTML file.");
+            return () => WithSource(path, expectedRevision, cancellationToken, source =>
+            {
+                using var workbook = new WorkbookReader(source.ContentPath, null, cancellationToken);
+                var (bytes, mimeType) = workbook.ReadImage(image);
+                return Contract.Result(id, new { source = SourceOf(source), image = new { part = image, mimeType, bytes = bytes.Length } }, image: ImageContentBlock.FromBytes(bytes, mimeType));
+            });
+        });
     // The workbook branch of the compare tool (ReadTools.cs); not an MCP tool itself.
     public CallToolResult CompareRanges(string leftPath, RangeSelection left, string rightPath, RangeSelection right, [AllowedValues("value", "raw", "formula")] string mode = "value", [PageSize] int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null, CancellationToken cancellationToken = default, CsvOptions? csv = null)
         => ComparePage(leftPath, rightPath, expectedLeftRevision, expectedRightRevision, pageSize, continuation, new

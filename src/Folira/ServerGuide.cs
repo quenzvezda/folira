@@ -34,7 +34,7 @@ public static class ServerGuide
                 + "(any text) -> read (ranges or Word blocks; part: comments, headers, footers, notes). compare diffs "
                 + "ranges or documents.\n");
         if (read || native)
-            text.Append("Paging: while pagination.hasMore, call again with continuation=pagination.next and the same "
+            text.Append("Paging: while pagination.hasMore, repeat with continuation=pagination.next and the same "
                 + "arguments.\n");
         text.Append("source.revision (the file's SHA256) is expectedRevision for follow-up reads and every edit; "
             + "a changed file is refused. Locators hold within one revision.\n");
@@ -47,9 +47,9 @@ public static class ServerGuide
         if (read || native) text.Append('\n');
         if (read)
         {
-            text.Append("Workbook table format (default): typed values (null = blank, numbers, booleans, text, {\"error\":code}); "
-                + "dates/times as ISO text, not serials. notes[column]: formulas, and stored ValueType/Value where a value is not as stored. "
-                + "In read, formats[k] indexes metadata.table.formats; unsupported_number_format: number as stored, maybe a date serial. "
+            text.Append("Workbook table format (default): typed values (null = blank, numbers, booleans, text, {\"error\":code}, {\"image\":name}); "
+                + "dates/times as ISO text, not serials. notes[column]: formulas, and stored ValueType/Value where a value differs. "
+                + "In read, formats[k] indexes metadata.table.formats; unsupported_number_format: stored number, maybe a date serial. "
                 + "metadata.table.columns[selection][k] is values[k]'s column letter. format compact gives every cell field.\n");
             // Word read format table (lean): docs/TOOLS.md has the full cell shape and locator rule.
             text.Append("Word tables (read): rows of cell text (object if merged or not one plain paragraph); "

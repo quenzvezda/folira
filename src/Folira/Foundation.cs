@@ -31,7 +31,7 @@ public static class Contract
         string hint = extension is ".csv" or ".tsv"
             ? "Reading .csv and .tsv files is supported by inspect, read, search, find_rows and compare. To change, render or recalculate the data, save it in Excel as an Excel Workbook (.xlsx) and use that copy."
             : extension is ".xls" or ".xlsm" or ".xlsb"
-            ? "Reading .xlsm, .xls and .xlsb files is supported by inspect, read, search, find_rows and compare (HTML saved as .xls is read as a document, its tables also as sheets table1, table2, ...). To change, render or recalculate the data, save it in Excel as an Excel Workbook (.xlsx) and use that copy."
+            ? "Reading .xlsm, .xls and .xlsb files is supported by inspect, read, search, find_rows, compare and read_workbook_image (HTML saved as .xls is read as a document, its tables also as sheets table1, table2, ...). To change, render or recalculate the data, save it in Excel as an Excel Workbook (.xlsx) and use that copy."
             : extension is ".doc" or ".docm"
             ? "Reading .docm and .doc files (also HTML saved as .doc) is supported by inspect, read, search, compare, read_word_image and export_word_markdown. To change or render the document, save it in Word as a Word Document (.docx) and use that copy."
             : extension is ".htm" or ".html"

@@ -20,7 +20,7 @@ public sealed partial class WorkbookReader
             yield return unsupported;
         foreach (var sheet in Sheets)
         {
-            int minC = 16385, minR = 1048577, maxC = 0, maxR = 0, count = 0;
+            int minC = 16385, minR = 1048577, maxC = 0, maxR = 0, count = 0, pictures = 0;
             foreach (var row in Rows(sheet.Name, ct))
                 foreach (var cell in row.Cells)
                 {
@@ -30,6 +30,7 @@ public sealed partial class WorkbookReader
                     minR = Math.Min(minR, p.Row);
                     maxR = Math.Max(maxR, p.Row);
                     count++;
+                    if (cell.Image is not null) pictures++;
                 }
             using var r = Reader(zip.GetEntry(sheet.Part)!.Open());
             string? declared = null;
@@ -56,6 +57,8 @@ public sealed partial class WorkbookReader
             };
             if (declared is not null) item["declaredDimension"] = declared;
             if (Date1904) item["dateSystem"] = "1904";
+            if (pictures > 0) item["imageCells"] = pictures;
+            if (structures.Contains("drawing") && FloatingImages(sheet).Count is > 0 and var floating) item["floatingImages"] = floating;
             if (structures.Count > 0) item["presentStructuresOutsideCellValueScope"] = structures.Order().ToArray();
             yield return item;
         }
@@ -184,6 +187,13 @@ public sealed partial class WorkbookReader
     }
     static object ValueSignature(StoredCell c)
     {
+        // Equal pictures have equal contents, whatever their part is called in each file.
+        if (c.Image is not null)
+            return new
+            {
+                type = "image",
+                value = c.Image.Bytes + ":" + c.Image.Checksum
+            };
         if (c.Interpretation is not null)
         {
             string kind = c.InterpretationStatus?.StartsWith("date_serial_", StringComparison.Ordinal) == true ? "date" : c.InterpretationStatus?.Split(';')[0] ?? "interpreted";

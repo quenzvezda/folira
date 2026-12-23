@@ -20,7 +20,8 @@ public record RangeSelection
 }
 public record StoredCell(string Address, string? RawValue, string? Value, string ValueType, string? Formula, string? FormulaType, string? FormulaReference, string? SharedFormulaIndex, string Semantics, string? NumberFormat, string? Interpretation, string? InterpretationStatus,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DerivedFormula = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DerivedFormulaStatus = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DerivedFormulaStatus = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CellImage? Image = null);
 public record SheetInfo(string Name, string Part, string State);
 
 // Bounded read-only OpenXML subset; external relationships are never fetched.

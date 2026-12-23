@@ -269,21 +269,8 @@ public sealed partial class WordReader : IDisposable
         if (!((string?)rel.Attribute("Type") ?? "").EndsWith("/image", StringComparison.Ordinal))
             throw Unsupported("Relationship is not an image.");
         string part = Resolve("word/document.xml", rel);
-        var entry = zip.GetEntry(part) ?? throw new InvalidDataException("Image missing");
-        if (entry.Length > 8_000_000)
-            throw new FoliraException("image_limit", "Embedded image exceeds 8 MB.", "Use a smaller supported embedded image.");
-        using var ms = new MemoryStream();
-        using (var stream = entry.Open())
-            stream.CopyTo(ms);
-        byte[] bytes = ms.ToArray();
-        string ext = Path.GetExtension(part).ToLowerInvariant();
-        bool png = bytes.Length >= 8 && bytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
-        bool jpeg = bytes.Length >= 3 && bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255;
-        if (ext == ".png" && png)
-            return (bytes, "image/png", part);
-        if (ext is ".jpg" or ".jpeg" && jpeg)
-            return (bytes, "image/jpeg", part);
-        throw Unsupported("Only signature-checked embedded PNG/JPEG extraction is supported; this is not image decoding or page rendering.");
+        var (bytes, mime) = EmbeddedImages.Read(zip, part);
+        return (bytes, mime, part);
     }
     public void Dispose() => zip.Dispose();
 }

@@ -20,6 +20,8 @@ This roadmap defines the intended first release and the evidence required to shi
 
 **Update 2026-12-23** · Three gaps found while reading a real specification document are closed. List and heading numbers are counted from `numbering.xml` without Office and appear in `read` (`list`), `inspect` (`label`) and `export_word_markdown`; the counting rules were checked against the labels Word reports. Strikethrough and highlight colours are kept in the Markdown export, counted in its summary and reported by `includeRuns`. Word comments carry `parentId` and `resolved`. See [list and heading numbers](docs/TOOLS.md#list-and-heading-numbers).
 
+**Update 2026-12-23** · Pictures in workbooks are readable. A picture placed in a cell, which is stored as `#VALUE!`, is shown as an image by `read` and `find_rows`; `inspect` counts and lists pictures in cells and floating ones, and the new `read_workbook_image` returns the original PNG or JPEG. `render_range` and `export_pdf` accept workbooks that link to other workbooks: the private snapshot is detached from every link target and shows the last saved values. See [images in workbooks](docs/TOOLS.md#images-in-workbooks).
+
 ## Product direction
 
 Provide local document tools that agents can call without generating one-off scripts for routine Office work. Prioritize reliable results, explicit document semantics, bounded resource use, and reviewable changes.

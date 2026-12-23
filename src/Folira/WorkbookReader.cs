@@ -194,7 +194,7 @@ public sealed partial class WorkbookReader : IDisposable
     StoredCell ParseCell(XmlReader reader, string address, SharedFormulaTracker shared)
     {
         string? type = reader.GetAttribute("t"), raw = null, formula = null, ft = null, fr = null, si = null;
-        string? styleText = reader.GetAttribute("s");
+        string? styleText = reader.GetAttribute("s"), valueMetadata = reader.GetAttribute("vm");
         var inline = new System.Text.StringBuilder();
         bool hasFormula = false;
         while (reader.Read())
@@ -248,6 +248,10 @@ public sealed partial class WorkbookReader : IDisposable
                 throw new InvalidDataException("Boolean value");
             value = raw == "1" ? "true" : "false";
         }
+        // A picture placed in the cell is stored as the error #VALUE!, which RawValue keeps.
+        var image = ImageOf(valueMetadata);
+        if (image is not null)
+            (value, valueType) = (null, "image");
         int style = styleText is null ? 0 : int.Parse(styleText, CultureInfo.InvariantCulture);
         if (style < 0 || style >= formats.Count && style != 0)
             throw new InvalidDataException("Invalid style index");
@@ -264,7 +268,7 @@ public sealed partial class WorkbookReader : IDisposable
             (derived, derivedStatus) = shared.Derive(si, address, !string.IsNullOrEmpty(formula));
         if (ft == "shared")
             semantics += derived is null ? "; shared formula text only at master; follower not expanded" : "; shared formula follower; DerivedFormula translated from the master, not stored text";
-        return new(address, raw, value, valueType, formula, ft, fr, si, semantics, format, interpreted, status, derived, derivedStatus);
+        return new(address, raw, value, valueType, formula, ft, fr, si, semantics, format, interpreted, status, derived, derivedStatus, image);
     }
     internal static (string?, string?) Interpret(string raw, string? format, bool date1904)
     {
@@ -408,6 +412,7 @@ public sealed partial class WorkbookReader : IDisposable
         var result = new Dictionary<string, object?> { ["Address"] = cell.Address, ["ValueType"] = cell.ValueType };
         void Add(string name, object? value) { if (value is not null) result.Add(name, value); }
         Add("Value", cell.Value);
+        Add("Image", cell.Image);
         if (cell.RawValue != cell.Value)
         {
             if (cell.RawValue is null) result.Add("RawValueAbsent", true); else result.Add("RawValue", cell.RawValue);

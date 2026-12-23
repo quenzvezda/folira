@@ -168,7 +168,7 @@ public static partial class ReadingVerification
             var info = Office.StartInfo(["serve", "--root", directory, .. toolsets]);
             return await McpClient.CreateAsync(new DirectStdioTransport(new StdioClientTransportOptions { Name = "Folira toolsets test", Command = info.FileName, Arguments = info.ArgumentList.ToArray(), EnvironmentVariables = new Dictionary<string, string?> { ["FOLIRA_DISABLE_OFFICE"] = "1" }, ShutdownTimeout = TimeSpan.FromSeconds(10) }));
         }
-        string[] readSet = ["inspect", "read", "search", "find_rows", "compare", "read_word_image"];
+        string[] readSet = ["inspect", "read", "search", "find_rows", "compare", "read_word_image", "read_workbook_image"];
         string[] allTools = [.. Toolsets.Methods().Select(m => m.Name)];
         // Every one of the 31 non-empty subsets: instructions within the cap, naming no tool of a disabled set.
         var leaks = new List<string>();
@@ -183,13 +183,13 @@ public static partial class ReadingVerification
         await using (var all = await Start(directory))
         {
             var list = await all.ListToolsAsync();
-            Check(list.Count == 28 && list.Select(t => t.Name).Order(StringComparer.Ordinal).SequenceEqual(allTools.Order(StringComparer.Ordinal)) && Toolsets.All.All(set => allTools.Any(t => Toolsets.Of(t) == set)), $"the default server lists all 28 tools of the five tool sets ({list.Count} tools)");
+            Check(list.Count == 29 && list.Select(t => t.Name).Order(StringComparer.Ordinal).SequenceEqual(allTools.Order(StringComparer.Ordinal)) && Toolsets.All.All(set => allTools.Any(t => Toolsets.Of(t) == set)), $"the default server lists all 29 tools of the five tool sets ({list.Count} tools)");
             Check(all.ServerInstructions == ServerGuide.Instructions, "the default server sends the full instructions");
         }
         await using (var reader = await Start(directory, "--toolsets", "read"))
         {
             var list = await reader.ListToolsAsync();
-            Check(list.Select(t => t.Name).Order(StringComparer.Ordinal).SequenceEqual(readSet.Order(StringComparer.Ordinal)), "--toolsets read lists exactly the six read tools: " + string.Join(", ", list.Select(t => t.Name)));
+            Check(list.Select(t => t.Name).Order(StringComparer.Ordinal).SequenceEqual(readSet.Order(StringComparer.Ordinal)), "--toolsets read lists exactly the seven read tools: " + string.Join(", ", list.Select(t => t.Name)));
             string instructions = reader.ServerInstructions ?? "";
             string[] mentioned = allTools.Where(t => !readSet.Contains(t) && instructions.Contains(t, StringComparison.Ordinal)).ToArray();
             Check(mentioned.Length == 0 && instructions.Contains("inspect") && instructions == ServerGuide.For([Toolsets.Read]), "read-only instructions name no disabled tool " + string.Join(", ", mentioned));

@@ -143,6 +143,10 @@ public sealed partial class WorkbookReader
             case "blank": return (null, true);
             case "string": case "iso-date": return (cell.Value, true);
             case "boolean": return (cell.Value == "true", true);
+            case "image":
+                var picture = new Dictionary<string, object?> { ["image"] = cell.Image!.Part, ["bytes"] = cell.Image.Bytes };
+                if (cell.Image.AltText is not null) picture["altText"] = cell.Image.AltText;
+                return (picture, true);
             case "error": return (new Dictionary<string, string?> { ["error"] = cell.Value }, true);
             case "number":
                 if (cell.Interpretation is not null) return (cell.Interpretation, false);

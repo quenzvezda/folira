@@ -19,6 +19,7 @@ public static class Toolsets
         ["find_rows"] = Read,
         ["compare"] = Read,
         ["read_word_image"] = Read,
+        ["read_workbook_image"] = Read,
         ["create_working_copy"] = Write,
         ["create_workbook"] = Write,
         ["edit_workbook"] = Write,

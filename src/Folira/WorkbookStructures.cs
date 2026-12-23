@@ -20,8 +20,8 @@ public sealed partial class WorkbookReader
 
     // detail=summary keeps the original inspect items unchanged. detail=structures adds
     // bounded listings after the same items: defined names once, then per worksheet a
-    // structure summary with complete counts followed by tables, merged areas and data
-    // validations (each category capped at maxStructureItems with explicit truncation).
+    // structure summary with complete counts followed by tables, merged areas, data
+    // validations and images (each category capped at maxStructureItems with explicit truncation).
     public IEnumerable<object> InspectDetail(string detail, int maxStructureItems, CancellationToken ct)
     {
         ValidateInspectDetail(detail, maxStructureItems);
@@ -151,15 +151,17 @@ public sealed partial class WorkbookReader
             if (++tableCount <= max)
                 tables.Add(Table(sheet, relation));
         }
+        var (images, inCells, floating) = ImageStructures(sheet, max, ct);
         yield return new
         {
             sheet = sheet.Name,
             structure = "summary",
             tables = new { count = tableCount, listed = tables.Count, truncated = tables.Count < tableCount },
             mergedAreas = new { count = mergedCount, listed = merged.Count, truncated = merged.Count < mergedCount },
-            dataValidations = new { count = validationCount, listed = validations.Count, truncated = validations.Count < validationCount, worksheet = validationCount - x14Count, x14Extension = x14Count }
+            dataValidations = new { count = validationCount, listed = validations.Count, truncated = validations.Count < validationCount, worksheet = validationCount - x14Count, x14Extension = x14Count },
+            images = new { count = inCells + floating, listed = images.Count, truncated = images.Count < inCells + floating, inCells, floating }
         };
-        foreach (var item in tables.Concat(merged).Concat(validations))
+        foreach (var item in tables.Concat(merged).Concat(validations).Concat(images))
             yield return item;
     }
 

@@ -95,6 +95,7 @@ public static partial class ExcelDirectVerification
         evidence["structures"] = StructureChecks(directory, tools);
         evidence["sharedFormulas"] = SharedFormulaChecks(directory, tools);
         evidence["threadedComments"] = ThreadedCommentChecks(directory, tools);
+        evidence["images"] = ImageChecks(directory, tools);
         await ProtocolChecks(directory);
         await File.WriteAllTextAsync(Path.Combine(directory, "excel-direct.json"), JsonSerializer.Serialize(new { status = "pass", scope = "synthetic direct OpenXML reading and editing-preparation checks; no Office activation", evidence }, Program.Json));
         Console.WriteLine("Excel direct-processing verification complete; synthetic fixtures only, Office not started.");
