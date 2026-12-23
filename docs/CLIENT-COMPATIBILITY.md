@@ -22,7 +22,7 @@ Codex uses a TOML server entry (or equivalent invocation overrides):
 
 ```toml
 [mcp_servers.folira]
-command = 'C:\Tools\Folira\0.1.0-preview.14\folira.exe'
+command = 'C:\Tools\Folira\0.1.0-preview.15\folira.exe'
 args = ['serve', '--root', 'D:\Documents\Working', '--max-source-bytes', '250000000']
 ```
 
@@ -32,7 +32,7 @@ Claude Code's temporary JSON uses:
 {
   "mcpServers": {
     "folira": {
-      "command": "C:\\Tools\\Folira\\0.1.0-preview.14\\folira.exe",
+      "command": "C:\\Tools\\Folira\\0.1.0-preview.15\\folira.exe",
       "args": ["serve", "--root", "D:\\Documents\\Working", "--max-source-bytes", "250000000"]
     }
   }
