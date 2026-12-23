@@ -333,11 +333,11 @@ public sealed partial class NativeExcel : IDisposable
                         text.Append(buffer, 0, count);
                     }
                 }
-                if (HasPathSensitiveCall(text.ToString())) throw Error("unsupported_path_formula", "Recalculation refuses CELL/INFO calls, including dynamic arguments, because staging changes workbook path identity.");
+                if (HasPathSensitiveCall(text.ToString())) throw Error("unsupported_path_formula", "Rendering, recalculation and restructuring refuse CELL/INFO calls, including dynamic arguments, because staging changes workbook path identity.");
             }
         }
     }
-    internal static int Preflight(string path, bool recalculate)
+    internal static int Preflight(string path, bool recalculate, bool render = false)
     {
         using var z = ReadingPackage.Open(path);
         // Connections may refresh on open independently of UpdateLinks. Refuse these
@@ -345,14 +345,15 @@ public sealed partial class NativeExcel : IDisposable
         if (z.Entries.Any(e => e.FullName.StartsWith("xl/macrosheets/", StringComparison.OrdinalIgnoreCase) || e.FullName.Equals("xl/connections.xml", StringComparison.OrdinalIgnoreCase) || e.FullName.StartsWith("xl/queryTables/", StringComparison.OrdinalIgnoreCase) || e.FullName.Contains("vbaProject", StringComparison.OrdinalIgnoreCase)))
             throw Error("unsupported_native_content", "Native cache refuses macros and data connections/query tables (including refresh-on-open).");
         if (recalculate) CheckPathSensitiveFormulas(z);
-        if (recalculate)
+        // Rendering detaches workbook links instead (WorkbookLinks).
+        if (recalculate && !render)
             foreach (var part in z.Entries.Where(e => e.FullName.StartsWith("xl/externalLinks/_rels/", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)))
             {
                 var rels = ReadingPackage.Load(z, part.FullName);
                 foreach (var rel in rels.Root!.Elements(ReadingPackage.P + "Relationship"))
                 {
                     string? target = (string?)rel.Attribute("Target");
-                    if (((string?)rel.Attribute("Type"))?.EndsWith("/externalLinkPath", StringComparison.OrdinalIgnoreCase) == true && (target is null || !Uri.TryCreate(target, UriKind.Absolute, out _))) throw Error("unsupported_relative_link", "Recalculation refuses relative external workbook links because a working copy changes their base directory.");
+                    if (((string?)rel.Attribute("Type"))?.EndsWith("/externalLinkPath", StringComparison.OrdinalIgnoreCase) == true && (target is null || !Uri.TryCreate(target, UriKind.Absolute, out _))) throw Error("unsupported_relative_link", "Recalculation and restructuring refuse relative external workbook links because a working copy changes their base directory.");
                 }
             }
         var types = ReadingPackage.Load(z, "[Content_Types].xml");

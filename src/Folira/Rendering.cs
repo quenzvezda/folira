@@ -54,27 +54,34 @@ public sealed class RenderService : IDisposable
         // in the worker because export cost grows with populated rows above the print area.
         NativeRenderSelection.Validate(range);
     }
-    public static void Preflight(string path, bool excel)
+    /// <summary>
+    /// Refuses content native rendering must not open. True when the workbook links to other
+    /// workbooks, which only a render accepts (workbookLinks), after detaching its snapshot.
+    /// </summary>
+    public static bool Preflight(string path, bool excel, bool workbookLinks = false)
     {
-        if (excel) _ = NativeExcel.Preflight(path, true);
+        if (excel) _ = NativeExcel.Preflight(path, true, workbookLinks);
+        bool linked = false;
         using var zip = ReadingPackage.Open(path);
         if (zip.Entries.Any(e => e.FullName.Contains("vbaProject", StringComparison.OrdinalIgnoreCase) || e.FullName.Contains("/embeddings/", StringComparison.OrdinalIgnoreCase) || e.FullName.Contains("/activeX/", StringComparison.OrdinalIgnoreCase))) throw Error("unsupported_native_content", "Native rendering refuses macros, embedded objects and ActiveX.");
         var contentTypes = ReadingPackage.Load(zip, "[Content_Types].xml");
         if (contentTypes.Descendants().Attributes("ContentType").Any(a => a.Value.Contains("macroEnabled", StringComparison.OrdinalIgnoreCase) || a.Value.Contains("vba", StringComparison.OrdinalIgnoreCase) || a.Value.Contains("activeX", StringComparison.OrdinalIgnoreCase) || a.Value.Contains("oleObject", StringComparison.OrdinalIgnoreCase))) throw Error("unsupported_native_content", "Native rendering refuses macro-enabled, VBA, ActiveX and embedded-object content types.");
-        if (zip.Entries.Any(e => e.FullName.StartsWith("xl/externalLinks/", StringComparison.OrdinalIgnoreCase))) throw Error("unsupported_native_content", "Native rendering refuses external workbook, DDE and OLE link parts.");
+        if (workbookLinks) linked = WorkbookLinks.Check(zip);
+        else if (zip.Entries.Any(e => e.FullName.StartsWith(WorkbookLinks.Folder, StringComparison.OrdinalIgnoreCase))) throw Error("unsupported_native_content", "Native rendering refuses external workbook, DDE and OLE link parts.");
         foreach (var part in zip.Entries.Where(e => e.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)))
         {
             var xml = ReadingPackage.Load(zip, part.FullName);
             // Word web hyperlinks (the class edit_word writes) are navigational: Word does not fetch them on open, print or PDF export.
-            if (xml.Descendants(ReadingPackage.P + "Relationship").Any(r => string.Equals((string?)r.Attribute("TargetMode"), "External", StringComparison.OrdinalIgnoreCase) && (excel || !PackageWriter.IsWordWebHyperlink(zip, part.FullName, r)))) throw Error("unsupported_native_content", "Native rendering refuses external relationships other than Word http/https/mailto hyperlinks, including linked images, templates and workbooks.");
+            if (xml.Descendants(ReadingPackage.P + "Relationship").Any(r => string.Equals((string?)r.Attribute("TargetMode"), "External", StringComparison.OrdinalIgnoreCase) && !(linked && WorkbookLinks.IsPath(part.FullName, r)) && (excel || !PackageWriter.IsWordWebHyperlink(zip, part.FullName, r)))) throw Error("unsupported_native_content", "Native rendering refuses external relationships other than Word http/https/mailto hyperlinks, including linked images, templates and workbooks.");
         }
-        if (excel) return;
+        if (excel) return linked;
         foreach (var part in zip.Entries.Where(e => e.FullName.StartsWith("word/", StringComparison.Ordinal) && e.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)))
         {
             var xml = ReadingPackage.Load(zip, part.FullName); var w = ReadingPackage.W;
             if (xml.Descendants().Any(e => e.Name == w + "altChunk" || e.Name == w + "object" || e.Name == w + "control")) throw Error("unsupported_native_content", "Native Word rendering refuses altChunk, objects and controls.");
             if (WordFieldPolicy.Refusal(xml) is { } field) throw Error("unsupported_native_content", $"Native Word rendering refuses {field} in {part.FullName}; supported fields are {WordFieldPolicy.Supported}, shown with their stored results.");
         }
+        return false;
     }
     async Task<Entry> Prepare(SourceLease source, string? sheet, string? range, int[] pages, int width, int height, CancellationToken ct)
     {
@@ -109,7 +116,7 @@ public sealed class RenderService : IDisposable
                 {
                     using var verified = new SourceLease(pdfSource.PdfPath, pdfSource.PdfRevision);
                     using var copy = new FileStream(pdf, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    await verified.Stream.CopyToAsync(copy, ct); verified.Verify(); native = pdfSource.Native; pdfReused = true;
+                    await verified.Stream.CopyToAsync(copy, ct); verified.Verify(); native = pdfSource.Native; method = pdfSource.Method; pdfReused = true;
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or FoliraException)
                 {
@@ -123,11 +130,19 @@ public sealed class RenderService : IDisposable
             }
             else if (pdfSource is null)
             {
-                Preflight(source.ContentPath, excel);
+                bool linked = Preflight(source.ContentPath, excel, workbookLinks: excel);
                 NativeProgress.Report("Staging a read-only snapshot");
                 string snapshot = Path.Combine(artifacts.DirectoryPath, "source" + extension);
                 using (var copy = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { source.Stream.Position = 0; await source.Stream.CopyToAsync(copy, ct); }
                 SourceLease? snapshotLease = new SourceLease(snapshot, source.Revision, policy.InternalSourceBytes);
+                if (linked)
+                {
+                    // The copy matched the source; from here on the detached copy is the snapshot.
+                    snapshotLease.Dispose();
+                    WorkbookLinks.Detach(snapshot);
+                    snapshotLease = new SourceLease(snapshot, null, policy.InternalSourceBytes);
+                    method += "; " + WorkbookLinks.Method;
+                }
                 try
                 {
                     snapshotLease.Verify(); SnapshotReady?.Invoke(snapshot);

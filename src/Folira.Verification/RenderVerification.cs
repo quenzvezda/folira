@@ -133,6 +133,7 @@ public static class RenderVerification
         PackageWriter.Workbook(null, pathFormula, new([new("Data", [new("A1", formula: "CELL(\"filename\")")])]), false);
         Error(await tools.RenderRange(pathFormula, "Data", "A1:B2"), "unsupported_path_formula");
         Check(!Office.Busy, "path-sensitive render formulas refused before native activation");
+        LinkedWorkbooks(directory);
         string w = Path.Combine(directory, "unsafe-fields.docx"); Data(await tools.CreateWord(w, new([new("paragraph", "Synthetic")])));
         Modify(w, "word/document.xml", xml => { xml.Descendants(ReadingPackage.W + "p").First().Add(new XElement(ReadingPackage.W + "fldSimple", new XAttribute(ReadingPackage.W + "instr", "INCLUDETEXT unsafe"))); return xml; });
         Error(await tools.RenderPages(w, [1]), "unsupported_native_content");
@@ -141,6 +142,36 @@ public static class RenderVerification
         if (office) await Native(tools, directory); else Console.WriteLine("SKIP: native render/style/clipping/chart fixtures require --office; direct PDF and official SDK checks completed.");
         Check(Revision(pdf) != original, "only explicit synthetic revision fixture changed; rendering never writes sources");
         Console.WriteLine("M5 render verification complete; local synthetic/SDK evidence, product clients and clean-host M6 remain untested.");
+    }
+    // A workbook whose A1 reads another workbook through a relative link, as Microsoft 365 stores it.
+    static string LinkedWorkbook(string directory, string name, string link = "")
+    {
+        const string rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        string path = Path.Combine(directory, name);
+        if (link == "") link = $"<externalBook xmlns:r='{rel}' r:id='rId1'><x:alternateUrls xmlns:x='http://schemas.microsoft.com/office/spreadsheetml/2021/extlinks2021' driveId='secret-drive' itemId='secret-item'><x:absoluteUrl r:id='rId2'/></x:alternateUrls><sheetNames><sheetName val='Rates'/></sheetNames><sheetDataSet><sheetData sheetId='0'><row r='1'><cell r='A1'><v>4711</v></cell></row></sheetData></sheetDataSet></externalBook>";
+        ExcelDirectVerification.Package(path, [new("Data", $"<worksheet xmlns='{main}'><sheetData><row r='1'><c r='A1'><f>[1]Rates!$A$1</f><v>4711</v></c><c r='B1' t='inlineStr'><is><t>linked value</t></is></c></row></sheetData></worksheet>")],
+            "<externalReferences><externalReference r:id='x1'/></externalReferences>", new()
+            {
+                ["xl/externalLinks/externalLink1.xml"] = ($"<externalLink xmlns='{main}'>{link}</externalLink>", "application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"),
+                ["xl/externalLinks/_rels/externalLink1.xml.rels"] = ($"<Relationships xmlns='{ReadingPackage.P}'><Relationship Id='rId1' Type='{rel}/externalLinkPath' Target='../shared/rates.xlsx' TargetMode='External'/><Relationship Id='rId2' Type='{rel}/externalLinkPath' Target='https://example.invalid/rates.xlsx' TargetMode='External'/></Relationships>", null),
+            }, $"<Relationship Id='x1' Type='{rel}/externalLink' Target='externalLinks/externalLink1.xml'/>");
+        return path;
+    }
+    static void LinkedWorkbooks(string directory)
+    {
+        static string? Refusal(Action action) { try { action(); return null; } catch (FoliraException e) { return e.Code; } }
+        string linked = LinkedWorkbook(directory, "linked.xlsx"), plain = Path.Combine(directory, "bounded.xlsx");
+        Check(RenderService.Preflight(linked, true, workbookLinks: true) && !RenderService.Preflight(plain, true, workbookLinks: true), "a render accepts relative links to other workbooks");
+        Check(Refusal(() => RenderService.Preflight(linked, true)) == "unsupported_relative_link", "restructuring still refuses them");
+        foreach (var (name, link) in new[] { ("dde", "<ddeLink ddeService='excel' ddeTopic='x'/>"), ("ole", "<oleLink xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' r:id='rId1' progId='Excel.Sheet'/>"), ("mixed", "<externalBook/><ddeLink ddeService='excel' ddeTopic='x'/>") })
+            Check(Refusal(() => RenderService.Preflight(LinkedWorkbook(directory, "linked-" + name + ".xlsx", link), true, workbookLinks: true)) == "unsupported_native_content", "a render refuses a " + name + " link");
+        string image = LinkedWorkbook(directory, "linked-image.xlsx");
+        Modify(image, "xl/_rels/workbook.xml.rels", xml => { xml.Root!.Add(new XElement(ReadingPackage.P + "Relationship", new XAttribute("Id", "e"), new XAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath"), new XAttribute("Target", "https://example.invalid/a"), new XAttribute("TargetMode", "External"))); return xml; });
+        Check(Refusal(() => RenderService.Preflight(image, true, workbookLinks: true)) == "unsupported_native_content", "an external relationship outside the link parts is still refused");
+        string detached = Path.Combine(directory, "linked-detached.xlsx"); File.Copy(linked, detached); WorkbookLinks.Detach(detached);
+        using var zip = ZipFile.OpenRead(detached);
+        string all = string.Concat(zip.Entries.Select(e => { using var reader = new StreamReader(e.Open()); return reader.ReadToEnd(); }));
+        Check(!all.Contains("rates.xlsx") && !all.Contains("example.invalid") && !all.Contains("secret-") && all.Contains("<v>4711</v></cell>") && all.Contains("folira-detached-link-1.xlsx"), "the detached snapshot names no original target and keeps the stored values");
     }
     static void Modify(string path, string name, Func<XDocument, XDocument> change)
     {
@@ -179,10 +210,14 @@ public static class RenderVerification
             string output = Path.Combine(directory, preset + ".pdf"); var exported = Data(await tools.ExportPdf(w, output, expectedRevision: revision)); Check(exported.GetProperty("output").GetProperty("revision").GetString() == Revision(output) && await Pdf.PageCountAsync(output) >= 2, preset + " persisted all-page Word PDF with verified revision"); Error(await tools.ExportPdf(w, output), "output_exists");
             Data(await tools.ClearRenderCache()); Check(File.Exists(output), "cache clear retains persisted export");
         }
+        string linked = LinkedWorkbook(directory, "linked-native.xlsx"), linkedRevision = Revision(linked);
+        var linkedRange = Data(await tools.RenderRange(linked, "Data", "A1:B2")); await Save(tools, linkedRange, Path.Combine(directory, "linked-excel.png"));
+        string linkedPdf = Path.Combine(directory, "linked.pdf"); var linkedExport = Data(await tools.ExportPdf(linked, linkedPdf, "Data", "A1:B2"));
+        Check(new[] { linkedRange, linkedExport }.All(r => r.GetProperty("method").GetString() == "excel-print-area; " + WorkbookLinks.Method) && Revision(linked) == linkedRevision, "a workbook with a relative link renders and exports from a detached snapshot and says so");
         await ChartFixture(tools, directory);
         await Clipping(tools, directory);
         Data(await tools.ClearRenderCache()); Data(await tools.CloseNativeSession());
-        Console.WriteLine("VISUAL REVIEW REQUIRED: plain/report/compact Word page1/page2, Excel, native-chart-merge.png and clipping-before/after.png in " + directory);
+        Console.WriteLine("VISUAL REVIEW REQUIRED: linked-excel.png (4711), plain/report/compact Word page1/page2, Excel, native-chart-merge.png and clipping-before/after.png in " + directory);
     }
     static async Task TargetedLease(string directory)
     {
