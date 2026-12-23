@@ -13,7 +13,7 @@ $verify = 'artifacts/publish/review-candidate-verification/folira-verify.exe'
 & $verify --product artifacts/publish/review-candidate/folira.exe readiness-test artifacts/readiness-review --office
 & $verify --product artifacts/publish/review-candidate/folira.exe hardening-test artifacts/hardening-review --office --load
 ./scripts/package.ps1 -Output artifacts/publish/release-candidate
-./scripts/verify-package.ps1 -Zip artifacts/folira-0.1.0-preview.11-win-x64.zip -Destination artifacts/extracted-review
+./scripts/verify-package.ps1 -Zip artifacts/folira-0.1.0-preview.12-win-x64.zip -Destination artifacts/extracted-review
 git diff --check
 ```
 
