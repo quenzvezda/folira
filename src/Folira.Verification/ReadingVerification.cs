@@ -139,6 +139,7 @@ public static partial class ReadingVerification
         await WordTableFormatsAsync(directory, tools);
         await MarkdownAsync(directory, tools);
         await WordNumberingAsync(directory, tools);
+        await WordImportsAsync(directory, tools);
         await WordMarksAsync(directory, tools);
         await SessionChecksAsync(policy, tools, x, w);
         await ProtocolChecksAsync(directory, x, w);

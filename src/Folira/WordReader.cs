@@ -25,12 +25,19 @@ public sealed partial class WordReader : IDisposable
     public bool Lean { get; init; }
     /// <summary>Omits empty images/unsupported lists while keeping the detailed shape (compare).</summary>
     public bool OmitEmptyLists { get; init; }
-    public WordReader(string path)
+    public WordReader(string path) : this(OpenDocument(path), "") { }
+    static ZipArchive OpenDocument(string path)
     {
         // .docm has the same document parts; its VBA part is never read. A .doc path reaches the
         // reader only when its content is a .docx package (LegacyConversions.Attach).
         if (Path.GetExtension(path).ToLowerInvariant() is not (".docm" or ".doc")) Kind(path, ".docx");
-        zip = Open(path);
+        return Open(path);
+    }
+    // Owns the package. idPrefix marks the relationship ids of an imported part (WordImports.cs).
+    WordReader(ZipArchive package, string idPrefix)
+    {
+        zip = package;
+        this.idPrefix = idPrefix;
         try
         {
             document = Load(zip, "word/document.xml");
@@ -75,14 +82,14 @@ public sealed partial class WordReader : IDisposable
                 return new
                 {
                     locator,
-                    relationshipId = link,
+                    relationshipId = link is null ? null : idPrefix + link,
                     supported = false,
                     reason = "external/linked image; never fetched"
                 };
             return new
             {
                 locator,
-                relationshipId = link,
+                relationshipId = idPrefix + link,
                 supported = false,
                 reason = "external/linked image; never fetched",
                 target = target.Length > 240 ? target[..240] + "..." : target
@@ -93,7 +100,7 @@ public sealed partial class WordReader : IDisposable
             return new
             {
                 locator,
-                relationshipId = id,
+                relationshipId = idPrefix + id,
                 supported = false,
                 reason = "missing image relationship"
             };
@@ -101,7 +108,7 @@ public sealed partial class WordReader : IDisposable
             return new
             {
                 locator,
-                relationshipId = id,
+                relationshipId = idPrefix + id,
                 supported = false,
                 reason = "external relationship; never fetched"
             };
@@ -112,7 +119,7 @@ public sealed partial class WordReader : IDisposable
             return new
             {
                 locator,
-                relationshipId = id,
+                relationshipId = idPrefix + id,
                 part,
                 supported = false,
                 reason = "embedded image exceeds 8 MB extraction bound",
@@ -122,11 +129,11 @@ public sealed partial class WordReader : IDisposable
         string hash = "sha256:" + Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
         // A supported main-body image needs no note: read_word_image extracts it.
         if (supported && partName == "word/document.xml")
-            return new { locator, relationshipId = id, part, supported, bytes = entry.Length, revision = hash };
+            return new { locator, relationshipId = idPrefix + id, part, supported, bytes = entry.Length, revision = hash };
         return new
         {
             locator,
-            relationshipId = id,
+            relationshipId = idPrefix + id,
             part,
             supported,
             bytes = entry.Length,
@@ -256,6 +263,12 @@ public sealed partial class WordReader : IDisposable
                 yield break;
             if (skipEmpty && EmptyParagraph(node))
                 continue;
+            if (IsImport(node))
+            {
+                foreach (var imported in ImportedBlocks(node, i, skipEmpty, ct))
+                    yield return imported;
+                continue;
+            }
             yield return Block(node, "word/document.xml#body/block/" + i, 0);
         }
     }
@@ -263,6 +276,12 @@ public sealed partial class WordReader : IDisposable
     {
         if (relationshipId.Length > 128)
             throw new InputException("The image locator is not a valid image reference from read.");
+        if (ImportedImageId.Match(relationshipId) is { Success: true } imported)
+        {
+            int block = int.Parse(imported.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            if (Imports().FirstOrDefault(i => i.Block == block).Content?.Reader is { } reader)
+                return reader.ExtractImage(imported.Groups[2].Value);
+        }
         if (!document.Descendants(A + "blip").Any(e => (string?)e.Attribute(R + "embed") == relationshipId))
             throw Unsupported("Image relationship is not used by a supported main-document drawing.");
         var rel = rels.SingleOrDefault(r => (string?)r.Attribute("Id") == relationshipId) ?? throw new InvalidDataException("Image relationship missing");
@@ -272,7 +291,11 @@ public sealed partial class WordReader : IDisposable
         var (bytes, mime) = EmbeddedImages.Read(zip, part);
         return (bytes, mime, part);
     }
-    public void Dispose() => zip.Dispose();
+    public void Dispose()
+    {
+        DisposeImports();
+        zip.Dispose();
+    }
 }
 
 // A Word table block in either read format: rows are detailed row objects or lean cell arrays.

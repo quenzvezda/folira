@@ -45,7 +45,10 @@ public static class ReadingPackage
     internal static ZipArchive Open(string path)
     {
         RefuseCompoundContainer(path);
-        var z = ZipFile.OpenRead(path);
+        return Bounded(ZipFile.OpenRead(path));
+    }
+    internal static ZipArchive Bounded(ZipArchive z)
+    {
         if (z.Entries.Count > 20000 || z.Entries.Sum(e => e.Length) > 1_000_000_000 || z.Entries.Select(e => e.FullName).Distinct(StringComparer.Ordinal).Count() != z.Entries.Count)
         {
             z.Dispose();

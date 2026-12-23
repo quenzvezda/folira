@@ -44,7 +44,7 @@ public sealed partial class WordReader
             string type = (string?)rel.Attribute("Type") ?? "";
             string name = RelationshipName(type);
             string id = (string?)rel.Attribute("Id") ?? "";
-            if (BenignRelationships.Contains(name))
+            if (BenignRelationships.Contains(name) || name == "aFChunk" && ReadWithBody(id))
                 continue;
             if (name == "commentsExtended")
             {

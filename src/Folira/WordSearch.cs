@@ -64,24 +64,31 @@ public sealed partial class WordReader
         var comparison = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var matches = new List<object>();
         int total = 0, paragraphs = 0, unsupported = 0;
-        foreach (var (prefix, area, nodes) in SearchContainers(includeParts))
+        // reader: this document, or the reader of imported content, which has styles of its own.
+        void Find(WordReader reader, IEnumerable<XElement> nodes, string prefix, string area)
         {
             foreach (var (locator, node) in Walk(nodes, prefix))
             {
                 ct.ThrowIfCancellationRequested();
                 if (node.Name == W + "tbl")
                     continue;
+                if (IsImport(node) && node.Parent?.Name == W + "body" && reader == this
+                    && Imported(node, int.Parse(locator[BodyPrefix.Length..], System.Globalization.CultureInfo.InvariantCulture), ct).Reader is { } imported)
+                {
+                    Find(imported, imported.BodyElements(), locator + ImportSegment, area);
+                    continue;
+                }
                 if (node.Name != W + "p")
                 {
                     unsupported++;
                     continue;
                 }
                 paragraphs++;
-                string text = ParagraphText(node);
+                string text = reader.ParagraphText(node);
                 int at = text.IndexOf(query, comparison);
                 if (at < 0)
                     continue;
-                var (level, _) = Outline(node);
+                var (level, _) = reader.Outline(node);
                 // Non-overlapping matches; an ordinal match always has the query's length.
                 for (; at >= 0; at = text.IndexOf(query, at + query.Length, comparison))
                 {
@@ -91,6 +98,8 @@ public sealed partial class WordReader
                 }
             }
         }
+        foreach (var (prefix, area, nodes) in SearchContainers(includeParts))
+            Find(this, nodes, prefix, area);
         yield return new
         {
             summary = true,
@@ -114,12 +123,13 @@ public sealed partial class WordReader
         if (end < text.Length && char.IsLowSurrogate(text[end]))
             end++;
         int slash = locator.IndexOf("/row/", StringComparison.Ordinal);
-        // editLocator stays null outside the body (documented); headingLevel is omitted for paragraphs.
+        // editLocator stays null outside the body and in imported content (documented); headingLevel is omitted for paragraphs.
+        bool editable = area == "body" && !locator.Contains(ImportSegment, StringComparison.Ordinal);
         var found = new Dictionary<string, object?>
         {
             ["locator"] = locator,
             ["area"] = area,
-            ["editLocator"] = area == "body" ? slash < 0 ? locator : locator[..slash] : null,
+            ["editLocator"] = editable ? slash < 0 ? locator : locator[..slash] : null,
             ["blockType"] = level is null ? "paragraph" : "heading"
         };
         if (level is not null) found["headingLevel"] = level + 1;
@@ -140,22 +150,32 @@ public sealed partial class WordReader
         {
             ct.ThrowIfCancellationRequested();
             blocks++;
+            if (IsImport(node) && Imported(node, blocks, ct).Reader is { } imported)
+            {
+                int index = 0;
+                foreach (var child in imported.BodyElements())
+                    Add(imported, child, BodyPrefix + blocks + ImportSegment + ++index);
+            }
+            else Add(this, node, BodyPrefix + blocks);
+        }
+        void Add(WordReader reader, XElement node, string locator)
+        {
             if (node.Name != W + "p")
-                continue;
-            var (level, problem) = Outline(node);
+                return;
+            var (level, problem) = reader.Outline(node);
             if (problem is not null)
                 styleProblems++;
             if (level is null || level + 1 > maxLevel)
-                continue;
+                return;
             var heading = new Dictionary<string, object?>
             {
-                ["locator"] = BodyPrefix + blocks,
+                ["locator"] = locator,
                 ["block"] = blocks,
                 ["level"] = level + 1
             };
             if ((string?)node.Element(W + "pPr")?.Element(W + "pStyle")?.Attribute(W + "val") is { } styleId) heading["styleId"] = styleId;
-            if (ListItem(node)?.Label is { } label) heading["label"] = label;
-            heading["text"] = ParagraphText(node);
+            if (reader.ListItem(node)?.Label is { } label) heading["label"] = label;
+            heading["text"] = reader.ParagraphText(node);
             headings.Add(heading);
         }
         yield return new

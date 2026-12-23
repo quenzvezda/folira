@@ -116,8 +116,16 @@ internal static class HtmlConversion
     public static Result Convert(Stream source, string output, CancellationToken ct, Action<string>? progress = null)
     {
         Interlocked.Increment(ref Runs);
-        var (encoding, skip, name) = DetectEncoding(source, ct);
         using var file = new FileStream(output, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        var result = Convert(source, file, ct, progress);
+        file.Flush(true);
+        return result;
+    }
+
+    // file: an empty seekable stream, left open. An HTML part of a Word document is converted in memory.
+    public static Result Convert(Stream source, Stream file, CancellationToken ct, Action<string>? progress = null)
+    {
+        var (encoding, skip, name) = DetectEncoding(source, ct);
         long documentBytes;
         Builder second;
         Package package;
@@ -142,7 +150,6 @@ internal static class HtmlConversion
             if (documentBytes > MaxDocumentBytes) throw DocumentTooLarge();
             package.Finish();
         }
-        file.Flush(true);
         return new(documentBytes, second.BodyBlocks, name, package.Embedded, second.Tables, second.Sheets);
     }
 

@@ -25,6 +25,8 @@ public sealed class MarkdownSummary
     public int LinkedImages { get; set; }
     public int EmptyParagraphsSkipped { get; set; }
     public int UnsupportedBlocks { get; set; }
+    /// <summary>Embedded HTML pages or Word documents whose content is in the text (altChunk).</summary>
+    public int ImportedParts { get; set; }
     public int TrackedChanges { get; set; }
     public int StrikeRuns { get; set; }
     /// <summary>Highlighted pieces of text per stored colour name.</summary>
@@ -49,12 +51,29 @@ public sealed partial class WordReader
         {
             ct.ThrowIfCancellationRequested();
             summary.Blocks++;
+            if (IsImport(node) && Imported(node, summary.Blocks, ct).Reader is { } imported)
+            {
+                summary.ImportedParts++;
+                lastWasList = false;
+                foreach (var child in imported.BodyElements())
+                {
+                    ct.ThrowIfCancellationRequested();
+                    imported.BodyMarkdown(child, md, summary, ct);
+                    MarkdownBound(md);
+                }
+                continue;
+            }
             BodyMarkdown(node, md, summary, ct);
-            if (md.Length > MaxMarkdownCharacters)
-                throw new FoliraException("output_limit", "The Markdown text exceeds 32 million characters.", "Read the document in block ranges with read instead.");
+            MarkdownBound(md);
         }
         summary.TrackedChanges = body.Descendants().Count(e => e.Name == W + "ins" || e.Name == W + "del" || e.Name == W + "moveFrom" || e.Name == W + "moveTo");
         return md.ToString().TrimEnd() + "\n";
+    }
+
+    static void MarkdownBound(StringBuilder md)
+    {
+        if (md.Length > MaxMarkdownCharacters)
+            throw new FoliraException("output_limit", "The Markdown text exceeds 32 million characters.", "Read the document in block ranges with read instead.");
     }
 
     void BodyMarkdown(XElement node, StringBuilder md, MarkdownSummary summary, CancellationToken ct)
@@ -100,7 +119,7 @@ public sealed partial class WordReader
         {
             var docPr = blip.Ancestors().FirstOrDefault(a => a.Name == Wp + "inline" || a.Name == Wp + "anchor")?.Element(Wp + "docPr");
             string alt = Escape(((string?)docPr?.Attribute("descr")).NullIfBlank() ?? ((string?)docPr?.Attribute("title")).NullIfBlank() ?? "image").Replace('\n', ' ').Replace("\r", "");
-            if ((string?)blip.Attribute(R + "embed") is { } embed) { images.Add("![" + alt + "](" + embed + ")"); summary.Images++; }
+            if ((string?)blip.Attribute(R + "embed") is { } embed) { images.Add("![" + alt + "](" + idPrefix + embed + ")"); summary.Images++; }
             else { images.Add("[linked image, not fetched: " + alt + "]"); summary.LinkedImages++; }
         }
         if (inline.All(c => char.IsWhiteSpace(c) || c == '\u00A0') && images.Count == 0)
@@ -344,7 +363,7 @@ public partial class Tools
         {
             source = SourceOf(source),
             output = new { path = destination, revision = "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), mimeType = "text/markdown; charset=utf-8", bytes = bytes.Length, characters = markdown.Length },
-            summary = new { blocks = summary.Blocks, headings = summary.Headings, paragraphs = summary.Paragraphs, listItems = summary.ListItems, tables = summary.Tables, tableRows = summary.TableRows, mergedCells = summary.MergedCells, nestedTables = summary.NestedTables, images = summary.Images, linkedImages = summary.LinkedImages, emptyParagraphsSkipped = summary.EmptyParagraphsSkipped, unsupportedBlocks = summary.UnsupportedBlocks, trackedChanges = summary.TrackedChanges, strikeRuns = summary.StrikeRuns, highlightRuns = summary.HighlightRuns }
+            summary = new { blocks = summary.Blocks, headings = summary.Headings, paragraphs = summary.Paragraphs, listItems = summary.ListItems, tables = summary.Tables, tableRows = summary.TableRows, mergedCells = summary.MergedCells, nestedTables = summary.NestedTables, images = summary.Images, linkedImages = summary.LinkedImages, emptyParagraphsSkipped = summary.EmptyParagraphsSkipped, unsupportedBlocks = summary.UnsupportedBlocks, importedParts = summary.ImportedParts, trackedChanges = summary.TrackedChanges, strikeRuns = summary.StrikeRuns, highlightRuns = summary.HighlightRuns }
         };
     }
 }
