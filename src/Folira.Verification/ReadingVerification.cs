@@ -138,6 +138,8 @@ public static partial class ReadingVerification
         await SkipEmptyAndEscapingAsync(directory, tools);
         await WordTableFormatsAsync(directory, tools);
         await MarkdownAsync(directory, tools);
+        await WordNumberingAsync(directory, tools);
+        await WordMarksAsync(directory, tools);
         await SessionChecksAsync(policy, tools, x, w);
         await ProtocolChecksAsync(directory, x, w);
         // The only source alteration above was intentional synthetic fixture augmentation.

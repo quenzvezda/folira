@@ -8,6 +8,8 @@ namespace Folira;
 // same reported formatting are merged, and default-valued properties are omitted, so
 // the list stays close to the plain text size. Only direct run properties are
 // reported; formatting inherited from paragraph/character styles is not resolved.
+// strike and highlight carry meaning (withdrawn text, colour legends), so they are reported
+// with their value although edit_word cannot write them.
 // Direct properties the writer cannot reproduce (colour, size, font, rStyle, ...) are
 // named in a read-only otherFormatting list so a read/replace round trip never drops
 // them silently; edit_word ignores that field.
@@ -33,6 +35,10 @@ public sealed partial class WordReader
                 item["italic"] = true;
             if (properties?.Element(W + "u") is { } underline && (string?)underline.Attribute(W + "val") != "none")
                 item["underline"] = true;
+            if (On(properties?.Element(W + "strike")) || On(properties?.Element(W + "dstrike")))
+                item["strike"] = true;
+            if ((string?)properties?.Element(W + "highlight")?.Attribute(W + "val") is { } colour && colour != "none")
+                item["highlight"] = colour;
             var link = run.Ancestors(W + "hyperlink").FirstOrDefault(h => h.Ancestors().Contains(paragraph));
             if (link is not null)
                 Hyperlink(link, item);

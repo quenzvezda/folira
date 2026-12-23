@@ -21,9 +21,10 @@ public sealed partial class WordReader
             // basedOn only links styles of the same type; character/table/numbering
             // styles never carry paragraph outline levels.
             string type = (string?)style.Attribute(W + "type") ?? "paragraph";
+            string id = (string?)style.Attribute(W + "styleId") ?? "";
+            LoadStyleNumbering(style, type, id);
             if (type != "paragraph")
                 continue;
-            string id = (string?)style.Attribute(W + "styleId") ?? "";
             int? outline = (int?)style.Element(W + "pPr")?.Element(W + "outlineLvl")?.Attribute(W + "val");
             string? basedOn = (string?)style.Element(W + "basedOn")?.Attribute(W + "val");
             paragraphStyles[id] = (outline, basedOn);

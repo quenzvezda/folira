@@ -154,6 +154,7 @@ public sealed partial class WordReader
                 ["level"] = level + 1
             };
             if ((string?)node.Element(W + "pPr")?.Element(W + "pStyle")?.Attribute(W + "val") is { } styleId) heading["styleId"] = styleId;
+            if (ListItem(node)?.Label is { } label) heading["label"] = label;
             heading["text"] = ParagraphText(node);
             headings.Add(heading);
         }

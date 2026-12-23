@@ -18,6 +18,8 @@ This roadmap defines the intended first release and the evidence required to shi
 
 **Update 2026-12-22** · The tables of an HTML file are readable as sheets as well. Reports that web applications export as `.xls` are usually one long HTML table, and as a document they could not be read by range or by key. The outermost tables that are not layout wrappers are now sheets `table1`, `table2`, ... for `read` ranges, `find_rows`, `search` with sheets and `compare` with ranges; `inspect` lists them in `data.source.tables`. Cells stay text as shown, `colspan`/`rowspan` are merged areas, and nested tables are text of their cell. The document view is unchanged. See [tables as sheets](docs/TOOLS.md#tables-of-an-html-file-as-sheets).
 
+**Update 2026-12-23** · Three gaps found while reading a real specification document are closed. List and heading numbers are counted from `numbering.xml` without Office and appear in `read` (`list`), `inspect` (`label`) and `export_word_markdown`; the counting rules were checked against the labels Word reports. Strikethrough and highlight colours are kept in the Markdown export, counted in its summary and reported by `includeRuns`. Word comments carry `parentId` and `resolved`. See [list and heading numbers](docs/TOOLS.md#list-and-heading-numbers).
+
 ## Product direction
 
 Provide local document tools that agents can call without generating one-off scripts for routine Office work. Prioritize reliable results, explicit document semantics, bounded resource use, and reviewable changes.

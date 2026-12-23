@@ -155,6 +155,8 @@ public sealed partial class WordReader : IDisposable
             };
             if (outline is not null) paragraph["headingLevel"] = outline + 1;
             if (style is not null) paragraph["styleId"] = style;
+            // compare ignores numbering: one inserted item would change every later label.
+            if (!OmitEmptyLists && ListItem(node) is { } list) paragraph["list"] = list;
             paragraph["text"] = ParagraphText(node);
             var problems = (styleProblem is null ? unsupported : unsupported.Append(styleProblem)).ToArray();
             // The lean format (and compare) state only what is true for this paragraph.
@@ -222,7 +224,7 @@ public sealed partial class WordReader : IDisposable
         return cell;
     }
     // A block inside a lean cell: its locator is derived, a plain paragraph (no heading level,
-    // style, image, marker, runs or revisions) is just its text.
+    // style, numbering, image, marker, runs or revisions) is just its text.
     static object LeanInCell(object block)
     {
         if (block is TableBlock table)

@@ -245,7 +245,7 @@ public static partial class WordVerification
         var otherExpected = new List<Dictionary<string, object>>
         {
             new() { ["text"] = "red ", ["otherFormatting"] = new[] { "color", "sz" } },
-            new() { ["text"] = "struck ", ["otherFormatting"] = new[] { "strike" } },
+            new() { ["text"] = "struck ", ["strike"] = true, ["otherFormatting"] = new[] { "strike" } },
             new() { ["text"] = "link", ["underline"] = true, ["hyperlink"] = link },
         };
         bool otherMatches = otherRuns == JsonSerializer.Serialize(otherExpected, Contract.OutputJson);

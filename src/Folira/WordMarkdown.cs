@@ -26,20 +26,20 @@ public sealed class MarkdownSummary
     public int EmptyParagraphsSkipped { get; set; }
     public int UnsupportedBlocks { get; set; }
     public int TrackedChanges { get; set; }
+    public int StrikeRuns { get; set; }
+    /// <summary>Highlighted pieces of text per stored colour name.</summary>
+    public SortedDictionary<string, int> HighlightRuns { get; } = new(StringComparer.Ordinal);
 }
 
 // Main-body DOCX → Markdown for reading long documents with a fraction of read's bytes.
 // Text follows read: deleted revision text and mc:Fallback duplicates are omitted,
-// field results are kept and instructions dropped. Headings use outline levels; list
-// markers come from numbering formats (labels are not evaluated); tables become pipe
+// field results are kept and instructions dropped. Headings use outline levels; list items
+// and numbered headings carry the label Word shows (WordNumbering.cs); tables become pipe
 // tables whose merged-away cells are left empty; images are referenced by relationship ID.
 public sealed partial class WordReader
 {
     static readonly XNamespace Wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
     internal const int MaxMarkdownCharacters = 32_000_000;
-
-    Dictionary<string, Dictionary<int, string>>? numberFormats;
-    Dictionary<string, (string? NumId, int? Level, string? BasedOn)>? styleNumbering;
 
     public string Markdown(MarkdownSummary summary, CancellationToken ct)
     {
@@ -94,7 +94,7 @@ public sealed partial class WordReader
     {
         var (outline, _) = Outline(paragraph);
         bool heading = outline is not null;
-        string inline = Inline(paragraph, heading).Replace('\f', '\n').Replace('\u000E', ' ');
+        string inline = Inline(paragraph, heading, summary).Replace('\f', '\n').Replace('\u000E', ' ');
         var images = new List<string>();
         foreach (var blip in paragraph.Descendants(A + "blip").Where(b => !b.Ancestors(WordMarkup.Mc + "Fallback").Any()))
         {
@@ -107,23 +107,26 @@ public sealed partial class WordReader
             return (null, false);
         string text = images.Count == 0 ? inline : inline.TrimEnd() + (inline.Trim().Length == 0 ? "" : " ") + string.Join(" ", images);
         var lines = text.Split('\n').Select(l => l.Trim(' ', '\t', '\u00A0')).Where(l => l.Length > 0).ToArray();
+        var list = ListItem(paragraph);
+        string label = Escape(list?.Label ?? "");
         if (heading)
         {
             summary.Headings++;
-            string headingText = string.Join(" ", lines);
+            string headingText = (label.Length > 0 ? label + " " : "") + string.Join(" ", lines);
             return cell ? (Cell("**" + headingText + "**"), false) : (new string('#', Math.Clamp(outline!.Value + 1, 1, 6)) + " " + headingText, false);
         }
         string marker = "";
-        if (ListOf(paragraph) is { } list)
+        if (list is not null)
         {
-            string format = NumberFormat(list.NumId, list.Level);
-            marker = format == "none" ? "" : format == "bullet" ? "- " : "1. ";
-            if (!cell) marker = new string(' ', 2 * list.Level) + marker;
+            // A label Markdown does not read as a list marker (a., 1.1, (1)) follows a bullet.
+            marker = list.Format == "bullet" ? "- " : label.Length == 0 ? "" : cell || ListMarker.IsMatch(label) ? label + " " : "- " + label + " ";
+            if (!cell && marker.Length > 0) marker = new string(' ', 2 * (list.Level - 1)) + marker;
             summary.ListItems++;
         }
         else summary.Paragraphs++;
         if (cell) return (Cell(marker + string.Join("\n", lines)), marker.Length > 0);
-        string indent = new(' ', marker.Length);
+        // Continuation lines align with the item's text, after its list marker.
+        string indent = new(' ', marker.Length == 0 ? 0 : marker.IndexOf(' ', 2 * (list!.Level - 1)) + 1);
         var result = new StringBuilder(marker);
         for (int i = 0; i < lines.Length; i++)
             result.Append(i == 0 ? "" : "\n" + indent).Append(LineStart(lines[i]));
@@ -132,14 +135,33 @@ public sealed partial class WordReader
 
     static string Cell(string text) => text.Replace("|", "\\|").Replace("\n", "<br>");
 
-    // Inline text with bold/italic and external hyperlinks; headings keep plain text.
-    string Inline(XElement paragraph, bool plain)
+    static readonly Regex ListMarker = new(@"^\d{1,9}[.)]$", RegexOptions.CultureInvariant);
+
+    // The formatting Markdown shows. Headings keep only strikethrough and highlight, which say
+    // something about the text; bold and italic there are decoration.
+    sealed record Emphasis(bool Bold, bool Italic, bool Strike, string? Highlight, string? Link);
+
+    static Emphasis EmphasisOf(Dictionary<string, object> run, bool plain) => new(
+        !plain && run.ContainsKey("bold"), !plain && run.ContainsKey("italic"), run.ContainsKey("strike"),
+        run.GetValueOrDefault("highlight") as string, plain ? null : (run.GetValueOrDefault("hyperlink") as string).NullIfBlank());
+
+    // Inline text with bold/italic, strikethrough, highlight and external hyperlinks. Neighbouring
+    // runs that differ only in formatting Markdown does not show are one piece.
+    string Inline(XElement paragraph, bool plain, MarkdownSummary summary)
     {
-        var text = new StringBuilder();
+        var pieces = new List<(string Text, Emphasis Emphasis)>();
         foreach (var run in Runs(paragraph))
         {
-            string value = Escape((string)run["text"]);
-            bool bold = !plain && run.ContainsKey("bold"), italic = !plain && run.ContainsKey("italic");
+            var emphasis = EmphasisOf(run, plain);
+            if (pieces.Count > 0 && pieces[^1].Emphasis == emphasis)
+                pieces[^1] = (pieces[^1].Text + (string)run["text"], emphasis);
+            else
+                pieces.Add(((string)run["text"], emphasis));
+        }
+        var text = new StringBuilder();
+        foreach (var (raw, (bold, italic, strike, highlight, url)) in pieces)
+        {
+            string value = Escape(raw);
             string mark = bold && italic ? "***" : bold ? "**" : italic ? "*" : "";
             string core = value.Trim(' ', '\t', '\n', '\u00A0');
             if (core.Length > 0)
@@ -147,7 +169,17 @@ public sealed partial class WordReader
                 int lead = value.IndexOf(core, StringComparison.Ordinal);
                 string before = value[..lead], after = value[(lead + core.Length)..];
                 if (mark.Length > 0) core = mark + core + mark;
-                if (!plain && run.TryGetValue("hyperlink", out var link) && link is string url && url.Length > 0)
+                if (strike)
+                {
+                    core = "~~" + core + "~~";
+                    summary.StrikeRuns++;
+                }
+                if (highlight is not null)
+                {
+                    core = "<mark class=\"" + new string(highlight.Where(char.IsAsciiLetterOrDigit).ToArray()) + "\">" + core + "</mark>";
+                    summary.HighlightRuns[highlight] = summary.HighlightRuns.GetValueOrDefault(highlight) + 1;
+                }
+                if (url is not null)
                     core = "[" + core + "](" + url.Replace(" ", "%20").Replace("(", "%28").Replace(")", "%29").Replace("<", "%3C").Replace(">", "%3E") + ")";
                 value = before + core + after;
             }
@@ -164,7 +196,7 @@ public sealed partial class WordReader
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
-            if (c is '\\' or '`' or '*' or '[' or ']' or '<')
+            if (c is '\\' or '`' or '*' or '[' or ']' or '<' || c == '~' && (i > 0 && text[i - 1] == '~' || i + 1 < text.Length && text[i + 1] == '~'))
                 result.Append('\\');
             else if (c == '_' && !(i > 0 && char.IsLetterOrDigit(text[i - 1]) && i + 1 < text.Length && char.IsLetterOrDigit(text[i + 1])))
                 result.Append('\\');
@@ -254,73 +286,6 @@ public sealed partial class WordReader
         }
         return string.Join("<br>", parts);
     }
-
-    // List membership from direct numbering properties, else the paragraph style chain.
-    (string NumId, int Level)? ListOf(XElement paragraph)
-    {
-        var pPr = paragraph.Element(W + "pPr");
-        var numPr = pPr?.Element(W + "numPr");
-        string? numId = (string?)numPr?.Element(W + "numId")?.Attribute(W + "val");
-        int? level = (int?)numPr?.Element(W + "ilvl")?.Attribute(W + "val");
-        if (numId is null && (string?)pPr?.Element(W + "pStyle")?.Attribute(W + "val") is { } style)
-        {
-            LoadNumbering();
-            for (int depth = 0; style is not null && depth < 16 && styleNumbering!.TryGetValue(style, out var entry); depth++)
-            {
-                level ??= entry.Level;
-                if (entry.NumId is not null) { numId = entry.NumId; break; }
-                style = entry.BasedOn;
-            }
-        }
-        return numId is null or "0" ? null : (numId, Math.Clamp(level ?? 0, 0, 8));
-    }
-
-    string NumberFormat(string numId, int level)
-    {
-        LoadNumbering();
-        return numberFormats!.TryGetValue(numId, out var levels) && levels.TryGetValue(level, out var format) ? format : "bullet";
-    }
-
-    void LoadNumbering()
-    {
-        if (numberFormats is not null) return;
-        numberFormats = new(StringComparer.Ordinal);
-        styleNumbering = new(StringComparer.Ordinal);
-        var rel = rels.FirstOrDefault(r => ((string?)r.Attribute("Type"))?.EndsWith("/numbering", StringComparison.Ordinal) == true && (string?)r.Attribute("TargetMode") != "External");
-        if (rel is not null && Resolve("word/document.xml", rel) is var part && zip.GetEntry(part) is not null)
-        {
-            var numbering = Load(zip, part).Root;
-            var abstracts = new Dictionary<string, Dictionary<int, string>>(StringComparer.Ordinal);
-            foreach (var abstractNum in numbering?.Elements(W + "abstractNum") ?? [])
-                if ((string?)abstractNum.Attribute(W + "abstractNumId") is { } id)
-                    abstracts[id] = Levels(abstractNum);
-            foreach (var num in numbering?.Elements(W + "num") ?? [])
-            {
-                if ((string?)num.Attribute(W + "numId") is not { } numId) continue;
-                var levels = new Dictionary<int, string>(abstracts.GetValueOrDefault((string?)num.Element(W + "abstractNumId")?.Attribute(W + "val") ?? "") ?? []);
-                foreach (var over in num.Elements(W + "lvlOverride"))
-                    if ((int?)over.Attribute(W + "ilvl") is { } ilvl && (string?)over.Element(W + "lvl")?.Element(W + "numFmt")?.Attribute(W + "val") is { } format)
-                        levels[ilvl] = format;
-                numberFormats[numId] = levels;
-            }
-        }
-        if (zip.GetEntry("word/styles.xml") is not null)
-            foreach (var style in Load(zip, "word/styles.xml").Root?.Elements(W + "style") ?? [])
-                if ((string?)style.Attribute(W + "type") == "paragraph" && (string?)style.Attribute(W + "styleId") is { } id)
-                {
-                    var numPr = style.Element(W + "pPr")?.Element(W + "numPr");
-                    styleNumbering[id] = ((string?)numPr?.Element(W + "numId")?.Attribute(W + "val"), (int?)numPr?.Element(W + "ilvl")?.Attribute(W + "val"), (string?)style.Element(W + "basedOn")?.Attribute(W + "val"));
-                }
-    }
-
-    static Dictionary<int, string> Levels(XElement abstractNum)
-    {
-        var levels = new Dictionary<int, string>();
-        foreach (var lvl in abstractNum.Elements(W + "lvl"))
-            if ((int?)lvl.Attribute(W + "ilvl") is { } ilvl)
-                levels[ilvl] = (string?)lvl.Element(W + "numFmt")?.Attribute(W + "val") ?? "decimal";
-        return levels;
-    }
 }
 
 static class MarkdownText
@@ -332,8 +297,8 @@ public partial class Tools
 {
     [McpServerTool(Name = "export_word_markdown", Title = "Export Word as Markdown",
         ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Write a Word (.docx/.docm/.doc) main body as Markdown to a new .md at an absent outputPath: headings, bold/italic, "
-        + "links, lists, pipe tables (merged cells empty), images as relationship IDs for read_word_image. "
+    [Description("Write a Word (.docx/.docm/.doc) main body as Markdown to a new .md at an absent outputPath: headings and list items with "
+        + "their numbers, bold/italic/strike, highlight, links, pipe tables (merged cells empty), images as relationship IDs for read_word_image. "
         + "Returns path, revision and counts, not the text; read the file to use it. Never overwrites.")]
     // A .doc source is converted through Office first, as for the read tools (RouteAsync).
     public Task<CallToolResult> ExportWordMarkdown(string path, string outputPath, string? expectedRevision = null, CancellationToken cancellationToken = default,
@@ -379,7 +344,7 @@ public partial class Tools
         {
             source = SourceOf(source),
             output = new { path = destination, revision = "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), mimeType = "text/markdown; charset=utf-8", bytes = bytes.Length, characters = markdown.Length },
-            summary = new { blocks = summary.Blocks, headings = summary.Headings, paragraphs = summary.Paragraphs, listItems = summary.ListItems, tables = summary.Tables, tableRows = summary.TableRows, mergedCells = summary.MergedCells, nestedTables = summary.NestedTables, images = summary.Images, linkedImages = summary.LinkedImages, emptyParagraphsSkipped = summary.EmptyParagraphsSkipped, unsupportedBlocks = summary.UnsupportedBlocks, trackedChanges = summary.TrackedChanges }
+            summary = new { blocks = summary.Blocks, headings = summary.Headings, paragraphs = summary.Paragraphs, listItems = summary.ListItems, tables = summary.Tables, tableRows = summary.TableRows, mergedCells = summary.MergedCells, nestedTables = summary.NestedTables, images = summary.Images, linkedImages = summary.LinkedImages, emptyParagraphsSkipped = summary.EmptyParagraphsSkipped, unsupportedBlocks = summary.UnsupportedBlocks, trackedChanges = summary.TrackedChanges, strikeRuns = summary.StrikeRuns, highlightRuns = summary.HighlightRuns }
         };
     }
 }
