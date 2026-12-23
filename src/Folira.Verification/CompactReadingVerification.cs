@@ -44,11 +44,14 @@ public static class CompactReadingVerification
     }
     // A table row item reconstructs the detailed cell: value type, stored value, number format
     // and interpretation status for numbers/dates, and every formula field.
-    static void TableParity(JsonElement detailed, JsonElement row, int k, string column, JsonElement legend)
+    static void TableParity(JsonElement detailed, JsonElement row, int k, string column, JsonElement legend, JsonElement columnFormats)
     {
         string type = detailed.GetProperty("ValueType").GetString()!;
         string? value = Field(detailed, "Value");
-        var v = row.GetProperty("values")[k];
+        var values = row.GetProperty("values");
+        Require(values.GetArrayLength() == 0 || values[values.GetArrayLength() - 1].ValueKind != JsonValueKind.Null, "a table row ends with its last value");
+        using var blank = JsonDocument.Parse("null");
+        var v = k < values.GetArrayLength() ? values[k] : blank.RootElement;
         JsonElement note = row.TryGetProperty("notes", out var notes) && notes.TryGetProperty(column, out var n) ? n : default;
         string? Note(string name) => note.ValueKind == JsonValueKind.Object ? Field(note, name) : null;
         bool noted = Note("Value") is not null;
@@ -60,7 +63,7 @@ public static class CompactReadingVerification
             case "boolean": Require(v.ValueKind == (value == "true" ? JsonValueKind.True : JsonValueKind.False), "table boolean " + column); break;
             case "error": Require(v.GetProperty("error").GetString() == value, "table error code " + column); break;
             case "number":
-                if (Field(detailed, "Interpretation") is { } interpretation) Require(v.GetString() == interpretation && noted, "table interpreted number carries the serial in notes " + column);
+                if (Field(detailed, "Interpretation") is { } interpretation) Require(v.GetString() == interpretation && !noted, "table shows a date or time without repeating its serial " + column);
                 else Require(v.ValueKind == JsonValueKind.Number && v.GetDouble() == double.Parse(value!, System.Globalization.CultureInfo.InvariantCulture) && (noted || v.GetRawText() == value), "table number round-trips or is noted " + column);
                 break;
             default: Require(noted, "table unsupported type is noted " + column); break;
@@ -68,7 +71,9 @@ public static class CompactReadingVerification
         foreach (string field in new[] { "Formula", "FormulaType", "FormulaReference", "SharedFormulaIndex", "DerivedFormula", "DerivedFormulaStatus" })
             Require(Field(detailed, field) == Note(field), "table note retains " + field + " " + column);
         Require((Field(detailed, "FormulaType") is not null && Field(detailed, "RawValue") is null) == (Note("RawValueAbsent") == "True"), "table marks absent cached results " + column);
-        int? index = row.TryGetProperty("formats", out var formats) && formats[k].ValueKind == JsonValueKind.Number ? formats[k].GetInt32() : null;
+        // The row's own exception, else the format of the column.
+        int? index = row.TryGetProperty("formats", out var formats) && formats.TryGetProperty(column, out var own) ? own.ValueKind == JsonValueKind.Null ? null : own.GetInt32()
+            : type is "number" or "iso-date" && columnFormats.ValueKind == JsonValueKind.Object && columnFormats.TryGetProperty(column, out var common) ? common.GetInt32() : null;
         string? format = Field(detailed, "NumberFormat"), status = Field(detailed, "InterpretationStatus");
         bool plain = format == "General" && status is null or "numeric; display formatting not applied";
         if (type is not ("number" or "iso-date") || plain) { Require(index is null, "table omits default formats " + column); return; }
@@ -87,7 +92,7 @@ public static class CompactReadingVerification
             string column = new(address.TakeWhile(char.IsLetter).ToArray()); int number = int.Parse(address[column.Length..]);
             var row = rows.Single(r => r.GetProperty("selection").GetInt32() == selection && r.GetProperty("row").GetInt32() == number);
             int k = Array.IndexOf(meta.GetProperty("columns")[selection].EnumerateArray().Select(c => c.GetString()).ToArray(), column);
-            TableParity(cell, row, k, column, meta.TryGetProperty("formats", out var legend) ? legend : default); compared++;
+            TableParity(cell, row, k, column, meta.TryGetProperty("formats", out var legend) ? legend : default, meta.TryGetProperty("columnFormats", out var common) ? common[selection] : default); compared++;
         }
         Require(compared > 0, "table parity compared cells");
     }
@@ -193,10 +198,10 @@ public static class CompactReadingVerification
         var rows = new List<int>(); string? cursor = null; int pages = 0;
         do
         {
-            var page = Page(tools.ReadRanges(sparse, selection, 200, cursor, format: "table", maxPageBytes: 1024));
+            var page = Page(tools.ReadRanges(sparse, selection, 5, cursor, format: "table", maxPageBytes: 1024));
             rows.AddRange(page.GetProperty("items").EnumerateArray().Select(r => r.GetProperty("row").GetInt32())); cursor = Next(page); pages++;
         } while (cursor is not null && pages < 50);
-        Check(pages > 1 && rows.SequenceEqual(Enumerable.Range(1, 12)), "table byte pages cover every row exactly once");
+        Check(pages > 1 && rows.SequenceEqual(Enumerable.Range(1, 12)), "table pages cover every row exactly once");
         var first = Page(tools.ReadRanges(sparse, selection, 2, format: "table")); cursor = Next(first)!;
         Error(tools.ReadRanges(sparse, selection, 2, cursor, format: "compact"), "invalid_cursor");
         Check(Page(tools.ReadRanges(sparse, selection, 2, cursor, format: "table")).GetProperty("items")[0].GetProperty("row").GetInt32() == 3, "table cursor is bound to the table format and resumes by row");

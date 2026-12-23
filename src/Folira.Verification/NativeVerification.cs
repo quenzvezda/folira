@@ -251,7 +251,7 @@ public static class NativeVerification
             Check(items.First(x => x.GetProperty("address").GetString() == "E1").GetProperty("display").GetProperty("mergeArea").GetString() == "E1:F1", "native merged area location");
             Check(items.First(x => x.GetProperty("address").GetString() == "E3").GetProperty("nativeValueType").GetString() == "number", "numeric HRESULT-shaped value remains numeric");
             Check(native.GetProperty("view").GetProperty("freezePanes").GetBoolean() && native.GetProperty("view").GetProperty("zoom").GetInt32() == 85, "native view properties");
-            Check(items.First(x => x.GetProperty("address").GetString() == "D2").GetProperty("display").GetProperty("fillColor").GetInt32() == 255, "effective conditional red fill observed");
+            Check(items.First(x => x.GetProperty("address").GetString() == "D2").GetProperty("display").GetProperty("fillColor").GetString() == "FF0000", "effective conditional red fill observed");
             for (int i = 0; i < 5; i++)
             {
                 var clock = Stopwatch.StartNew(); var read = Json(await n.ReadAsync(source, "Data", "A2:E2", false, null));

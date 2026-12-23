@@ -359,7 +359,7 @@ public partial class Tools
             var published = await Writes.Write(outputPath, ".xlsx", path, expectedRevision, overwrite, cancellationToken, async (source, output) =>
             {
                 (notes, appended) = PackageWriter.AppendRows(source!, output, sheet, records, headerRow, headerMatch, fillFormulas, cancellationToken);
-                await Writes.Recalculate(output, sheet, cancellationToken);
+                notes = [.. await Writes.Recalculate(output, sheet, cancellationToken), .. notes];
             });
             var result = JsonSerializer.SerializeToNode(WithNotes(published, notes))!.AsObject();
             result["appended"] = JsonSerializer.SerializeToNode(appended);

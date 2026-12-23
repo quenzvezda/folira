@@ -204,7 +204,7 @@ public sealed partial class NativeExcel : IDisposable
         try { await CloseCoreAsync(); if (quarantined || Office.NativeQuarantined) throw Error("cleanup_unknown", "Owned Excel cleanup is unconfirmed; native cache is quarantined."); return State; }
         finally { Office.Lane.Release(); }
     }
-    public async Task<object> ReadAsync(string path, string sheet, string range, bool appearance, string? expected, CancellationToken ct = default, string? outputPath = null, bool numberFormatHints = false)
+    public async Task<object> ReadAsync(string path, string sheet, string range, bool appearance, string? expected, CancellationToken ct = default, string? outputPath = null, bool numberFormatHints = false, bool detachedLinks = false)
     {
         ReadingPackage.Kind(path, ".xlsx");
         var rect = ReadingPackage.Rectangle(range);
@@ -221,7 +221,7 @@ public sealed partial class NativeExcel : IDisposable
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             using var outputGuard = destination is null ? null : PathGuard.Open(Path.GetDirectoryName(destination)!, true);
             if (destination is not null && File.Exists(destination)) throw Error("output_exists", "Output already exists; overwriting is not supported.");
-            int saveCalculation = Preflight(source.ContentPath, destination is not null);
+            int saveCalculation = Preflight(source.ContentPath, destination is not null, detachedLinks);
             budget.Token.ThrowIfCancellationRequested();
             // Source lock persists through validation/publication only, never across calls.
             async Task<object> Operation()
@@ -337,7 +337,7 @@ public sealed partial class NativeExcel : IDisposable
             }
         }
     }
-    internal static int Preflight(string path, bool recalculate, bool render = false)
+    internal static int Preflight(string path, bool recalculate, bool detachedLinks = false)
     {
         using var z = ReadingPackage.Open(path);
         // Connections may refresh on open independently of UpdateLinks. Refuse these
@@ -345,8 +345,8 @@ public sealed partial class NativeExcel : IDisposable
         if (z.Entries.Any(e => e.FullName.StartsWith("xl/macrosheets/", StringComparison.OrdinalIgnoreCase) || e.FullName.Equals("xl/connections.xml", StringComparison.OrdinalIgnoreCase) || e.FullName.StartsWith("xl/queryTables/", StringComparison.OrdinalIgnoreCase) || e.FullName.Contains("vbaProject", StringComparison.OrdinalIgnoreCase)))
             throw Error("unsupported_native_content", "Native cache refuses macros and data connections/query tables (including refresh-on-open).");
         if (recalculate) CheckPathSensitiveFormulas(z);
-        // Rendering detaches workbook links instead (WorkbookLinks).
-        if (recalculate && !render)
+        // Rendering and targeted edits detach workbook links in their private copy (WorkbookLinks).
+        if (recalculate && !detachedLinks)
             foreach (var part in z.Entries.Where(e => e.FullName.StartsWith("xl/externalLinks/_rels/", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)))
             {
                 var rels = ReadingPackage.Load(z, part.FullName);

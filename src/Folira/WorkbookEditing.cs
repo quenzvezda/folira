@@ -19,24 +19,24 @@ public static partial class PackageWriter
     static readonly HashSet<string> refusedRelationships = new(StringComparer.OrdinalIgnoreCase)
     {
         "vbaProject", "vbaProjectSignature", "xlMacrosheet", "xlIntlMacrosheet", "dialogsheet",
-        "externalLink", "externalLinkPath", "connections", "queryTable", "xmlMaps", "tableSingleCells",
+        "connections", "queryTable", "xmlMaps", "tableSingleCells",
         "volatileDependencies", "oleObject", "package", "control", "activeXControlBinary", "ctrlProp",
         "attachedToolbars", "keyMapCustomizations", "origin", "signature", "certificate"
     };
 
     static readonly string[] refusedContentTypes =
     [
-        "macroEnabled", "vbaProject", "ms-office.vba", "macrosheet", "dialogsheet", "externalLink", "connections",
+        "macroEnabled", "vbaProject", "ms-office.vba", "macrosheet", "dialogsheet", "connections",
         "queryTable", "xmlMaps", "tableSingleCells", "volatileDependencies", "oleObject", "activeX",
         "controlproperties", "digital-signature"
     ];
 
     static readonly Regex refusedPart = new(
-        @"^(xl/(macrosheets|dialogsheets|externalLinks|queryTables|activeX|embeddings|ctrlProps)/|xl/(connections|xmlMaps|volatileDependencies)\.xml$|_xmlsignatures/)|vbaProject",
+        @"^(xl/(macrosheets|dialogsheets|queryTables|activeX|embeddings|ctrlProps)/|xl/(connections|xmlMaps|volatileDependencies)\.xml$|_xmlsignatures/)|vbaProject",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     static void RefuseActive(string found) => Refuse(
-        "Macros, external links, data connections/query tables, XML maps, real-time data, embedded/OLE objects, " +
+        "Macros, DDE/OLE links, data connections/query tables, XML maps, real-time data, embedded/OLE objects, " +
         "ActiveX/form controls and digital signatures are outside targeted editing (found " + found + ").");
 
     static string RelationshipKind(XElement relationship) => ((string?)relationship.Attribute("Type") ?? "").Split('/').Last();
@@ -65,6 +65,11 @@ public static partial class PackageWriter
             using var output = new MemoryStream();
             input.CopyTo(output);
             result.Add(name, output.ToArray());
+            // A link to another workbook is inert here: its part, target and last values are carried
+            // byte for byte, and nothing follows it.
+            if (name.StartsWith(WorkbookLinks.Folder, StringComparison.OrdinalIgnoreCase) && !name.StartsWith(WorkbookLinks.RelationshipFolder, StringComparison.OrdinalIgnoreCase)
+                && (!name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) || !WorkbookLinks.IsWorkbookLink(Xml(result[name]).Root)))
+                RefuseActive(name);
         }
         foreach (var (name, bytes) in result.Where(p => p.Key.EndsWith(".rels", StringComparison.Ordinal)))
         {
@@ -82,8 +87,8 @@ public static partial class PackageWriter
                 {
                     // Hyperlink targets are never resolved or fetched; Excel follows them only
                     // when a user clicks. Other external targets (linked images, OLE) are refused.
-                    if (!kind.Equals("hyperlink", StringComparison.OrdinalIgnoreCase))
-                        Refuse("External relationships other than hyperlinks are outside targeted editing (found " + kind + " in " + name + ").");
+                    if (!kind.Equals("hyperlink", StringComparison.OrdinalIgnoreCase) && !WorkbookLinks.IsPath(name, relationship))
+                        Refuse("External relationships other than hyperlinks and links to workbooks are outside targeted editing (found " + kind + " in " + name + ").");
                     continue;
                 }
                 string owner = name == "_rels/.rels" ? "" : name.Replace("/_rels/", "/")[..^5];
@@ -346,6 +351,8 @@ public static partial class PackageWriter
     static List<string> CarriedContentNotes(Dictionary<string, byte[]> parts, bool calculationChainRemoved, bool inlineText, bool validationsOnEditedSheets)
     {
         var notes = new List<string>();
+        if (parts.Keys.Any(n => n.StartsWith(WorkbookLinks.Folder, StringComparison.OrdinalIgnoreCase)))
+            notes.Add("Links to other workbooks are carried unchanged and were not refreshed; a relative link is resolved from the folder of the new file.");
         if (parts.Keys.Any(n => n.StartsWith("xl/pivotCache/", StringComparison.OrdinalIgnoreCase)))
             notes.Add("PivotTable caches are carried unchanged and are not refreshed; PivotTables show their previous data until refreshed in Excel.");
         if (parts.Keys.Any(n => n.StartsWith("xl/charts/", StringComparison.OrdinalIgnoreCase)))

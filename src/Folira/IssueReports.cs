@@ -110,7 +110,7 @@ public static class ReportKinds
         "invalid_input", "invalid_path", "file_not_found", "access_denied", "out_of_root", "internal_path",
         "stale_revision", "source_changed", "output_exists", "overwrite_required", "conflicting_edits",
         "not_checkpoint", "not_regular_file", "delete_refused", "sheet_not_found", "page_out_of_range",
-        "invalid_cursor", "continuation_expired", "conversion_changed",
+        "invalid_cursor", "continuation_expired", "conversion_changed", "history_off", "history_unavailable",
         "artifact_unavailable", "stale_artifact", "artifact_changed", "cancelled", "native_cancelled",
         "roots_required", "invalid_root", "invalid_source_limit", "invalid_toolsets",
     };

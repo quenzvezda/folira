@@ -129,7 +129,7 @@ public partial class Tools
                 string first;
                 using (var reader = new WorkbookReader(output))
                     first = reader.Sheets[0].Name;
-                await Writes.Recalculate(output, first, cancellationToken);
+                notes = [.. await Writes.Recalculate(output, first, cancellationToken), .. notes];
             });
             var result = JsonSerializer.SerializeToNode(WithNotes(published, notes))!.AsObject();
             result["replacement"] = JsonSerializer.SerializeToNode(report);

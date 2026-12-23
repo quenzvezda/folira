@@ -20,6 +20,8 @@ public static class VerificationHost
         {
             args = SelectProduct(arguments);
             DisableReportsForVerification(args.FirstOrDefault());
+            // Servers and tools under test never see the user's workbook history: this directory does not exist.
+            Environment.SetEnvironmentVariable(WorkbookHistory.DirectoryVariable, Path.Combine(Path.GetTempPath(), "folira-verify-history-" + Guid.NewGuid().ToString("N")));
             switch (args.FirstOrDefault() ?? "help")
             {
                 case "reports-test": await IssueReportVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
@@ -31,6 +33,7 @@ public static class VerificationHost
                 case "client-registration-test": await ClientRegistrationVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "date-lookup-test": await DateLookupVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "excel-direct-test": await ExcelDirectVerification.RunAsync(Path.GetFullPath(args[1])); return 0;
+                case "agent-eval-test": await AgentEvaluation.RunAsync(Path.GetFullPath(args[1])); return 0;
                 case "native-output-test": await NativeCompactVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "restructure-test": await RestructureVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
                 case "excel-edit-test": await ExcelEditingVerification.RunAsync(Path.GetFullPath(args[1]), args.Contains("--office")); return 0;
@@ -54,7 +57,7 @@ public static class VerificationHost
                         "folira-verify [--product <path to folira.exe>] <command>. Without --product, folira.exe next to this tool is used.\n"
                         + "Commands: access-test | foundation-test | reading-test [--skip-benchmark] | native-test [--office] [--skip-benchmark] [--skip-long-idle]"
                         + " | writing-test [--office] | word-test [--office] | reports-test | render-test [--office] [--clipping-only] [--lease-only]"
-                        + " | readiness-test [--office] | hardening-test [--office] [--load] | compact-reading-test | date-lookup-test | excel-direct-test | tabular-test | legacy-test [--office] | html-test | client-registration-test"
+                        + " | readiness-test [--office] | hardening-test [--office] [--load] | compact-reading-test | date-lookup-test | excel-direct-test | agent-eval-test | tabular-test | legacy-test [--office] | html-test | client-registration-test"
                         + " | native-output-test [--office] | restructure-test [--office] | excel-edit-test [--office] | deep-render-test [--office]"
                         + " | native-read-limit-test [--office] | selftest [--office] | benchmark [--office], each followed by a fresh directory;"
                         + " fixtures <directory> [rows].");

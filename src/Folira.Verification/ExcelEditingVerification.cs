@@ -313,7 +313,14 @@ public static partial class ExcelEditingVerification
         {
             p.Add("xl/externalLinks/externalLink1.xml", Xml($"<externalLink xmlns=\"{SNs}\"/>"), Type + "spreadsheetml.externalLink+xml");
             p["xl/_rels/workbook.xml.rels"] = p["xl/_rels/workbook.xml.rels"].Replace("</Relationships>", $"<Relationship Id=\"rId9\" Type=\"{RNs}/externalLink\" Target=\"externalLinks/externalLink1.xml\"/></Relationships>");
-        }, "external workbook link refused");
+        }, "a link part without a workbook (DDE, OLE or unknown) refused");
+        string linked = Variant(directory, "workbook-link", false, p =>
+        {
+            p.Add("xl/externalLinks/externalLink1.xml", Xml($"<externalLink xmlns=\"{SNs}\"><externalBook xmlns:r=\"{RNs}\" r:id=\"rId1\"><sheetNames><sheetName val=\"List\"/></sheetNames></externalBook></externalLink>"), Type + "spreadsheetml.externalLink+xml");
+            p["xl/externalLinks/_rels/externalLink1.xml.rels"] = Xml($"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{RNs}/externalLinkPath\" Target=\"../team/other.xlsx\" TargetMode=\"External\"/></Relationships>");
+            p["xl/_rels/workbook.xml.rels"] = p["xl/_rels/workbook.xml.rels"].Replace("</Relationships>", $"<Relationship Id=\"rId9\" Type=\"{RNs}/externalLink\" Target=\"externalLinks/externalLink1.xml\"/></Relationships>");
+        });
+        Accepted(linked, data, "a link to another workbook does not block a targeted edit");
         Case("connections", false, p => p.Add("xl/connections.xml", Xml($"<connections xmlns=\"{SNs}\"/>"), Type + "spreadsheetml.connections+xml"), "data connections refused");
         Case("query-table", false, p => p.Add("xl/queryTables/queryTable1.xml", Xml($"<queryTable xmlns=\"{SNs}\" name=\"q\" connectionId=\"1\"/>"), Type + "spreadsheetml.queryTable+xml"), "query table refused");
         Case("activex", false, p => p.Add("xl/activeX/activeX1.xml", Xml("<ax:ocx xmlns:ax=\"http://schemas.microsoft.com/office/2006/activeX\" ax:classid=\"{00000000-0000-0000-0000-000000000000}\"/>"), "application/vnd.ms-office.activeX+xml"), "ActiveX control part refused");

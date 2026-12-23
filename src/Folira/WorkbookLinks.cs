@@ -22,6 +22,12 @@ static class WorkbookLinks
             && (string?)relation.Attribute("Type") is { } type
             && type[(type.LastIndexOf('/') + 1)..] is "externalLinkPath" or "externalLinkLongPath" or "xlPathMissing" or "xlStartup" or "xlAlternateStartup" or "xlLibrary";
 
+    internal static bool IsWorkbookLink(XElement? root)
+        => root?.Name == S + "externalLink" && root.Element(S + "externalBook") is not null && !root.Descendants().Any(e => e.Name.LocalName is "ddeLink" or "oleLink");
+
+    // Whether a formula reads a linked workbook: Excel stores such a reference as [n]Sheet!A1.
+    internal static bool InFormula(string formula) => System.Text.RegularExpressions.Regex.IsMatch(formula, @"\[[0-9]+\]");
+
     /// <summary>Whether the package holds link parts, all of them plain links to workbooks.</summary>
     internal static bool Check(ZipArchive zip)
     {
@@ -31,8 +37,7 @@ static class WorkbookLinks
             if (Under(entry, RelationshipFolder, ".rels"))
                 continue; // its targets are checked with every other relationship part
             var root = Under(entry, Folder, ".xml") ? Load(zip, entry.FullName).Root : null;
-            if (root?.Name != S + "externalLink" || root.Element(S + "externalBook") is null
-                || root.Descendants().Any(e => e.Name.LocalName is "ddeLink" or "oleLink"))
+            if (!IsWorkbookLink(root))
                 throw new FoliraException("unsupported_native_content", "Native rendering refuses DDE and OLE links and link parts it does not recognize.",
                     "Render a copy without these links. Values stored in the workbook can be read with read.");
         }

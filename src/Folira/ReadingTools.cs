@@ -67,29 +67,31 @@ public partial class Tools
     // may use up to the hard maxPageBytes. Workbook ranges pass softPageBytes null and keep
     // their strict maxPageBytes.
     CallToolResult ReadPage(string path, string? expectedRevision, string? continuation, int pageSize, object query, CancellationToken ct, Func<string, IEnumerable<object>> read, int maxPageBytes = PageLimits.MaxPageBytes, Func<string, object?>? metadata = null, int? softPageBytes = PageLimits.SoftPageBytes, bool inspect = false, bool sheets = false)
-        => Guard(() => WithSource(path, expectedRevision, ct, source => new
+        => Guard(() => WithSource(path, expectedRevision, ct, source =>
         {
-            source = SourceOf(source, inspect),
-            result = pagination.Page(read(source.ContentPath), new
+            var page = pagination.Page(read(source.ContentPath), new
             {
                 path = source.Path.ToUpperInvariant(),
                 query
-            }, source.Revision, pageSize, continuation, ct, maxPageBytes, metadata?.Invoke(source.ContentPath), softPageBytes, bindItems: source.ConvertedFrom is not null)
+            }, source.Revision, pageSize, continuation, ct, maxPageBytes, metadata?.Invoke(source.ContentPath), softPageBytes, bindItems: source.ConvertedFrom is not null);
+            Remember(source, ct);
+            return new { source = SourceOf(source, inspect), result = page };
         }, sheets));
     // The workbook branch of the read tool (ReadTools.cs); not an MCP tool itself.
-    public CallToolResult ReadRanges(string path, RangeSelection[] ranges, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default, [RangeFormats] string format = "table", bool skipBlanks = false, [PageBytes] int maxPageBytes = 20000, CsvOptions? csv = null)
+    public CallToolResult ReadRanges(string path, RangeSelection[] ranges, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default, [RangeFormats] string format = "table", bool skipBlanks = false, [PageBytes] int maxPageBytes = 20000, CsvOptions? csv = null, int? maxTextChars = null)
         => ReadPage(path, expectedRevision, continuation, pageSize, new
         {
             operation = "ranges",
             ranges,
             format,
             skipBlanks,
+            maxTextChars,
             csv
-        }, cancellationToken, p => RangeItems(p, ranges, format, skipBlanks, csv, cancellationToken), maxPageBytes, p => RangeMetadata(p, ranges, format, skipBlanks, csv, cancellationToken), softPageBytes: null, sheets: true);
-    static IEnumerable<object> RangeItems(string path, RangeSelection[] ranges, string format, bool skipBlanks, CsvOptions? csv, CancellationToken ct)
+        }, cancellationToken, p => RangeItems(p, ranges, format, skipBlanks, csv, cancellationToken, maxTextChars), maxPageBytes, p => RangeMetadata(p, ranges, format, skipBlanks, csv, cancellationToken), softPageBytes: null, sheets: true);
+    static IEnumerable<object> RangeItems(string path, RangeSelection[] ranges, string format, bool skipBlanks, CsvOptions? csv, CancellationToken ct, int? maxTextChars)
     {
         using var workbook = new WorkbookReader(path, csv, ct);
-        foreach (var item in workbook.Ranges(ranges, ct, format, skipBlanks))
+        foreach (var item in workbook.Ranges(ranges, ct, format, skipBlanks, maxTextChars))
             yield return item;
     }
     static object RangeMetadata(string path, RangeSelection[] ranges, string format, bool skipBlanks, CsvOptions? csv, CancellationToken ct)

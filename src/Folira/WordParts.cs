@@ -216,6 +216,26 @@ public sealed partial class WordReader
         }
     }
 
+    // A comment of plain paragraphs in the lean format: who, when, where, its thread and its text.
+    // Pasted logs and scripts make some comments very long, so the text ends after this many characters.
+    internal const int LeanCommentCharacters = 600;
+
+    static Dictionary<string, object?> LeanComment(XElement entry, string id, CommentState state, List<string> anchors, string text)
+    {
+        var comment = new Dictionary<string, object?> { ["kind"] = "comment", ["id"] = id, ["author"] = (string?)entry.Attribute(W + "author"), ["date"] = (string?)entry.Attribute(W + "date") };
+        if (state.ParentId is not null) comment["parentId"] = state.ParentId;
+        if (state.ParentStatus is not null) comment["parentStatus"] = state.ParentStatus;
+        if (state.Resolved is not null) comment["resolved"] = state.Resolved;
+        comment["anchors"] = anchors;
+        if (anchors.Count == 0) comment["anchorStatus"] = "no anchor found in main-body blocks";
+        bool cut = text.Length > LeanCommentCharacters;
+        int keep = cut && char.IsHighSurrogate(text[LeanCommentCharacters - 1]) ? LeanCommentCharacters - 1 : LeanCommentCharacters;
+        comment["text"] = cut ? text[..keep] + "..." : text;
+        // Stated with the length, never silent: format detailed returns the whole comment.
+        if (cut) comment["clipped"] = new { textLength = text.Length, whole = "format detailed" };
+        return comment;
+    }
+
     public IEnumerable<object> Parts(IReadOnlySet<string> kinds, CancellationToken ct)
     {
         var parts = RelatedParts();
@@ -279,6 +299,11 @@ public sealed partial class WordReader
                 if (part.Kind == "comment")
                 {
                     var state = CommentStates()[entry];
+                    if (Lean && blocks.Select(PlainText).ToArray() is var texts && texts.All(t => t is not null))
+                    {
+                        yield return LeanComment(entry, id, state, anchoredAt, string.Join("\n", texts));
+                        continue;
+                    }
                     var comment = new Dictionary<string, object?>
                     {
                         ["kind"] = part.Kind,

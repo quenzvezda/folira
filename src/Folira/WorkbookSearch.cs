@@ -64,7 +64,7 @@ public sealed partial class WorkbookReader
             yield return item;
         }
     }
-    public IEnumerable<object> Find(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct, string keyType = "stored", string format = "compact")
+    public IEnumerable<object> Find(string[] sheets, string keyHeader, string key, string[] columns, int? headerRow, CancellationToken ct, string keyType = "stored", string format = "compact", int? maxTextChars = null)
     {
         if (columns is { Length: 0 }) throw new InputException(EmptyColumns);
         if (sheets is null || columns is null || key is null || sheets.Length is < 1 or > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) || columns.Length > 32 || string.IsNullOrWhiteSpace(keyHeader) || keyHeader.Length > 128 || key.Length > 64000 || columns.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 128))
@@ -81,20 +81,27 @@ public sealed partial class WorkbookReader
             if (headerRow is < 1 or > 1048576)
                 throw new InputException("headerRow must be 1..1048576; omit it to detect the header in rows 1..50.");
             var candidates = new List<(int Row, Dictionary<string, List<int>> Map)>();
+            var scannedRows = new List<(int, List<StoredCell>)>();
             foreach (var row in Rows(sheet, ct, headerRow ?? 1, headerRow ?? 50))
             {
                 if (headerRow.HasValue && row.Row != headerRow)
                     continue;
+                scannedRows.Add(row);
                 var map = row.Cells.Where(c => c.Value is not null).GroupBy(c => c.Value!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Select(c => Address(c.Address).Col).ToList(), StringComparer.Ordinal);
                 if (needed.All(map.ContainsKey))
                     candidates.Add((row.Row, map));
+            }
+            if (candidates.Count == 0)
+            {
+                yield return HeaderNotFound(sheet, needed, scannedRows);
+                continue;
             }
             if (candidates.Count != 1 || candidates[0].Map.Where(x => needed.Contains(x.Key)).Any(x => x.Value.Count != 1))
             {
                 yield return new
                 {
                     sheet,
-                    status = candidates.Count == 0 ? "header_not_found" : "ambiguous_header",
+                    status = "ambiguous_header",
                     candidateRows = candidates.Select(x => x.Row).ToArray(),
                     duplicateHeaders = candidates.SelectMany(x => x.Map.Where(h => needed.Contains(h.Key) && h.Value.Count > 1).Select(h => new { row = x.Row, header = h.Key, columnIndices = h.Value })).ToArray(),
                     matching = "exact ordinal, no trimming; detected headers scan rows 1..50"
@@ -110,19 +117,12 @@ public sealed partial class WorkbookReader
                 if (row.Cells.Any(c => Address(c.Address).Col == found.Map[keyHeader][0] && Matches(c)))
                     matches++;
             }
-            yield return new
-            {
-                sheet,
-                status = matches > 1 ? "duplicate_key" : matches == 1 ? "unique_key" : "key_not_found",
-                headerRow = found.Row,
-                matchCount = matches,
-                summary = true
-            };
+            yield return LookupResult(sheet, matches > 1 ? "multiple_rows" : matches == 1 ? "unique_key" : "key_not_found", found.Row, matches, key);
             foreach (var row in Rows(sheet, ct, found.Row + 1, selectedColumns: needed.Select(h => found.Map[h][0]).ToHashSet()))
             {
                 if (!row.Cells.Any(c => Address(c.Address).Col == found.Map[keyHeader][0] && Matches(c)))
                     continue;
-                yield return LookupRow(sheet, row.Row, row.Cells, columns.Distinct(StringComparer.Ordinal).Select(header => (header, found.Map[header][0])), format);
+                yield return LookupRow(sheet, row.Row, row.Cells, columns.Distinct(StringComparer.Ordinal).Select(header => (header, found.Map[header][0])), format, maxTextChars: maxTextChars);
             }
         }
     }

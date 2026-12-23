@@ -293,7 +293,7 @@ public static class HtmlVerification
         Check(outline.GetProperty("source").GetProperty("tables").GetRawText() == "[{\"sheet\":\"table1\",\"area\":\"A1:C5\"}]" && HtmlConversion.Runs == runs, "inspect lists the tables that can be read as sheets, from the cached document snapshot");
         var read = Data(await tools.Read(xls, ranges: [new(null, "A1:C5")]));
         var rows = read.GetProperty("result").GetProperty("items").EnumerateArray().Select(Row).ToArray();
-        Check(rows.Select(r => string.Join("|", r)).SequenceEqual(["Name|Value|Note", "Span two||Tall", "A|B|", "Ragged only||", "Outer\nInner one | Inner two|x|y"]) && rows[1][1] is null && rows[2][2] is null,
+        Check(rows.Select(r => string.Join("|", r)).SequenceEqual(["Name|Value|Note", "Span two||Tall", "A|B", "Ragged only", "Outer\nInner one | Inner two|x|y"]) && rows[1][1] is null && rows[2].Length == 2,
             "ranges read a table as a sheet: a merged area holds its text once, a nested table is text of its cell: " + string.Join(" / ", rows.Select(r => string.Join("|", r))));
         Check(Format(read) == "html" && read.GetProperty("source").GetProperty("revision").GetString() == Revision(xls)
             && read.GetProperty("result").GetProperty("metadata").GetProperty("selections")[0].GetProperty("locatorPrefix").GetString() == "table1#", "a sheet read reports the original revision, contentFormat html and table1# locators");
@@ -327,7 +327,7 @@ public static class HtmlVerification
             "find_rows finds a row by key in an HTML table; values stay text as shown: " + string.Join(" ", found.Select(f => f.GetRawText())));
         Check(Items(await tools.FindRows(export, ["table1"], "Status", "Open", ["Code"], filters: [new ColumnFilter("No", "78")])).EnumerateArray().Count(i => i.TryGetProperty("values", out _)) == 1, "find_rows filters apply to an HTML table");
         var blank = Items(await tools.Read(export, ranges: [new("table1", "D79:D79")]));
-        Check(blank[0].GetProperty("values")[0].ValueKind == JsonValueKind.Null, "a cell with only &nbsp; is blank");
+        Check(blank[0].GetProperty("values").GetArrayLength() == 0, "a cell with only &nbsp; is blank");
         var hits = Items(await tools.Search(export, "00042", sheets: ["table1", "table2"], headerRow: 1)).EnumerateArray().ToArray();
         var second = hits.Single(i => i.TryGetProperty("summary", out _) && i.GetProperty("sheet").GetString() == "table2");
         Check(hits.Count(i => i.TryGetProperty("locator", out _)) == 2 && hits.Any(i => i.TryGetProperty("locator", out var l) && l.GetString() == "table1#B43") && hits.Any(i => i.TryGetProperty("locator", out var l) && l.GetString() == "table2#B2")

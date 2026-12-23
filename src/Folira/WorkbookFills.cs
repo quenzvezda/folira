@@ -125,7 +125,7 @@ public sealed partial class WorkbookReader
         => color is null ? null : Rgb(color.Trim().TrimStart('#')) ?? throw new InputException("fillColor must be six hex RGB digits such as FFFF00, as fills in read shows them.");
 
     // Neighbouring cells of one fill as one entry: {"A:X":"FFFF00"}. White looks like no fill and is left out.
-    static Dictionary<string, string>? FillRuns(IEnumerable<(int Column, string? Color)> cells)
+    internal static Dictionary<string, string>? FillRuns(IEnumerable<(int Column, string? Color)> cells)
     {
         Dictionary<string, string>? runs = null;
         int first = 0, last = 0;

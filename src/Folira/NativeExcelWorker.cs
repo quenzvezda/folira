@@ -184,7 +184,7 @@ public static partial class NativeExcelWorker
                                         dynamic merge = Keep((object)cell.MergeArea);
                                         mergeArea = (string)merge.Address[false, false];
                                     }
-                                    display = new { text = errorText, numberFormat = (string)format.NumberFormat, fillColor = (object)fill.Color, fontColor = (object)font.Color, bold = (object)font.Bold, wrapText = (object)cell.WrapText, colorEncoding = "raw Office OLE_COLOR; low byte red (BGR integer layout)", merged, mergeArea, columnWidth = (object)cell.ColumnWidth, rowHeight = (object)cell.RowHeight };
+                                    display = new { text = errorText, numberFormat = (string)format.NumberFormat, fillColor = FillRgb((object)fill.Pattern, (object)fill.Color), fontColor = Rgb((object)font.Color), bold = (object)font.Bold, wrapText = (object)cell.WrapText, merged, mergeArea, columnWidth = (object)cell.ColumnWidth, rowHeight = (object)cell.RowHeight };
                                 }
                                 ReleaseRequest(retained);
                             }
@@ -314,6 +314,13 @@ public static partial class NativeExcelWorker
     static object? RangeValue(object? value, int row, int column)
         => value is Array array ? array.GetValue(row + array.GetLowerBound(0), column + array.GetLowerBound(1)) : value;
 
+    // Office colours are integers with red in the low byte; reads show RRGGBB, as the direct tools do.
+    // null: no single colour, for example a cell with text in several colours.
+    static string? Rgb(object? color)
+        => color is double or int ? Convert.ToInt32(color, CultureInfo.InvariantCulture) is var n and >= 0 ? FormattableString.Invariant($"{n & 255:X2}{n >> 8 & 255:X2}{n >> 16 & 255:X2}") : null : null;
+    // A cell without a fill reports white with pattern xlNone (-4142).
+    static string? FillRgb(object? pattern, object? color)
+        => Rgb(color) is "FFFFFF" && pattern is double or int && Convert.ToInt32(pattern, CultureInfo.InvariantCulture) == -4142 ? null : Rgb(color);
     static object? Scalar(object? value) => value is ErrorWrapper e ? new { errorCode = e.ErrorCode } : value;
     static void Release(object value) { if (Marshal.IsComObject(value)) try { Marshal.FinalReleaseComObject(value); } catch { } }
     static int Fake(string mode, ref OwnedIdentity? identity)

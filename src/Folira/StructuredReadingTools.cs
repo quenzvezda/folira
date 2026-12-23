@@ -24,8 +24,8 @@ public partial class Tools
     [McpMeta("anthropic/alwaysLoad", true)]
     [Description("Find workbook rows by key across 1-16 sheets, returning named header columns; header rows may "
         + "differ per sheet. Use it when you know the key column, else search. Exact on stored values; "
-        + "keyType=date, headerMatch, keyMatch loosen it, filters narrow it. key null: any row, e.g. "
-        + "with fillColor. Missing/ambiguous headers and duplicate keys are reported.")]
+        + "keyType=date, headerMatch, keyMatch loosen it; filters (also gt, gte, lt, lte for numbers and "
+        + "ISO dates) narrow it. key null: any row. Counts and sums: use summarize.")]
     public Task<CallToolResult> FindRows(string path, string[] sheets, string keyHeader, string? key, string[] columns, int? headerRow = null, [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null, CancellationToken cancellationToken = default,
         [AllowedValues("stored", "date")] string keyType = "stored",
         [RangeFormats] string format = "table",
@@ -34,11 +34,13 @@ public partial class Tools
         ColumnFilter[]? filters = null,
         [Description("Rows with a cell of this RGB fill in any column, e.g. FFFF00.")] string? fillColor = null,
         [Description("Leave out rows hidden by a filter or by hand.")] bool visibleOnly = false,
+        [Description("Cut longer texts, to save tokens.")] int? maxTextChars = null,
         CsvOptions? csv = null,
         IProgress<ProgressNotificationValue>? progress = null)
         => RouteAsync(progress, cancellationToken, [(path, expectedRevision)], () =>
         {
             WorkbookOnly(path, "find_rows", "Use search to find text in a Word document.");
+            WorkbookReader.ValidateTextLimit(maxTextChars, format);
             string target = IsHtml(path) ? ReadFormats.HtmlTables(path) : ReadFormats.Describe(ReadFormat.Workbook, path);
             CheckCsv(path, target, csv);
             if (ReadFormats.IsDelimited(path) || IsHtml(path))
@@ -61,8 +63,9 @@ public partial class Tools
                 filters,
                 fillColor,
                 visibleOnly,
+                maxTextChars,
                 csv
-            }, cancellationToken, p => WorkbookItems(p, csv, cancellationToken, w => key is not null && fillColor is null && !visibleOnly && IsExactLookup(headerMatch, keyMatch, filters) ? w.Find(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format) : w.FindMatching(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format, headerMatch, keyMatch, filters, fillColor, visibleOnly)),
+            }, cancellationToken, p => WorkbookItems(p, csv, cancellationToken, w => key is not null && fillColor is null && !visibleOnly && IsExactLookup(headerMatch, keyMatch, filters) ? w.Find(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format, maxTextChars) : w.FindMatching(sheets, keyHeader, key, columns, headerRow, cancellationToken, keyType, format, headerMatch, keyMatch, filters, fillColor, visibleOnly, maxTextChars)),
                 metadata: p => DelimitedText.NulMetadata(p, csv, cancellationToken), sheets: true);
         }, () => true);
     // The workbook branch of the read tool (ReadTools.cs); not an MCP tool itself.
@@ -197,6 +200,8 @@ public partial class Tools
                 rightPath = r.Path.ToUpperInvariant(),
                 query
             }, l.Revision + ":" + r.Revision, pageSize, continuation, ct, metadata: metadata?.Invoke(l.ContentPath, r.ContentPath), softPageBytes: PageLimits.SoftPageBytes, bindItems: l.ConvertedFrom is not null || r.ConvertedFrom is not null);
+            Remember(l, ct);
+            Remember(r, ct);
             l.Verify();
             r.Verify();
             ct.ThrowIfCancellationRequested();

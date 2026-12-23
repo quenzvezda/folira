@@ -97,6 +97,8 @@ public static partial class ExcelDirectVerification
         evidence["threadedComments"] = ThreadedCommentChecks(directory, tools);
         evidence["images"] = ImageChecks(directory, tools);
         evidence["fills"] = FillChecks(directory, tools);
+        evidence["changes"] = ChangeChecks(directory, tools);
+        evidence["summary"] = SummaryChecks(directory, tools);
         await ProtocolChecks(directory);
         await File.WriteAllTextAsync(Path.Combine(directory, "excel-direct.json"), JsonSerializer.Serialize(new { status = "pass", scope = "synthetic direct OpenXML reading and editing-preparation checks; no Office activation", evidence }, Program.Json));
         Console.WriteLine("Excel direct-processing verification complete; synthetic fixtures only, Office not started.");
@@ -118,8 +120,8 @@ public static partial class ExcelDirectVerification
         int[] Rows(JsonElement items) => items.EnumerateArray().Where(i => i.TryGetProperty("row", out _)).Select(i => i.GetProperty("row").GetInt32()).ToArray();
 
         var exact = Find("CASE-001", ["status"]);
-        Check(exact[0].GetProperty("status").GetString() == "header_not_found" && exact[0].GetProperty("matching").GetString() == "exact ordinal, no trimming; detected headers scan rows 1..50" && !exact[0].TryGetProperty("headerMatch", out _),
-            "default exact lookup unchanged: trailing-space header is not found and legacy matching text is kept");
+        Check(exact[0].GetProperty("status").GetString() == "header_not_found" && exact[0].GetProperty("likelyHeader").GetRawText() == "{\"row\":1,\"headers\":[\"Key\",\"status\",\"Owner\",\"Region\"]}" && exact[0].GetProperty("note").GetString()!.Contains("trimmedCaseInsensitive", StringComparison.Ordinal),
+            "an exact lookup does not find a trailing-space header, and says which headers there are and how to match them");
         var trimmed = Find("CASE-001", ["Status", "Owner"], headerMatch: "trimmedCaseInsensitive");
         var summary = trimmed[0];
         Check(summary.GetProperty("status").GetString() == "unique_key" && Rows(trimmed).SequenceEqual([2]) &&
@@ -134,7 +136,7 @@ public static partial class ExcelDirectVerification
         Check(Count("CASE-003", "trimmed") == 1, "trimmed key matching removes no-break spaces");
         Check(Count("CASE-00", "contains") == 4 && Count("case-00", "containsCaseInsensitive") == 5 && Count("case-00", "contains") == 1, "contains modes are ordinal substrings with explicit case behaviour");
         var duplicate = Find("case-001", ["Owner"], "trimmedCaseInsensitive", "trimmedCaseInsensitive");
-        Check(duplicate[0].GetProperty("status").GetString() == "duplicate_key" && Rows(duplicate).SequenceEqual([2, 3]), "loose key duplicates are counted before rows are listed");
+        Check(duplicate[0].GetProperty("status").GetString() == "multiple_rows" && Rows(duplicate).SequenceEqual([2, 3]), "loose key duplicates are counted before rows are listed");
         ColumnFilter[] north = [new("Region", "North"), new("STATUS", "ready", "caseInsensitive")];
         var filtered = Find("case-00", ["Owner"], "trimmedCaseInsensitive", "containsCaseInsensitive", north);
         Check(filtered[0].GetProperty("matchCount").GetInt32() == 4 && Rows(filtered).SequenceEqual([2, 4, 5, 6]) && filtered[0].GetProperty("filters").GetArrayLength() == 2 &&
@@ -142,8 +144,8 @@ public static partial class ExcelDirectVerification
         Check(Count("case-00", "containsCaseInsensitive", [.. north, new("Owner", "ave", "containsCaseInsensitive")]) == 2, "a third filter narrows the AND result");
         Check(Count("case-00", "containsCaseInsensitive", [new("Owner", "")]) == 0, "an empty-text filter does not match absent cells");
         var filterOnly = Find("CASE-001", ["Owner"], filters: [new("Region", "North")], sheet: "Loose");
-        Check(filterOnly[0].GetProperty("status").GetString() == "header_not_found" && filterOnly[0].GetProperty("matching").GetString()!.Contains("headers: exact ordinal"),
-            "exact headers with filters still refuse the trailing-space header and state the rule");
+        Check(filterOnly[0].GetProperty("status").GetString() == "header_not_found" && filterOnly[0].TryGetProperty("likelyHeader", out _),
+            "exact headers with filters still refuse the trailing-space header and list the headers");
         Check(Find("CASE-001", ["Owner"], "trimmed", filters: [new("Missing", "x")])[0].GetProperty("status").GetString() == "header_not_found", "missing filter header is explicit");
 
         Check(Find("CASE-001", ["Status"], sheet: "LooseAmbiguous")[0].GetProperty("status").GetString() == "unique_key", "exact headers distinguish 'Status' and 'status '");

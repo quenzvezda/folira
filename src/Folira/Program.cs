@@ -34,16 +34,18 @@ public static class Program
                         using var reportStore = reporting.Store;
                         serverTools.Reporting = reporting;
                         serverTools.EnabledToolsets = toolsets.Enabled;
+                        serverTools.History = WorkbookHistory.ForServer();
                         // The limit hint points at report_issue, so it needs the support tool set.
                         ReportKinds.HintEnabled = reportStore is not null && toolsets.Enabled.Contains(Toolsets.Support);
-                        builder.Services.AddMcpServer(options => options.ServerInstructions = ServerGuide.For(toolsets.Enabled)).WithStdioServerTransport()
-                            .WithTools(Toolsets.Create(serverTools, toolsets.Enabled))
+                        builder.Services.AddMcpServer(options => options.ServerInstructions = ServerGuide.For(toolsets.Enabled, serverTools.History is { Enabled: true })).WithStdioServerTransport()
+                            .WithTools(Toolsets.Create(serverTools, toolsets.Enabled, serverTools.History is { Enabled: true }))
                             .WithRequestFilters(filters => filters.AddCallToolFilter(reporting.Filter()).AddCallToolFilter(LargeFiles.Filter(policy)));
                         using var host = builder.Build();
                         await host.RunAsync();
                         return 0;
                     }
                 case "reports": return IssueReportCli.Run(args.Skip(1).ToArray());
+                case "history": return HistoryCli.Run(args.Skip(1).ToArray());
                 case "client-registration": return ClientRegistration.Run(args.Skip(1).ToArray());
                 case "version": Console.WriteLine(Diagnostics.Version); return 0;
                 case "config": return Diagnostics.Config(args.Skip(1).ToArray());
@@ -75,7 +77,7 @@ public static class Program
                 case "native-excel-worker": return NativeExcelWorker.Run(args.Skip(1).ToArray());
                 case "office-worker": return Office.Worker(args.Skip(1).ToArray());
                 case "help":
-                    Console.WriteLine($"Folira {Diagnostics.Version} M6 readiness candidate: version | config [serve options] | serve [--toolsets read,write,native,render,support] [--access local|restricted] [--allow <directory>] [--deny <directory>] [--root <directory>] [--max-source-bytes <bytes>] [--no-reports] [--reports-dir <directory>] [--report-privacy dogfood|strict] | reports list|export <fresh-file> [--json]|clear --yes [--dir <directory>] | client-registration status|register|remove|adopt --client claude|codex|antigravity|claude-desktop [--config-root <directory>] [--client-exe <path>] (register also [--replace] [--access local|restricted] [--allow <directory>] [--deny <directory>] [--max-source-bytes <bytes>]; adopt --from <installation directory> [--register]) | doctor [--test-office] [--report <new-absolute-json-path>]. Verification commands are in the separate folira-verify.exe build tool.");
+                    Console.WriteLine($"Folira {Diagnostics.Version} M6 readiness candidate: version | config [serve options] | serve [--toolsets read,write,native,render,support] [--access local|restricted] [--allow <directory>] [--deny <directory>] [--root <directory>] [--max-source-bytes <bytes>] [--no-reports] [--reports-dir <directory>] [--report-privacy dogfood|strict] | reports list|export <fresh-file> [--json]|clear --yes [--dir <directory>] | history on|off|status|clear [<workbook>] --yes [--dir <directory>] | client-registration status|register|remove|adopt --client claude|codex|antigravity|claude-desktop [--config-root <directory>] [--client-exe <path>] (register also [--replace] [--access local|restricted] [--allow <directory>] [--deny <directory>] [--max-source-bytes <bytes>]; adopt --from <installation directory> [--register]) | doctor [--test-office] [--report <new-absolute-json-path>]. Verification commands are in the separate folira-verify.exe build tool.");
                     return 0;
                 default: throw UnknownCommand(args[0]);
             }
@@ -211,6 +213,7 @@ public partial class Tools(FilePolicy policy) : IDisposable
         report["fileAccess"] = new { mode = policy.LocalAccess ? "local" : "restricted", allowCount = policy.Roots.Length, denyCount = policy.Denied.Length };
         report["nativeExcel"] = nativeExcel.BriefState;
         report["issueReports"] = Reporting.BriefState;
+        report["history"] = History is { Enabled: true } ? "on" : "off";
         report["toolsets"] = EnabledToolsets;
         // Verification only: load and lifecycle checks observe a running server's caches and
         // memory. Agents never need this, so it stays out of the default output.

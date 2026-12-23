@@ -53,7 +53,7 @@ public static class Verification
         Check(client.ServerInstructions == ServerGuide.Instructions && ServerGuide.Instructions.Length <= ServerGuide.MaxLength && ServerGuide.Instructions.Contains("Excel") && ServerGuide.Instructions.Contains("Word"),
             $"server instructions are sent at initialization within {ServerGuide.MaxLength} characters ({ServerGuide.Instructions.Length})");
         string[] alwaysLoaded = tools.Where(t => t.ProtocolTool.Meta?["anthropic/alwaysLoad"]?.GetValue<bool>() == true).Select(t => t.Name).Order(StringComparer.Ordinal).ToArray();
-        Check(alwaysLoaded.SequenceEqual(["find_rows", "inspect", "read", "search"]), "exactly inspect, read, search and find_rows carry _meta anthropic/alwaysLoad on the wire: " + string.Join(", ", alwaysLoaded));
+        Check(alwaysLoaded.SequenceEqual(["find_rows", "inspect", "read", "search", "summarize"]), "exactly inspect, summarize, read, search and find_rows carry _meta anthropic/alwaysLoad on the wire: " + string.Join(", ", alwaysLoaded));
         Check(!tools.Any(t => t.Name is "open_read_session" or "close_read_session" or "close_native_session" or "clear_render_cache") && !tools.Any(t => t.JsonSchema.TryGetProperty("properties", out var p) && p.TryGetProperty("sessionId", out _)),
             "removed session/cache tools and every sessionId parameter are gone");
         await Progress(client, tools, fixtures, xlsx, office);
@@ -148,7 +148,10 @@ public static class Verification
             ["find_rows .format"] = V(new RangeFormatsAttribute()),
             ["find_rows .headerMatch"] = TextMatch.HeaderModes,
             ["find_rows .keyMatch"] = TextMatch.ValueModes,
-            ["find_rows .filters[].match"] = TextMatch.ValueModes,
+            ["find_rows .filters[].match"] = FilterMatch.Modes,
+            ["summarize .filters[].match"] = FilterMatch.Modes,
+            ["summarize .measures[].op"] = V(new SummaryOperationsAttribute()),
+            ["summarize .dateBy"] = V(new DatePartsAttribute()),
             ["search .match"] = TextMatch.ValueModes,
             ["search .scope"] = wordScope,
             ["read .part"] = V(new ReadPartsAttribute()),
@@ -157,7 +160,7 @@ public static class Verification
             ["read .format"] = V(new RangeFormatsAttribute()),
             ["read_native_range .format"] = formats,
             ["inspect .detail"] = ["summary", "structures"],
-            ["compare .mode"] = ["value", "raw", "formula"],
+            ["compare .mode"] = ["value", "raw", "formula", "rows"],
             ["replace_word_text .match"] = wordMatch,
             ["replace_word_text .mode"] = ["all", "first"],
             ["replace_word_text .scope"] = wordScope,
@@ -169,7 +172,7 @@ public static class Verification
             ["edit_word .edits[].replacement.type"] = blockTypes,
             ["edit_word .edits[].blocks[].type"] = blockTypes,
         };
-        foreach (string tool in new[] { "inspect", "read", "search", "find_rows", "compare" })
+        foreach (string tool in new[] { "inspect", "read", "search", "find_rows", "summarize", "compare" })
             expected[tool + " .csv.encoding"] = V(new CsvEncodingsAttribute());
         foreach (string root in new[] { "create_workbook .workbook", "edit_workbook .changes" })
         {

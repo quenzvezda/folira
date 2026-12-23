@@ -170,6 +170,8 @@ public sealed partial class WordReader : IDisposable
             bool omitEmpty = Lean || OmitEmptyLists;
             if (images.Length > 0 || !omitEmpty) paragraph["images"] = images;
             if (problems.Length > 0 || !omitEmpty) paragraph["unsupported"] = problems;
+            // Struck-through text reads like any other, so the paragraph says which text it is.
+            if (!OmitEmptyLists && Struck(node) is { Length: > 0 } struck) paragraph["struck"] = struck;
             if (IncludeRuns) paragraph["runs"] = Runs(node);
             if (IncludeRevisions) WithRevisions(paragraph, node, locator);
             return paragraph;
@@ -230,15 +232,18 @@ public sealed partial class WordReader : IDisposable
         else cell["blocks"] = blocks;
         return cell;
     }
-    // A block inside a lean cell: its locator is derived, a plain paragraph (no heading level,
-    // style, numbering, image, marker, runs or revisions) is just its text.
+    // The text of a paragraph with nothing else to say: no heading level, numbering, image, marker,
+    // runs or revisions. Its style is formatting, which format detailed shows.
+    static string? PlainText(object block)
+        => block is Dictionary<string, object?> item && item.GetValueOrDefault("type") is "paragraph" && item.Keys.All(k => k is "locator" or "type" or "styleId" or "text") ? item["text"] as string : null;
+    // A block inside a lean cell: its locator is derived, a plain paragraph is just its text.
     static object LeanInCell(object block)
     {
         if (block is TableBlock table)
             return table with { Locator = null };
         var item = (Dictionary<string, object?>)block;
-        if (item.Count == 3 && item["type"] is "paragraph" && item.TryGetValue("text", out var text))
-            return text!;
+        if (PlainText(item) is { } text)
+            return text;
         return item.Where(p => p.Key != "locator").ToDictionary(p => p.Key, p => p.Value);
     }
     // A top-level paragraph with nothing to read: no text other than spaces and tabs, no image,

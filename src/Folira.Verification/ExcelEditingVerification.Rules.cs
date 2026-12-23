@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text.Json;
 using System.Xml.Linq;
 using static Folira.ReadingPackage;
@@ -75,18 +76,48 @@ public static partial class ExcelEditingVerification
         [new("C2", "https://example.invalid/site", "Synthetic site")])]);
 
     // --office: Excel opens the rules without repair and applies the conditional format.
+    // A workbook with formulas and a link: Excel recalculates with the stored link values, and an
+    // edit is refused when a formula needs the linked file itself.
+    static async Task LinkedNative(string directory, Tools tools)
+    {
+        string Build(string name, string formula, string cached)
+        {
+            string path = Path.Combine(directory, name);
+            ExcelDirectVerification.Package(path, [new("Data", $"<worksheet xmlns='{ReadingPackage.S}'><sheetData><row r='1'><c r='A1'><v>2</v></c><c r='B1'><f>{formula}</f><v>{cached}</v></c><c r='C1'><f>A1+B1</f><v>{int.Parse(cached) + 2}</v></c></row></sheetData></worksheet>")],
+                "<externalReferences><externalReference r:id='x1'/></externalReferences>", new()
+                {
+                    ["xl/externalLinks/externalLink1.xml"] = ($"<externalLink xmlns='{ReadingPackage.S}'><externalBook xmlns:r='{ReadingPackage.R}' r:id='rId1'><sheetNames><sheetName val='List'/></sheetNames><sheetDataSet><sheetData sheetId='0'><row r='1'><cell r='A1'><v>40</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>", "application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"),
+                    ["xl/externalLinks/_rels/externalLink1.xml.rels"] = ($"<Relationships xmlns='{ReadingPackage.P}'><Relationship Id='rId1' Type='{ReadingPackage.R}/externalLinkPath' Target='../team/other.xlsx' TargetMode='External'/></Relationships>", null)
+                }, $"<Relationship Id='x1' Type='{ReadingPackage.R}/externalLink' Target='externalLinks/externalLink1.xml'/>");
+            return path;
+        }
+        string source = Build("linked.xlsx", "[1]List!A1", "40"), output = Path.Combine(directory, "linked-edited.xlsx");
+        Data(await tools.EditWorkbook(source, output, Revision(source), new([Rules("Data", [C("A1", number: 5)])])));
+        var cells = Cells(output, "Data", "A1:C1");
+        using (var before = ZipFile.OpenRead(source)) using (var after = ZipFile.OpenRead(output))
+        {
+            static string Part(ZipArchive zip, string name) { using var reader = new StreamReader(zip.GetEntry(name)!.Open()); return reader.ReadToEnd(); }
+            Check(cells["B1"].Value == "40" && cells["C1"].Value == "45" && cells["B1"].Formula == "[1]List!A1" && new[] { "xl/externalLinks/externalLink1.xml", "xl/externalLinks/_rels/externalLink1.xml.rels" }.All(p => Part(before, p) == Part(after, p)),
+                "an edit recalculates with the stored value of a link and carries the link unchanged");
+        }
+        string needsFile = Build("linked-sumif.xlsx", "SUMIF([1]List!A1:A1,40)", "40"), refused = Path.Combine(directory, "linked-sumif-edited.xlsx");
+        Error(await tools.EditWorkbook(needsFile, refused, Revision(needsFile), new([Rules("Data", [C("A1", number: 5)])])), "unsupported_edit", "a formula that needs the linked file refuses the edit instead of becoming an error");
+        Check(!File.Exists(refused), "nothing is written for it");
+    }
+
     static async Task RulesNative(string directory, Tools tools, List<OwnedIdentity> identities)
     {
+        await LinkedNative(directory, tools);
         string created = Path.Combine(directory, "rules-native.xlsx");
         Data(await tools.CreateWorkbook(created, RulesBook()));
         var data = Data(await tools.ReadNativeRange(created, "Scores", "A2:A6", appearance: true));
         var items = NativeValues(data, identities);
-        long Fill(string address) => items[address].GetProperty("display").GetProperty("fillColor").GetInt64();
-        Check(Fill("A5") == 255 && Fill("A6") == 255 && Fill("A2") != 255,
-            "Excel opens the written rules without repair; the cell-value format fills A5:A6 (values > 3) red (OLE_COLOR 255) and leaves A2 unfilled by it");
+        string? Fill(string address) => items[address].GetProperty("display").TryGetProperty("fillColor", out var color) ? color.GetString() : null;
+        Check(Fill("A5") == "FF0000" && Fill("A6") == "FF0000" && Fill("A2") is null,
+            "Excel opens the written rules without repair; the cell-value format fills A5:A6 (values > 3) red (FF0000, as read writes colours) and leaves A2 without a fill");
         string edited = Path.Combine(directory, "rules-native-edited.xlsx");
         Data(await tools.EditWorkbook(created, edited, Revision(created), new([Rules("Scores", [C("A2", number: 9)])])));
         items = NativeValues(Data(await tools.ReadNativeRange(edited, "Scores", "A2", appearance: true)), identities);
-        Check(items["A2"].GetProperty("display").GetProperty("fillColor").GetInt64() == 255, "after a value edit Excel re-evaluates the carried conditional format (A2=9 is now red)");
+        Check(items["A2"].GetProperty("display").GetProperty("fillColor").GetString() == "FF0000", "after a value edit Excel re-evaluates the carried conditional format (A2=9 is now red)");
     }
 }

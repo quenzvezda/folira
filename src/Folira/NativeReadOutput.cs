@@ -26,10 +26,9 @@ internal static class NativeReadOutput
             ct.ThrowIfCancellationRequested();
             var item = value!.DeepClone().AsObject();
             if (skipBlanks && item["nativeValueType"]?.GetValue<string>() == "blank" && item["formula"] is null) continue;
-            // The per-item semantics and colour-encoding texts are the same for every cell; the
-            // response says calculation once and docs/TOOLS.md explains the fields.
+            // The per-item semantics text is the same for every cell; the response says calculation
+            // once and docs/TOOLS.md explains the fields.
             item.Remove("semantics");
-            if (item["display"] is JsonObject shown) shown.Remove("colorEncoding");
             if (format == "compact")
             {
                 item.Remove("sheet");

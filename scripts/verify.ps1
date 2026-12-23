@@ -43,6 +43,8 @@ try {
     if ($LASTEXITCODE) { throw 'Date lookup tests failed' }
     Invoke-Check excel-direct-test (Join-Path $output 'excel-direct')
     if ($LASTEXITCODE) { throw 'Excel direct-processing tests failed' }
+    Invoke-Check agent-eval-test (Join-Path $output 'agent-eval')
+    if ($LASTEXITCODE) { throw 'Agent evaluation budgets failed' }
     Invoke-Check tabular-test (Join-Path $output 'tabular')
     if ($LASTEXITCODE) { throw 'CSV/TSV tabular tests failed' }
     Invoke-Check legacy-test (Join-Path $output 'legacy') @native

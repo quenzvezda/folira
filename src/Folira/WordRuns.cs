@@ -54,6 +54,45 @@ public sealed partial class WordReader
         return runs;
     }
 
+    static bool Marked(XElement paragraph) => paragraph.Descendants().Any(e => e.Name == W + "strike" || e.Name == W + "dstrike" || e.Name == W + "highlight");
+
+    // Neighbouring runs of one mark are one text, whatever their other formatting.
+    static IEnumerable<string> MarkedTexts(List<Dictionary<string, object>> runs, Func<Dictionary<string, object>, bool> marked)
+    {
+        var text = new StringBuilder();
+        foreach (var run in runs.Append([]))
+        {
+            if (run.Count > 0 && marked(run)) { text.Append((string)run["text"]); continue; }
+            if (text.ToString().Trim() is { Length: > 0 } whole) yield return whole.Length > 200 ? whole[..200] + "..." : whole;
+            text.Clear();
+        }
+    }
+
+    string[] Struck(XElement paragraph) => Marked(paragraph) ? MarkedTexts(Runs(paragraph), r => r.ContainsKey("strike")).Take(20).ToArray() : [];
+
+    // Marks of the body that change what its text means, for the first look at a document: struck
+    // texts with their locators, and how many texts each highlight colour has.
+    void AddMarks(Dictionary<string, object?> summary, CancellationToken ct)
+    {
+        const int Listed = 20;
+        var struck = new List<object>();
+        int count = 0;
+        var highlights = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        foreach (var (locator, node) in Walk(BodyElements(), BodyPrefix))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (node.Name != W + "p" || !Marked(node)) continue;
+            var runs = Runs(node);
+            foreach (string text in MarkedTexts(runs, r => r.ContainsKey("strike")))
+                if (count++ < Listed) struck.Add(new { locator, text });
+            foreach (string colour in runs.Select(r => r.GetValueOrDefault("highlight") as string).OfType<string>().Distinct())
+                highlights[colour] = highlights.GetValueOrDefault(colour) + MarkedTexts(runs, r => r.GetValueOrDefault("highlight") as string == colour).Count();
+        }
+        if (count > 0) summary["struckText"] = struck;
+        if (count > Listed) summary["struckTextCount"] = count;
+        if (highlights.Count > 0) summary["highlights"] = highlights;
+    }
+
     static string RunText(XElement run)
     {
         var text = new StringBuilder();

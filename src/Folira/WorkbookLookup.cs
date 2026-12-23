@@ -7,8 +7,8 @@ namespace Folira;
 // Lower-case JSON names keep the MCP input schema explicit, as for RangeSelection.
 public record ColumnFilter(
     [property: JsonPropertyName("header")] string Header,
-    [property: JsonPropertyName("value")] string Value,
-    [property: JsonPropertyName("match"), ValueModes] string Match = "exact");
+    [property: JsonPropertyName("value")] string Value = "",
+    [property: JsonPropertyName("match"), FilterModes] string Match = "exact");
 
 // Opt-in text matching for lookups and value search. "exact" is ordinal equality of the
 // decoded stored/cached string, exactly as the original find_rows contract.
@@ -71,7 +71,7 @@ public sealed partial class WorkbookReader
     // key null accepts any row with a value in the key column; fillColor keeps rows with at least
     // one cell of that fill, whatever its column; visibleOnly leaves out hidden rows.
     public IEnumerable<object> FindMatching(string[] sheets, string keyHeader, string? key, string[] columns, int? headerRow, CancellationToken ct,
-        string keyType = "stored", string format = "compact", string headerMatch = "exact", string keyMatch = "exact", ColumnFilter[]? filters = null, string? fillColor = null, bool visibleOnly = false)
+        string keyType = "stored", string format = "compact", string headerMatch = "exact", string keyMatch = "exact", ColumnFilter[]? filters = null, string? fillColor = null, bool visibleOnly = false, int? maxTextChars = null)
     {
         if (columns is { Length: 0 }) throw new InputException(EmptyColumns);
         if (sheets is null || columns is null || sheets.Length is < 1 or > 16 || sheets.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128) ||
@@ -93,11 +93,7 @@ public sealed partial class WorkbookReader
         filters ??= [];
         if (filters.Length > 8 || filters.Any(f => f is null || string.IsNullOrWhiteSpace(f.Header) || f.Header.Length > 128 || f.Value is null || f.Value.Length > 64000))
             throw new InputException("filters: at most 8, each with a header of 1..128 characters and a value of at most 64000 characters.");
-        foreach (var filter in filters)
-        {
-            TextMatch.Validate(filter.Match, TextMatch.ValueModes, "filter match");
-            TextMatch.RequireUsableExpected(filter.Value, filter.Match, "filter value");
-        }
+        var tests = filters.Select(FilterMatch.Compile).ToArray();
         if (headerRow is < 1 or > 1048576)
             throw new InputException("headerRow must be 1..1048576; omit it to detect the header in rows 1..50.");
         DateOnly dateKey = default;
@@ -113,10 +109,12 @@ public sealed partial class WorkbookReader
             ct.ThrowIfCancellationRequested();
             var needed = new[] { keyHeader }.Concat(columns).Concat(filters.Select(f => f.Header)).Select(HeaderKey).Distinct(comparer).ToArray();
             var candidates = new List<(int Row, Dictionary<string, List<(int Column, string Stored)>> Map)>();
+            var scannedRows = new List<(int, List<StoredCell>)>();
             foreach (var row in Rows(sheet, ct, headerRow ?? 1, headerRow ?? 50))
             {
                 if (headerRow.HasValue && row.Row != headerRow)
                     continue;
+                scannedRows.Add(row);
                 var map = new Dictionary<string, List<(int Column, string Stored)>>(comparer);
                 foreach (var cell in row.Cells.Where(c => c.Value is not null))
                 {
@@ -130,13 +128,13 @@ public sealed partial class WorkbookReader
             }
             if (candidates.Count != 1 || needed.Any(h => candidates[0].Map[h].Count != 1))
             {
-                yield return HeaderFailure(sheet, candidates, needed, legacyText, headerMatch, matching);
+                yield return HeaderFailure(sheet, candidates, needed, legacyText, headerMatch, matching, scannedRows);
                 continue;
             }
             var found = candidates[0];
             int ColumnOf(string header) => found.Map[HeaderKey(header)][0].Column;
             int keyColumn = ColumnOf(keyHeader);
-            var filterColumns = filters.Select(f => (Filter: f, Column: ColumnOf(f.Header))).ToArray();
+            var filterColumns = filters.Select((f, i) => (Filter: f, Column: ColumnOf(f.Header), Test: tests[i])).ToArray();
             var testColumns = filterColumns.Select(f => f.Column).Append(keyColumn).ToHashSet();
             // A fill counts in every column, so that scan parses whole rows.
             var scanned = fillColor is null ? testColumns : null;
@@ -144,7 +142,7 @@ public sealed partial class WorkbookReader
             {
                 StoredCell? At(int column) => cells.FirstOrDefault(c => Address(c.Address).Col == column);
                 return At(keyColumn) is { } keyCell && KeyMatches(keyCell) &&
-                    filterColumns.All(f => TextMatch.Matches(At(f.Column)?.Value, f.Filter.Value, f.Filter.Match));
+                    filterColumns.All(f => f.Test(At(f.Column)));
             }
             // Complete count first; the second scan streams matching rows without retaining
             // all selected cells, so a page never implies uniqueness early.
@@ -165,6 +163,7 @@ public sealed partial class WorkbookReader
             var summary = LookupSummary(sheet, found.Row, matches, key is null, matching, legacyText, headerMatch, keyMatch, filterColumns, needed, found.Map);
             if (summary is Dictionary<string, object?> loose)
             {
+                if (matches == 0 && key == "null") loose["note"] = NullKeyNote;
                 if (fillColor is not null) loose["fillColor"] = fillColor;
                 // Nothing has this fill: the fills there are, as rows per colour.
                 if (fillColor is not null && matches + hiddenMatches == 0) loose["fillColorsFound"] = colors.OrderByDescending(c => c.Value).Take(12).ToDictionary(c => c.Key, c => c.Value);
@@ -177,7 +176,7 @@ public sealed partial class WorkbookReader
             {
                 if (!RowMatches(row.Cells) || visibleOnly && IsHidden(sheet, row.Row) || fillColor is not null && !row.Cells.Any(c => c.FillColor == fillColor))
                     continue;
-                yield return LookupRow(sheet, row.Row, row.Cells, outputColumns.Select(header => (header, ColumnOf(header))), format, fillColor);
+                yield return LookupRow(sheet, row.Row, row.Cells, outputColumns.Select(header => (header, ColumnOf(header))), format, fillColor, maxTextChars);
             }
         }
     }
@@ -187,15 +186,27 @@ public sealed partial class WorkbookReader
         string key = keyType == "any" ? "key: none; every row with a value in the key column" : keyType == "stored"
             ? "key: " + TextMatch.Describe(keyMatch) + " on decoded stored/cached values; not displayed text"
             : "key: whole calendar day from supported stored/cache date interpretations or timezone-free ISO date cells; no timezone conversion; formula caches may be stale";
-        string filters = filterCount == 0 ? "" : "; " + filterCount + " filter(s) combined with AND, each using its own match mode on decoded stored/cached values; absent cells never match";
+        string filters = filterCount == 0 ? "" : "; " + filterCount + " filter(s) combined with AND, each using its own match mode on decoded stored/cached values";
         return key + "; headers: " + TextMatch.Describe(headerMatch) + "; detected headers scan rows 1..50" + filters;
     }
 
+    // No row holds every header: what the most likely header row does hold, so that one corrected
+    // call follows instead of a search for the header.
+    static object HeaderNotFound(string sheet, string[] needed, List<(int, List<StoredCell>)> scanned)
+    {
+        var (row, texts) = LikelyHeader(scanned);
+        var result = new Dictionary<string, object?> { ["sheet"] = sheet, ["status"] = "header_not_found", ["missing"] = needed.Where(h => !texts.Any(t => t.Text == h)).ToArray() };
+        if (row > 0) result["likelyHeader"] = new { row, headers = texts.Take(100).Select(t => t.Text).ToArray() };
+        result["note"] = row > 0 ? "Use these header texts. If one differs only in case or white space, pass headerMatch trimmedCaseInsensitive; if the headers are in another row, pass headerRow." : "No header row in rows 1..50; pass headerRow.";
+        return result;
+    }
+
     static object HeaderFailure(string sheet, List<(int Row, Dictionary<string, List<(int Column, string Stored)>> Map)> candidates, string[] needed,
-        bool legacyText, string headerMatch, string matching)
+        bool legacyText, string headerMatch, string matching, List<(int, List<StoredCell>)> scanned)
     {
         string status = candidates.Count == 0 ? "header_not_found" : "ambiguous_header";
         int[] candidateRows = candidates.Select(x => x.Row).ToArray();
+        if (candidates.Count == 0) return HeaderNotFound(sheet, needed, scanned);
         if (legacyText)
             return new
             {
@@ -220,19 +231,23 @@ public sealed partial class WorkbookReader
         };
     }
 
-    static object LookupSummary(string sheet, int headerRow, int matches, bool anyKey, string matching, bool legacyText, string headerMatch, string keyMatch,
-        (ColumnFilter Filter, int Column)[] filters, string[] needed, Dictionary<string, List<(int Column, string Stored)>> map)
+    const string NullKeyNote = "The key was the text \"null\". To accept every row, pass a JSON null.";
+
+    static Dictionary<string, object?> LookupResult(string sheet, string status, int headerRow, int matches, string? key)
     {
-        string status = anyKey ? matches > 0 ? "rows_found" : "no_rows_found" : matches > 1 ? "duplicate_key" : matches == 1 ? "unique_key" : "key_not_found";
-        if (legacyText)
-            return new
-            {
-                sheet,
-                status,
-                headerRow,
-                matchCount = matches,
-                summary = true
-            };
+        var result = new Dictionary<string, object?> { ["sheet"] = sheet, ["status"] = status, ["headerRow"] = headerRow, ["matchCount"] = matches, ["summary"] = true };
+        if (matches == 0 && key == "null") result["note"] = NullKeyNote;
+        return result;
+    }
+
+    static object LookupSummary(string sheet, int headerRow, int matches, bool anyKey, string matching, bool legacyText, string headerMatch, string keyMatch,
+        (ColumnFilter Filter, int Column, Func<StoredCell?, bool> Test)[] filters, string[] needed, Dictionary<string, List<(int Column, string Stored)>> map)
+    {
+        string status = anyKey ? matches > 0 ? "rows_found" : "no_rows_found" : matches > 1 ? "multiple_rows" : matches == 1 ? "unique_key" : "key_not_found";
+        if (legacyText) return LookupResult(sheet, status, headerRow, matches, null);
+        // With exact modes the request already says everything the longer summary would repeat.
+        if (headerMatch == "exact" && keyMatch == "exact")
+            return LookupResult(sheet, status, headerRow, matches, null);
         return new Dictionary<string, object?>
         {
             ["sheet"] = sheet,

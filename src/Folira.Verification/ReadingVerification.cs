@@ -65,7 +65,7 @@ public static partial class ReadingVerification
         Check(Items(tools.FindRows(x, ["DuplicateHeader"], "Key", "CASE-001", ["Status"], 1).Result)[0].GetProperty("status").GetString() == "ambiguous_header", "duplicate header names reported even with explicit row");
         Check(Items(tools.FindRows(x, ["Ambiguous"], "Key", "CASE-001", ["Status"], 3).Result).GetArrayLength() == 2, "explicit header row resolves shifted header ambiguity");
         var duplicates = Items(tools.FindRows(x, ["Data"], "Key", "CASE-DUP", ["Date"]).Result);
-        Check(duplicates[0].GetProperty("status").GetString() == "duplicate_key" && duplicates[0].GetProperty("matchCount").GetInt32() == 2, "duplicate key count known before row pagination");
+        Check(duplicates[0].GetProperty("status").GetString() == "multiple_rows" && duplicates[0].GetProperty("matchCount").GetInt32() == 2, "duplicate key count known before row pagination");
         Check(Items(tools.FindRows(x, ["Data"], "Missing", "CASE-001", ["Status"]).Result)[0].GetProperty("status").GetString() == "header_not_found", "missing header explicit");
         var comments = Items(tools.ReadComments(x, "Data"));
         Check(comments.GetArrayLength() == 2 && comments[0].GetProperty("type").GetString() == "legacy_note" && comments[0].GetProperty("text").GetString() == "Review note" && comments[1].GetProperty("type").GetString() == "threaded_comment" && comments[1].GetProperty("supported").GetBoolean() && comments[1].GetProperty("text").GetString() == "Threaded synthetic text" && comments[1].GetProperty("authorStatus").GetString() == "persons_part_absent", "legacy notes distinct from threaded comments");

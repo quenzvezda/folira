@@ -29,7 +29,7 @@ public static class NativeCompactVerification
             string address = ReadingPackage.Column(i % 16 + 1) + (i / 16 + 1);
             object? value = i switch { 0 => 0d, 1 => false, 2 => "", 3 => new { error = "#DIV/0!" }, 4 => null, < 37 => (double)i, _ => null };
             string type = i switch { 1 => "boolean", 2 => "text", 3 => "error", 4 => "blank", < 37 => "number", _ => "blank" };
-            items.Add(new { sheet = "Data", address, nativeValue = value, nativeValueType = type, formula = i == 4 ? "=1+1" : null, semantics = "native in-memory value; manual calculation, not guaranteed stored cache", display = new { text = i == 0 ? "#######" : value?.ToString() ?? "", numberFormat = "General", fillColor = 16777215, fontColor = 0, bold = false, wrapText = false, merged = false, mergeArea = address, columnWidth = 9.14, rowHeight = 15, colorEncoding = "raw Office OLE_COLOR; low byte red (BGR integer layout)" } });
+            items.Add(new { sheet = "Data", address, nativeValue = value, nativeValueType = type, formula = i == 4 ? "=1+1" : null, semantics = "native in-memory value; manual calculation, not guaranteed stored cache", display = new { text = i == 0 ? "#######" : value?.ToString() ?? "", numberFormat = "General", fillColor = (string?)null, fontColor = "000000", bold = false, wrapText = false, merged = false, mergeArea = address, columnWidth = 9.14, rowHeight = 15 } });
         }
         var response = new { source = new { path, revision = "sha256:synthetic" }, native = new { items, officeIdentity = new { pid = 123, synthetic = true } }, cache = new { reused = true } };
         var pages = new ReadPagination();
@@ -40,7 +40,7 @@ public static class NativeCompactVerification
         var ci = compact["native"]!["items"]!.AsArray();
         Check(ci[0]!["nativeValue"]!.GetValue<double>() == 0 && !ci[1]!["nativeValue"]!.GetValue<bool>() && ci[2]!["nativeValue"]!.GetValue<string>() == "" && ci[3]!["nativeValue"]!["error"]!.GetValue<string>() == "#DIV/0!" && ci[4]!["formula"]!.GetValue<string>() == "=1+1", "native value types/formula remain exact");
         Check(ci[0]!["display"]!["text"]!.GetValue<string>() == "#######" && compact["native"]!["columnWidths"]!["A"]!.GetValue<double>() == 9.14 && compact["native"]!["rowHeights"]!["1"]!.GetValue<int>() == 15, "native literal display and shared dimensions preserved");
-        Check(compact["native"]!["schema"] is null && compact["native"]!["limitations"] is null && compact["target"] is null && detailed["native"]!["items"]!.AsArray().All(i => i!["semantics"] is null && i["display"]!["colorEncoding"] is null),
+        Check(compact["native"]!["schema"] is null && compact["native"]!["limitations"] is null && compact["target"] is null && detailed["native"]!["items"]!.AsArray().All(i => i!["semantics"] is null),
             "native output carries no static schema legend, limitations, request echo or per-cell semantics text");
         foreach (var item in ci)
         {

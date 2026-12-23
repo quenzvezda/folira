@@ -118,7 +118,7 @@ public static class TabularVerification
         info = Inspect(ragged);
         Check(info.GetProperty("records").GetInt32() == 5 && info.GetProperty("storedCellArea").GetString() == "A1:D5" && info.GetProperty("storedCellCount").GetInt32() == 10, "ragged rows, an empty line and a last record without newline: " + info);
         rows = Rows(ragged, "A1:D5");
-        Check(Values(rows[1]).SequenceEqual(["1", null, null, null]) && Values(rows[2])[3] == "4" && Values(rows[3]).All(v => v is null) && Values(rows[4]).SequenceEqual(["last", null, "x", null]), "short rows read blank, long rows keep their extra field, empty fields are blank");
+        Check(Values(rows[1]).SequenceEqual(["1"]) && Values(rows[2])[3] == "4" && Values(rows[3]).Length == 0 && Values(rows[4]).SequenceEqual(["last", null, "x"]), "short rows read blank, long rows keep their extra field, empty fields are blank, trailing ones left out");
         string empty = Write(files, "empty.csv", []);
         info = Inspect(empty);
         Check(info.GetProperty("records").GetInt32() == 0 && info.GetProperty("storedCellCount").GetInt32() == 0 && (!info.TryGetProperty("storedCellArea", out var area) || area.ValueKind == JsonValueKind.Null), "an empty file has no records and no area");
@@ -178,10 +178,10 @@ public static class TabularVerification
 
         // csv override and its validation.
         var oneColumn = Rows(bom, "A1:B2", new CsvOptions { Delimiter = ";" });
-        Check(Values(oneColumn[0]).SequenceEqual(["Name,City", null]) && Values(oneColumn[1])[0] == "Zoë,Köln", "csv.delimiter overrides detection");
+        Check(Values(oneColumn[0]).SequenceEqual(["Name,City"]) && Values(oneColumn[1])[0] == "Zoë,Köln", "csv.delimiter overrides detection");
         Check(Inspect(bom, new CsvOptions { Delimiter = ";" }).GetProperty("csv").GetProperty("delimiterSource").GetString() == "override", "inspect reports the override");
         var wrongDelimiter = Rows(semicolon, "A1:B2", new CsvOptions { Delimiter = "," });
-        Check(Values(wrongDelimiter[0]).SequenceEqual(["Id;Name;Amount;Date;Note", null]) && Values(wrongDelimiter[1]).SequenceEqual(["00123;\"Müller", " Anna\";1"]),
+        Check(Values(wrongDelimiter[0]).SequenceEqual(["Id;Name;Amount;Date;Note"]) && Values(wrongDelimiter[1]).SequenceEqual(["00123;\"Müller", " Anna\";1"]),
             "a wrong delimiter override is not repaired: a quote that does not start a field stays literal, so the fields are split as stored");
         Check(Inspect(tsv, new CsvOptions { Delimiter = "tab" }).GetProperty("csv").GetProperty("delimiter").GetString() == "\t", "csv.delimiter accepts tab");
         Refused(tools.Inspect(semicolon, csv: new CsvOptions { Delimiter = ";;" }).Result, "invalid_input", "a two-character delimiter is refused", "csv.delimiter");
@@ -296,7 +296,7 @@ public static class TabularVerification
         Check(Values(rows[1]).SequenceEqual(["1", "alpha", "alpha", "alpha", "x"]), "NULs at the start, middle and end of unquoted fields are dropped");
         Check(Values(rows[2]).SequenceEqual(["2", "be,ta", "be,ta", "be,ta", "x"]), "NULs at the start, middle and end of quoted fields are dropped; the delimiter stays quoted");
         Check(Values(rows[3]).SequenceEqual(["3", null, null, null, "x"]), "a field of NULs only is blank, quoted or not");
-        Check(Values(rows[4]).SequenceEqual(["4", "q,r", "q", "a\"b", null]), "NULs before, after and between quotes do not change the quoting");
+        Check(Values(rows[4]).SequenceEqual(["4", "q,r", "q", "a\"b"]), "NULs before, after and between quotes do not change the quoting");
         Check(Values(rows[5]).SequenceEqual(["5", "two\r\nlines", "7.5", "001", "x"]), "NULs around a quoted line break and at the start and end of a record are dropped");
         string stripped = Write(files, "nul-stripped.csv", text.Replace("\0", ""));
         Check(Items(tools.Inspect(stripped).Result)[0].GetProperty("storedCellCount").GetInt64() == info.GetProperty("storedCellCount").GetInt64() && Rows(stripped, "A1:E7").GetRawText() == rows.GetRawText(), "the file reads exactly like the same file without NULs");

@@ -176,7 +176,9 @@ public sealed class LargeFiles
         ["read"] = (SourceUse.Read, ["path"]),
         ["search"] = (SourceUse.Read, ["path"]),
         ["find_rows"] = (SourceUse.Read, ["path"]),
+        ["summarize"] = (SourceUse.Read, ["path"]),
         ["compare"] = (SourceUse.Read, ["leftPath", "rightPath"]),
+        ["workbook_changes"] = (SourceUse.Read, ["path"]),
         ["read_word_image"] = (SourceUse.Read, ["path"]),
         ["read_workbook_image"] = (SourceUse.Read, ["path"]),
         ["export_word_markdown"] = (SourceUse.Read, ["path"]),
@@ -251,7 +253,7 @@ public sealed class LargeFiles
     static bool Opens(string tool, string path)
     {
         string extension = Path.GetExtension(path).ToLowerInvariant();
-        if (tool is "inspect" or "read" or "search" or "find_rows" or "compare" or "read_word_image" or "read_workbook_image" or "export_word_markdown")
+        if (tool is "inspect" or "read" or "search" or "find_rows" or "summarize" or "compare" or "workbook_changes" or "read_word_image" or "read_workbook_image" or "export_word_markdown")
         {
             try { _ = ReadFormats.Of(path); return true; }
             catch (FoliraException) { return false; }

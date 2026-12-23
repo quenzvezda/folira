@@ -172,14 +172,35 @@ public sealed class DocumentWrites(FilePolicy policy, NativeExcel native) : IDis
     // is allocated. Closed-state checks reject queued/new work and preserve recovery
     // reporting if shutdown races the checkpoint/publication boundary.
     public void Dispose() => disposed = true;
-    public async Task Recalculate(string path, string sheet, CancellationToken ct)
+    // Returns a note naming other formula results the edit changed, for the caller to report.
+    public async Task<string[]> Recalculate(string path, string sheet, CancellationToken ct)
     {
         using (var zip = ReadingPackage.Open(path))
-            if (!zip.Entries.Where(e => e.FullName.StartsWith("xl/") && e.FullName.EndsWith(".xml")).Any(e => ReadingPackage.Load(zip, e.FullName).Descendants(ReadingPackage.S + "f").Any())) return;
-        string fresh = Path.Combine(Path.GetDirectoryName(path)!, "calculated.xlsx");
-        await native.ReadAsync(path, sheet, "A1", false, null, ct, fresh);
-        PackageWriter.TransferCalculation(path, fresh);
-        File.Delete(fresh);
+            if (!zip.Entries.Where(e => e.FullName.StartsWith("xl/") && e.FullName.EndsWith(".xml")).Any(e => ReadingPackage.Load(zip, e.FullName).Descendants(ReadingPackage.S + "f").Any())) return [];
+        string fresh = Path.Combine(Path.GetDirectoryName(path)!, "calculated.xlsx"), detached = Path.Combine(Path.GetDirectoryName(path)!, "detached.xlsx");
+        bool linked;
+        using (var zip = ReadingPackage.Open(path)) linked = zip.Entries.Any(e => e.FullName.StartsWith(WorkbookLinks.Folder, StringComparison.OrdinalIgnoreCase));
+        // Only the results go back into the staged file, so Excel can calculate a copy whose links
+        // lead nowhere; it uses the values the workbook stored for them.
+        try
+        {
+            if (linked)
+            {
+                File.Copy(path, detached);
+                WorkbookLinks.Detach(detached);
+            }
+            await native.ReadAsync(linked ? detached : path, sheet, "A1", false, null, ct, fresh, detachedLinks: linked);
+            var changed = PackageWriter.TransferCalculation(path, fresh);
+            return changed.Count == 0 ? [] : ["Recalculated results that changed: " + string.Join(", ", changed.Take(20)) + (changed.Count > 20 ? $" and {changed.Count - 20} more" : "") + "."];
+        }
+        finally
+        {
+            // The staging directory is removed only when nothing unknown is left in it. Excel may still
+            // hold a copy after a failure; the lease then keeps the directory and reports it.
+            foreach (string copy in new[] { fresh, detached })
+                try { File.Delete(copy); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
     }
 }
 
@@ -216,7 +237,7 @@ public partial class Tools
     [Description("Targeted XLSX cell value/formula/style, column width/row height/freeze/table, data validation, conditional format and hyperlink changes; other content (Excel-saved charts, formats, names) is carried unchanged. expectedRevision+outputPath required; same-copy needs overwrite=true and keeps a checkpoint. Formulas require native recalculation.")]
     public Task<CallToolResult> EditWorkbook(string path, string outputPath, string expectedRevision, WorkbookInput changes, bool overwrite = false, CancellationToken cancellationToken = default,
         IProgress<ProgressNotificationValue>? progress = null)
-        => WriteGuard(async () => { IReadOnlyList<string> notes = []; var published = await Writes.Write(outputPath, ".xlsx", path, expectedRevision, overwrite, cancellationToken, async (source, output) => { notes = PackageWriter.Workbook(source, output, changes, true); await Writes.Recalculate(output, changes.sheets[0].name, cancellationToken); }); return WithNotes(published, notes); }, progress);
+        => WriteGuard(async () => { IReadOnlyList<string> notes = []; var published = await Writes.Write(outputPath, ".xlsx", path, expectedRevision, overwrite, cancellationToken, async (source, output) => { notes = PackageWriter.Workbook(source, output, changes, true); notes = [.. await Writes.Recalculate(output, changes.sheets[0].name, cancellationToken), .. notes]; }); return WithNotes(published, notes); }, progress);
     internal static object WithNotes(object published, IReadOnlyList<string> notes)
     {
         if (notes.Count == 0) return published;

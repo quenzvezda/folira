@@ -11,13 +11,13 @@ public static class ServerGuide
 
     public static string Instructions { get; } = For(Toolsets.All);
 
-    public static string For(IReadOnlyCollection<string> toolsets)
+    public static string For(IReadOnlyCollection<string> toolsets, bool history = false)
     {
         bool read = toolsets.Contains(Toolsets.Read), write = toolsets.Contains(Toolsets.Write),
             native = toolsets.Contains(Toolsets.Native), render = toolsets.Contains(Toolsets.Render);
         var text = new System.Text.StringBuilder();
         text.Append("Folira ").Append(write ? "reads and edits" : "works with")
-            .Append(" local Excel workbooks (.xlsx spreadsheets").Append(read ? "; read only: .xlsm, .xls, .xlsb, and .csv/.tsv as one text sheet csv" : "")
+            .Append(" local Excel workbooks (.xlsx").Append(read ? "; read only: .xlsm, .xls, .xlsb, and .csv/.tsv as one text sheet csv" : "")
             .Append(") and Word documents (.docx").Append(read ? "; read only: .docm, .doc" : "").Append(").");
         if (read) text.Append(" Reads never change the file; Office converts a copy of binary .xls/.xlsb/.doc; HTML named .xls/.doc/.htm is a document; its tables are also sheets table1, ...");
         string? office = (render, native) switch
@@ -30,9 +30,9 @@ public static class ServerGuide
         if (office is not null) text.Append(' ').Append(office).Append(" use a Folira-owned Office.");
         text.Append('\n');
         if (read)
-            text.Append("Flow: inspect (sheets or headings) -> find_rows (rows by key) or search "
-                + "(any text) -> read (ranges or Word blocks; part: comments, headers, footers, notes). compare diffs "
-                + "ranges or documents.\n");
+            text.Append("Flow: inspect (sheets or headings) -> summarize (counts, sums, column contents), find_rows "
+                + "(rows by key or filters) or search (any text) -> read (ranges or Word blocks; part: comments, headers, footers, notes). "
+                + "compare diffs ranges, rows or documents" + (history ? "; workbook_changes: since an earlier read" : "") + ".\n");
         if (read || native)
             text.Append("Paging: while pagination.hasMore, repeat with continuation=pagination.next and the same "
                 + "arguments.\n");
@@ -43,22 +43,21 @@ public static class ServerGuide
         if (read || native)
             text.Append("Values are as last saved; reads never recalculate: formula results can be stale.");
         if (native)
-            text.Append(" Native reads show calculation:\"stored\"; after recalculate_workbook, \"fresh\".");
+            text.Append(" recalculate_workbook does.");
         if (read || native) text.Append('\n');
         if (read)
         {
             text.Append("Workbook table format (default): typed values (null = blank, numbers, booleans, text, {\"error\":code}, {\"image\":name}); "
-                + "dates/times as ISO text, not serials. notes[column]: formulas, and stored ValueType/Value where a value differs. "
-                + "In read, formats[k] indexes metadata.table.formats; unsupported_number_format: stored number, maybe a date serial. "
-                + "metadata.table.columns[selection][k] is values[k]'s column letter. format compact gives every cell field.\n");
+                + "dates/times as ISO text; trailing nulls left out. notes[column]: formulas, differing stored values. "
+                + "In read, metadata.table.columnFormats (a row's exceptions: formats) index metadata.table.formats; unsupported_number_format: "
+                + "maybe a date. metadata.table.columns[selection][k] is values[k]'s column. format compact: every cell field.\n");
             // Word read format table (lean): docs/TOOLS.md has the full cell shape and locator rule.
             text.Append("Word tables (read): rows of cell text (object if merged or not one plain paragraph); "
                 + "cell locator = table locator/row/r/cell/c, r from firstRow if split.\n");
         }
         if (write)
             text.Append("Edits: write to a new outputPath (create_working_copy copies a file) with expectedRevision; overwriting "
-                + "the source needs overwrite=true, keeps a checkpoint (list_checkpoints, restore_checkpoint). "
-                + "External links are not refreshed.\n");
+                + "the source needs overwrite=true, keeps a checkpoint (list_checkpoints, restore_checkpoint).\n");
         if (toolsets.Contains(Toolsets.Support))
             text.Append("Use report_issue for a Folira bug or confusing result.");
         return text.ToString().TrimEnd('\n');

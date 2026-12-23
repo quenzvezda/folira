@@ -274,6 +274,8 @@ public sealed partial class WorkbookReader : IDisposable
             semantics += derived is null ? "; shared formula text only at master; follower not expanded" : "; shared formula follower; DerivedFormula translated from the master, not stored text";
         return new(address, raw, value, valueType, formula, ft, fr, si, semantics, format, interpreted, status, derived, derivedStatus, image, fillColors.ElementAtOrDefault(style));
     }
+    // A date without a time of day is just the date; fractions of a second only where there are any.
+    static string Iso(DateTime time) => time.ToString(time.TimeOfDay == TimeSpan.Zero ? "yyyy-MM-dd" : "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture);
     internal static (string?, string?) Interpret(string raw, string? format, bool date1904)
     {
         if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double n) || !double.IsFinite(n))
@@ -306,7 +308,7 @@ public sealed partial class WorkbookReader : IDisposable
         {
             var origin = date1904 ? new DateTime(1904, 1, 1) : new DateTime(1899, 12, 31);
             double days = date1904 || n < 60 ? n : n - 1;
-            return (origin.AddDays(days).ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff", CultureInfo.InvariantCulture), date1904 ? "date_serial_1904; no timezone" : "date_serial_1900; no timezone");
+            return (Iso(origin.AddDays(days)), date1904 ? "date_serial_1904; no timezone" : "date_serial_1900; no timezone");
         }
         catch (ArgumentOutOfRangeException) { return (null, "date_serial_out_of_range"); }
     }
@@ -356,13 +358,13 @@ public sealed partial class WorkbookReader : IDisposable
         }
         return selected;
     }
-    public IEnumerable<object> Ranges(RangeSelection[] selections, CancellationToken ct, string format = "detailed", bool skipBlanks = false)
+    public IEnumerable<object> Ranges(RangeSelection[] selections, CancellationToken ct, string format = "detailed", bool skipBlanks = false, int? maxTextChars = null)
     {
         ValidateRangeOptions(selections, format);
         selections = WithSheets(selections);
         if (format == "table")
         {
-            foreach (var row in TableRows(selections, ct, skipBlanks))
+            foreach (var row in TableRows(selections, ct, skipBlanks, maxTextChars))
                 yield return row;
             yield break;
         }

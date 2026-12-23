@@ -2,7 +2,7 @@
 
 Folira is a local Model Context Protocol (MCP) server for Excel and Word files on Windows. Connect it to a compatible MCP client to find spreadsheet rows, compare document content, edit a working copy, and inspect the result.
 
-**Release status** · `0.1.0-preview.14` is an unsigned Windows x64 preview that can be built from source. The portable ZIP is the current evaluation package. Releases also carry the Windows installer with the desktop companion; both are in development, and the installer's per-user mode has been piloted on one host while the all-users mode awaits validation. [Validation and release status](docs/VALIDATION.md)
+**Release status** · `0.1.0-preview.15` is an unsigned Windows x64 preview that can be built from source. The portable ZIP is the current evaluation package. Releases also carry the Windows installer with the desktop companion; both are in development, and the installer's per-user mode has been piloted on one host while the all-users mode awaits validation. [Validation and release status](docs/VALIDATION.md)
 
 ## What you can do
 
@@ -15,7 +15,7 @@ Folira is a local Model Context Protocol (MCP) server for Excel and Word files o
 | Calculate and review | With desktop Excel or Word installed, recalculate formulas, restructure sheets, rows and columns, inspect native display values, preview Word pages or Excel ranges, and export to PDF. |
 | Preview PDFs | Render selected PDF pages as images using Windows. |
 
-Folira targets saved `.xlsx` and `.docx` files and supports a bounded set of document features. Direct reads, searches, comparisons, formula-free authoring and editing, and PDF previews run without starting Office. The same four read tools (`inspect`, `read`, `search`, `compare`) serve workbooks and Word documents, and with `find_rows` they also read more formats:
+Folira targets saved `.xlsx` and `.docx` files and supports a bounded set of document features. Direct reads, searches, comparisons, formula-free authoring and editing, and PDF previews run without starting Office. The same four read tools (`inspect`, `read`, `search`, `compare`) serve workbooks and Word documents; `summarize` counts, sums and groups a table without reading its rows into the agent's context. With `find_rows` they also read more formats. Whether agents need fewer steps and tokens this way than with a script is [measured](docs/AGENT-EVAL.md) in every build.
 
 | Format | How it is read |
 | --- | --- |

@@ -173,19 +173,20 @@ public sealed partial class WordReader
                 ["block"] = blocks,
                 ["level"] = level + 1
             };
-            if ((string?)node.Element(W + "pPr")?.Element(W + "pStyle")?.Attribute(W + "val") is { } styleId) heading["styleId"] = styleId;
             if (reader.ListItem(node)?.Label is { } label) heading["label"] = label;
             heading["text"] = reader.ParagraphText(node);
             headings.Add(heading);
         }
-        yield return new
+        var summary = new Dictionary<string, object?>
         {
-            summary = true,
-            bodyBlocks = blocks,
-            headingCount = headings.Count,
-            maxLevel,
-            unresolvedStyleChains = styleProblems
+            ["summary"] = true,
+            ["bodyBlocks"] = blocks,
+            ["headingCount"] = headings.Count,
+            ["maxLevel"] = maxLevel,
+            ["unresolvedStyleChains"] = styleProblems
         };
+        AddMarks(summary, ct);
+        yield return summary;
         foreach (var heading in headings)
             yield return heading;
     }

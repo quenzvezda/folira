@@ -122,6 +122,7 @@ public partial class Tools
     public Task<CallToolResult> Read(string path,
         [ReadParts] string part = "body",
         RangeSelection[]? ranges = null, string? sheet = null, [RangeFormats] string format = "table", bool skipBlanks = false,
+        [Description("Workbook cells: cut longer texts, to save tokens.")] int? maxTextChars = null,
         [PageBytes, Description("Default 20000 for ranges; else 40000, soft.")] int? maxPageBytes = null,
         int startBlock = 1, int count = 100, bool includeRuns = false, bool includeRevisions = false, bool skipEmpty = false,
         [PageSize] int pageSize = 100, string? continuation = null, string? expectedRevision = null,
@@ -145,7 +146,7 @@ public partial class Tools
                     if (ReadFormats.IsDelimited(path))
                         throw new InputException($"part=comments does not apply to {target}: a CSV file has no comments.", "Read its cells with ranges.");
                     ReadFormats.Refuse(target + " with part=comments", "Omit range arguments when reading comments; name the worksheet with sheet.",
-                        ("ranges", ranges is not null), ("format", format != "table"), ("skipBlanks", skipBlanks));
+                        ("maxTextChars", maxTextChars is not null), ("ranges", ranges is not null), ("format", format != "table"), ("skipBlanks", skipBlanks));
                     return () => ReadComments(path, sheet, pageSize, continuation, expectedRevision, cancellationToken, maxPageBytes);
                 }
                 if (part != "body")
@@ -153,9 +154,10 @@ public partial class Tools
                 if (sheet is not null) ranges = WithDefaultSheet(ranges, sheet);
                 if (ranges is null)
                     throw new InputException("ranges is required to read a workbook: 1-8 {sheet, range} selections.", "Locate data with inspect, find_rows or search, then pass its ranges.");
-                return () => ReadRanges(path, ranges, pageSize, continuation, expectedRevision, cancellationToken, format, skipBlanks, maxPageBytes ?? 20000, csv);
+                WorkbookReader.ValidateTextLimit(maxTextChars, format);
+                return () => ReadRanges(path, ranges, pageSize, continuation, expectedRevision, cancellationToken, format, skipBlanks, maxPageBytes ?? 20000, csv, maxTextChars);
             }
-            ReadFormats.Refuse(target, OtherType(path), ("ranges", ranges is not null), ("sheet", sheet is not null), ("skipBlanks", skipBlanks));
+            ReadFormats.Refuse(target, OtherType(path), ("ranges", ranges is not null), ("sheet", sheet is not null), ("skipBlanks", skipBlanks), ("maxTextChars", maxTextChars is not null));
             // Word has format table (lean, default) and detailed; compact is a workbook format.
             ReadFormats.Refuse(target, "Use format table (default, lean) or detailed for a Word document.", ("format=compact", format == "compact"));
             if (part == "body")
@@ -217,21 +219,24 @@ public partial class Tools
 
     [McpServerTool(Name = "compare", Title = "Compare workbooks or documents",
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Compare two files of one type; returns paged differences and both revisions. Workbook: "
-        + "equally sized ranges left and right; mode value (decoded values, dates), raw (stored values, "
-        + "types, formats) or formula. Word: main-body blocks by relative position from leftStartBlock/"
-        + "rightStartBlock, count blocks. No recalculation or appearance.")]
+    [Description("Compare two files of one type; returns paged differences. Workbook: equally sized ranges left "
+        + "and right by mode value, raw (stored values, types, formats) or formula; or mode=rows (left older): "
+        + "rows added, removed or changed in whole sheets, matched by keyHeader or contents. Word: blocks by "
+        + "position from leftStartBlock/rightStartBlock.")]
     public Task<CallToolResult> Compare(string leftPath, string rightPath,
-        RangeSelection? left = null, RangeSelection? right = null, [AllowedValues("value", "raw", "formula")] string mode = "value",
+        RangeSelection? left = null, RangeSelection? right = null, [AllowedValues("value", "raw", "formula", "rows")] string mode = "value",
+        [Description("mode=rows: worksheets, default all.")] string[]? sheets = null, [Description("mode=rows: header of a column that identifies rows.")] string? keyHeader = null, int? headerRow = null,
         int leftStartBlock = 1, int rightStartBlock = 1, int count = 100,
         [PageSize] int pageSize = 100, string? continuation = null, string? expectedLeftRevision = null, string? expectedRightRevision = null,
         CsvOptions? csv = null, CancellationToken cancellationToken = default,
         IProgress<ProgressNotificationValue>? progress = null)
     {
-        bool sheets = false;
+        bool inSheets = false;
         return RouteAsync(progress, cancellationToken, [(leftPath, expectedLeftRevision), (rightPath, expectedRightRevision)], () =>
         {
-            bool ranged = left is not null || right is not null;
+            bool byRows = mode == "rows", ranged = byRows || left is not null || right is not null;
+            if (!byRows)
+                ReadFormats.Refuse("mode=" + mode, "Pass mode=rows to compare worksheets by rows.", ("sheets", sheets is not null), ("keyHeader", keyHeader is not null), ("headerRow", headerRow is not null));
             var format = ViewOf(leftPath, ranged);
             var other = ViewOf(rightPath, ranged);
             if (format != other)
@@ -242,9 +247,15 @@ public partial class Tools
             // A workbook, a CSV file and the tables of an HTML file may be compared; csv applies to
             // the side(s) that are CSV.
             CheckCsv(ReadFormats.IsDelimited(leftPath) ? leftPath : rightPath, ReadFormats.IsDelimited(leftPath) ? target : ReadFormats.Describe(other, rightPath), csv);
-            if (sheets = format == ReadFormat.Workbook)
+            if (inSheets = format == ReadFormat.Workbook)
             {
                 ReadFormats.Refuse(target, OtherTypeAction, ("leftStartBlock", leftStartBlock != 1), ("rightStartBlock", rightStartBlock != 1), ("count", count != 100));
+                if (byRows)
+                {
+                    ReadFormats.Refuse(target + " with mode=rows", "Omit left and right; mode=rows compares whole worksheets, chosen with sheets.", ("left", left is not null), ("right", right is not null));
+                    RowCompare.Validate(sheets, keyHeader, headerRow);
+                    return () => CompareRows(leftPath, rightPath, sheets, keyHeader, headerRow, pageSize, continuation, expectedLeftRevision, expectedRightRevision, cancellationToken, csv);
+                }
                 if (left is null || right is null)
                     throw new InputException("left and right are required to compare workbooks: one {sheet, range} each, of the same size.");
                 return () => CompareRanges(leftPath, left, rightPath, right, mode, pageSize, continuation, expectedLeftRevision, expectedRightRevision, cancellationToken, csv);
@@ -252,6 +263,6 @@ public partial class Tools
             ReadFormats.Refuse(target, IsHtml(leftPath) || IsHtml(rightPath) ? ReadFormats.HtmlAction : OtherTypeAction,
                 ("left", left is not null), ("right", right is not null), ("mode", mode != "value"));
             return () => CompareWord(leftPath, rightPath, leftStartBlock, rightStartBlock, count, pageSize, continuation, expectedLeftRevision, expectedRightRevision, cancellationToken);
-        }, () => sheets);
+        }, () => inSheets);
     }
 }

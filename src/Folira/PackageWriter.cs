@@ -30,7 +30,7 @@ public static partial class PackageWriter
         if (next is null) data.Add(row); else next.AddBeforeSelf(row);
         return row;
     }
-    static void Refuse(string message) => throw new FoliraException("unsupported_edit", message, "Create a supported simple document or copy the original unchanged; no transformed output was published.");
+    static void Refuse(string message) => throw new FoliraException("unsupported_edit", message, "Nothing was written. Make this change in Excel or Word, or in a copy without the named content; the read tools still work on this file.");
     static void Text(string? text) { ReadingPackage.TextBound(text); if (text is not null && text.Any(c => c < 32 && c is not ('\t' or '\n' or '\r'))) throw new InputException("Text contains a control character; only tab, line feed and carriage return are allowed."); }
     static void Preset(string preset) => Require(preset is "plain" or "report" or "compact", "preset must be plain, report or compact.");
     static Dictionary<string, byte[]> Package(string? source, bool workbook)
@@ -308,7 +308,8 @@ public static partial class PackageWriter
         return source is null ? [] : CarriedContentNotes(parts, chainRemoved, inlineText && parts.Keys.Any(n => n.EndsWith("sharedStrings.xml", StringComparison.OrdinalIgnoreCase)), validations);
     }
 
-    public static void TransferCalculation(string staged, string calculated)
+    // Returns the cells whose stored result changed, as Sheet!A1.
+    public static List<string> TransferCalculation(string staged, string calculated)
     {
         using var original = ReadingPackage.Open(staged);
         using var fresh = ReadingPackage.Open(calculated);
@@ -325,6 +326,9 @@ public static partial class PackageWriter
         if (!originalIdentity.SequenceEqual(freshIdentity)) Refuse("Native calculation changed sheet identity or order.");
         var a = Sheets(original); var b = Sheets(fresh);
         Require(a.Keys.ToHashSet().SetEquals(b.Keys), "Calculation changed sheet topology");
+        var linkedNames = originalBook.Descendants(S + "definedName").Where(n => WorkbookLinks.InFormula(n.Value)).Select(n => (string?)n.Attribute("name") ?? "").Where(n => n.Length > 0).ToArray();
+        bool Linked(string formula) => WorkbookLinks.InFormula(formula) || linkedNames.Any(n => Regex.IsMatch(formula, @"(?<![\w.])" + Regex.Escape(n) + @"(?![\w.(])", RegexOptions.IgnoreCase));
+        var recalculated = new List<string>();
         var updates = new Dictionary<string, XDocument>();
         foreach (var pair in a)
         {
@@ -343,6 +347,11 @@ public static partial class PackageWriter
                 string? type = (string?)calculatedCell.Attribute("t");
                 if (type is not (null or "n" or "b" or "e" or "str")) Refuse("Unsupported formula cache type after native calculation.");
                 var value = calculatedCell.Element(S + "v"); if (value is null) Refuse("Native calculation did not save a formula cache.");
+                // Some functions cannot use the stored values of a linked workbook (SUMIF, INDIRECT);
+                // their results, and all that depends on them, would silently become errors.
+                if (type == "e" && (string?)cell.Value.Attribute("t") != "e" && Linked(expectedFormulas[cell.Key]!))
+                    Refuse("The formula in " + pair.Key + "!" + cell.Key + " reads a linked workbook and cannot be recalculated without it; edit this workbook in Excel.");
+                if (cell.Value.Element(S + "v") is { } stored && stored.Value != value!.Value) recalculated.Add(pair.Key + "!" + cell.Key);
                 changed |= (string?)cell.Value.Attribute("t") != type || cell.Value.Elements(S + "v").Count() != 1 || cell.Value.Element(S + "v")!.Value != value!.Value;
                 cell.Value.SetAttributeValue("t", type); cell.Value.Elements(S + "v").Remove(); cell.Value.Add(new XElement(value!));
             }
@@ -351,6 +360,7 @@ public static partial class PackageWriter
         original.Dispose(); fresh.Dispose();
         using var target = ZipFile.Open(staged, ZipArchiveMode.Update);
         foreach (var update in updates) { target.GetEntry(update.Key)!.Delete(); using var output = target.CreateEntry(update.Key).Open(); update.Value.Save(output, SaveOptions.DisableFormatting); }
+        return recalculated;
     }
 
     sealed class WorkbookStyles

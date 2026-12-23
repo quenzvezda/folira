@@ -429,14 +429,14 @@ public static partial class WordVerification
             new XElement(W + "comment", new XAttribute(W + "id", 0), new XAttribute(W + "author", "Synthetic Reviewer"), new XAttribute(W + "initials", "SR"), new XAttribute(W + "date", "2026-12-01T10:00:00Z"),
                 new XElement(W + "p", new XElement(W + "r", new XElement(W + "t", "Please verify")))),
             new XElement(W + "comment", new XAttribute(W + "id", 1), new XAttribute(W + "author", "Second Reviewer"),
-                new XElement(W + "p", new XElement(W + "r", new XElement(W + "t", "Orphan comment"))))),
+                new XElement(W + "p", new XElement(W + "r", new XElement(W + "t", "Orphan comment"))), new XElement(W + "p", new XElement(W + "r", new XElement(W + "t", new string('x', 700)))))),
             wordml + "comments+xml", "comments", "comments1");
         XNamespace w15 = "http://schemas.microsoft.com/office/word/2012/wordml";
         AddPart(path, "word/commentsExtended.xml", new XElement(w15 + "commentsEx", new XAttribute(XNamespace.Xmlns + "w15", w15)),
             "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml", "http://schemas.microsoft.com/office/2011/relationships/commentsExtended", "commentsEx1");
         string revision = Revision(path);
 
-        var items = Items(tools.ReadWordParts(path));
+        var items = Items(tools.ReadWordParts(path, format: "detailed"));
         var summary = items[0];
         Check(summary.GetProperty("headers").GetInt32() == 1 && summary.GetProperty("footers").GetInt32() == 1 && summary.GetProperty("footnotes").GetInt32() == 1 && summary.GetProperty("endnotes").GetInt32() == 1 && summary.GetProperty("comments").GetInt32() == 2 && summary.GetProperty("skippedNoteSeparators").GetInt32() == 3 && summary.GetProperty("unsupportedParts").GetInt32() == 0, "related-part summary counts content and skipped separators");
         JsonElement Item(string kind, string? id = null) => items.EnumerateArray().Skip(1).Single(i => i.GetProperty("kind").GetString() == kind && (id is null || i.GetProperty("id").GetString() == id));
@@ -451,7 +451,11 @@ public static partial class WordVerification
         Check(Item("comment", "1").GetProperty("anchors").GetArrayLength() == 0 && Item("comment", "1").GetProperty("anchorStatus").GetString()!.StartsWith("no anchor"), "comment without a body anchor says so");
         Check(!items.EnumerateArray().Skip(1).Any(i => i.GetProperty("kind").GetString() == "unsupported") && summary.GetProperty("commentThreads").GetProperty("status").GetString() == "partial" && !comment.TryGetProperty("resolved", out _), "comments without a commentsExtended entry are counted and state no resolved value");
 
-        Check(Items(tools.ReadWordParts(path, ["comment"])).GetArrayLength() == 3, "kinds filter selects comments only");
+        var lean = Items(tools.ReadWordParts(path, ["comment"]));
+        Check(lean.GetArrayLength() == 3, "kinds filter selects comments only");
+        Check(lean[1].GetRawText() == "{\"kind\":\"comment\",\"id\":\"0\",\"author\":\"Synthetic Reviewer\",\"date\":\"2026-12-01T10:00:00Z\",\"anchors\":[\"" + L(4) + "\"],\"text\":\"Please verify\"}", "a lean comment is its author, date, anchor and text: " + lean[1].GetRawText());
+        Check(lean[2].GetProperty("text").GetString()!.StartsWith("Orphan comment\nxxx", StringComparison.Ordinal) && lean[2].GetProperty("text").GetString()!.Length == 603 && lean[2].GetProperty("clipped").GetProperty("textLength").GetInt32() == 715 && lean[2].TryGetProperty("anchorStatus", out _),
+            "a long comment is cut with its full length stated, and one without an anchor says so");
         Check(Items(tools.ReadWordParts(path, ["header"], includeRuns: true))[1].GetProperty("blocks")[0].GetProperty("runs")[0].GetProperty("text").GetString() == "Synthetic header", "related-part blocks support includeRuns");
         Error(tools.ReadWordParts(path, ["bogus"]), "invalid_input", "unknown related-part kind");
         Error(tools.ReadWordParts(path, []), "invalid_input", "empty kinds");

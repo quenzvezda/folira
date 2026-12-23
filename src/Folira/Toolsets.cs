@@ -17,7 +17,9 @@ public static class Toolsets
         ["read"] = Read,
         ["search"] = Read,
         ["find_rows"] = Read,
+        ["summarize"] = Read,
         ["compare"] = Read,
+        ["workbook_changes"] = Read,
         ["read_word_image"] = Read,
         ["read_workbook_image"] = Read,
         ["create_working_copy"] = Write,
@@ -54,9 +56,12 @@ public static class Toolsets
             .Where(m => m.Attribute is not null)
             .Select(m => (m.Attribute!.Name ?? m.Method.Name, m.Method));
 
-    // The MCP tools of the enabled sets, bound to one Tools instance.
-    public static IEnumerable<McpServerTool> Create(Tools target, IReadOnlyCollection<string> enabled) =>
-        Methods().Where(m => enabled.Contains(Of(m.Name))).Select(m => McpServerTool.Create(m.Method, target)).ToArray();
+    public const string HistoryTool = "workbook_changes";
+
+    // The MCP tools of the enabled sets, bound to one Tools instance. The history tool is listed
+    // only while the user keeps a history: without one it could only refuse, in every chat.
+    public static IEnumerable<McpServerTool> Create(Tools target, IReadOnlyCollection<string> enabled, bool history = false) =>
+        Methods().Where(m => enabled.Contains(Of(m.Name)) && (history || m.Name != HistoryTool)).Select(m => McpServerTool.Create(m.Method, target)).ToArray();
 }
 
 // serve/config option --toolsets: a comma-separated subset of Toolsets.All, all by default.

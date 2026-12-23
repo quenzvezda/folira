@@ -65,7 +65,7 @@ public static class DateLookupVerification
         foreach (string path in new[] { p, p4 })
         {
             var items = Find(path); var summary = items[0];
-            Check(summary.GetProperty("status").GetString() == "duplicate_key" && summary.GetProperty("matchCount").GetInt32() == 5, "typed dates count all five supported matches before pagination: " + Path.GetFileName(path));
+            Check(summary.GetProperty("status").GetString() == "multiple_rows" && summary.GetProperty("matchCount").GetInt32() == 5, "typed dates count all five supported matches before pagination: " + Path.GetFileName(path));
             Check(items.EnumerateArray().Skip(1).Select(i => i.GetProperty("row").GetInt32()).SequenceEqual([2, 3, 6, 7, 13]), "serial/fraction/local-ISO/cached-formula match; text/numeric/time/duration/unsupported/uncached/timezone cells excluded");
             Check(!summary.TryGetProperty("matching", out _) && ServerGuide.Instructions.Contains("formula results can be stale"), "cache freshness is stated once in the server instructions, not per lookup");
         }
@@ -109,11 +109,10 @@ public static class DateLookupVerification
                 !compactDate.TryGetProperty("Semantics", out _) && detailedDate.TryGetProperty("Semantics", out _) &&
                 compact.GetProperty("items").GetRawText().Length < detailed.GetProperty("items").GetRawText().Length, "compact SDK search keeps the typed date and reduces item bytes");
             var tableRow = table.GetProperty("items")[1];
-            var tableNote = tableRow.GetProperty("notes").GetProperty("Date");
             Check(tableRow.GetProperty("row").GetInt32() == detailedRow.GetProperty("row").GetInt32() && tableRow.GetProperty("values").GetProperty("Date").GetString() == detailedDate.GetProperty("Interpretation").GetString() &&
-                tableNote.GetProperty("Value").GetString() == detailedDate.GetProperty("Value").GetString() && tableNote.GetProperty("InterpretationStatus").GetString() == detailedDate.GetProperty("InterpretationStatus").GetString() &&
+                !tableRow.TryGetProperty("notes", out _) &&
                 tableRow.GetProperty("values").GetProperty("Label").ValueKind == JsonValueKind.String && table.GetProperty("items").GetRawText().Length < compact.GetProperty("items").GetRawText().Length,
-                "SDK find_rows defaults to table: the date shows its interpretation, the note keeps the stored serial and interpretation status, and items are smaller than compact");
+                "SDK find_rows defaults to table: the date shows its interpretation without a note, and items are smaller than compact");
             string cursor = first.GetProperty("result").GetProperty("pagination").Next()!;
             Error(await client.CallToolAsync("find_rows", new Dictionary<string, object?>(args) { ["continuation"] = cursor, ["format"] = "detailed" }), "invalid_cursor");
             var changed = new Dictionary<string, object?>(args) { ["continuation"] = cursor, ["keyType"] = "stored" };
