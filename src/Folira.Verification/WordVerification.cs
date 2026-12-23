@@ -10,7 +10,7 @@ namespace Folira;
 // Synthetic-fixture verification for the Word feature track: block insertion/deletion,
 // inline runs and hyperlinks, text search/outline, inherited heading styles and
 // read-only related parts. Direct processing only; Office is never started.
-public static class WordVerification
+public static partial class WordVerification
 {
     static readonly XNamespace W = ReadingPackage.W, R = ReadingPackage.R, P = ReadingPackage.P;
     const string ContentTypes = "http://schemas.openxmlformats.org/package/2006/content-types";
@@ -438,7 +438,7 @@ public static class WordVerification
 
         var items = Items(tools.ReadWordParts(path));
         var summary = items[0];
-        Check(summary.GetProperty("headers").GetInt32() == 1 && summary.GetProperty("footers").GetInt32() == 1 && summary.GetProperty("footnotes").GetInt32() == 1 && summary.GetProperty("endnotes").GetInt32() == 1 && summary.GetProperty("comments").GetInt32() == 2 && summary.GetProperty("skippedNoteSeparators").GetInt32() == 3 && summary.GetProperty("unsupportedParts").GetInt32() == 1, "related-part summary counts content and skipped separators");
+        Check(summary.GetProperty("headers").GetInt32() == 1 && summary.GetProperty("footers").GetInt32() == 1 && summary.GetProperty("footnotes").GetInt32() == 1 && summary.GetProperty("endnotes").GetInt32() == 1 && summary.GetProperty("comments").GetInt32() == 2 && summary.GetProperty("skippedNoteSeparators").GetInt32() == 3 && summary.GetProperty("unsupportedParts").GetInt32() == 0, "related-part summary counts content and skipped separators");
         JsonElement Item(string kind, string? id = null) => items.EnumerateArray().Skip(1).Single(i => i.GetProperty("kind").GetString() == kind && (id is null || i.GetProperty("id").GetString() == id));
         var header = Item("header");
         Check(header.GetProperty("blocks")[0].GetProperty("text").GetString() == "Synthetic header" && header.GetProperty("references")[0].GetProperty("section").GetInt32() == 1 && header.GetProperty("references")[0].GetProperty("type").GetString() == "default", "header text with section reference");
@@ -449,7 +449,7 @@ public static class WordVerification
         var comment = Item("comment", "0");
         Check(comment.GetProperty("author").GetString() == "Synthetic Reviewer" && comment.GetProperty("initials").GetString() == "SR" && comment.GetProperty("date").GetString() == "2026-12-01T10:00:00Z" && comment.GetProperty("anchors").GetArrayLength() == 1 && comment.GetProperty("anchors")[0].GetString() == L(4) && comment.GetProperty("blocks")[0].GetProperty("text").GetString() == "Please verify", "comment author/date/text anchored to its main-body block");
         Check(Item("comment", "1").GetProperty("anchors").GetArrayLength() == 0 && Item("comment", "1").GetProperty("anchorStatus").GetString()!.StartsWith("no anchor"), "comment without a body anchor says so");
-        Check(Item("unsupported").GetProperty("relationshipType").GetString()!.EndsWith("commentsExtended") && Item("unsupported").GetProperty("reason").GetString()!.Contains("not interpreted"), "comment threading metadata reported as unsupported");
+        Check(!items.EnumerateArray().Skip(1).Any(i => i.GetProperty("kind").GetString() == "unsupported") && summary.GetProperty("commentThreads").GetProperty("status").GetString() == "partial" && !comment.TryGetProperty("resolved", out _), "comments without a commentsExtended entry are counted and state no resolved value");
 
         Check(Items(tools.ReadWordParts(path, ["comment"])).GetArrayLength() == 3, "kinds filter selects comments only");
         Check(Items(tools.ReadWordParts(path, ["header"], includeRuns: true))[1].GetProperty("blocks")[0].GetProperty("runs")[0].GetProperty("text").GetString() == "Synthetic header", "related-part blocks support includeRuns");
@@ -478,6 +478,8 @@ public static class WordVerification
         AddRelationship(missing, "footer", "footer9.xml", "missingFooter");
         var missingItems = Items(tools.ReadWordParts(missing, ["unsupported"]));
         Check(missingItems.EnumerateArray().Any(i => i.TryGetProperty("reason", out var r) && r.GetString()!.Contains("missing")), "missing related part reported instead of failing the read");
+        Check(missingItems[0].GetProperty("unsupportedParts").GetInt32() == 1 && missingItems[0].GetProperty("unsupported")[0].GetString() == "footer", "summary names the unsupported parts");
+        await CommentThreads(tools, directory);
     }
 
     static async Task Protocol(string directory)

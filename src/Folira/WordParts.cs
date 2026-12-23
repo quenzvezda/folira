@@ -14,14 +14,13 @@ public sealed partial class WordReader
 {
     internal static readonly string[] PartKinds = ["header", "footer", "footnote", "endnote", "comment", "unsupported"]; // also listed in the kinds description
     internal const int MaxBlocksPerPartItem = 1000;
-    // Relationship kinds that carry no reader-visible text or are covered elsewhere.
+    internal const int MaxUnsupportedNames = 20;
+    // Relationship kinds that carry no reader-visible text or are covered elsewhere. The last
+    // three only add durable ids, UTC dates and author accounts to comments.
     static readonly HashSet<string> BenignRelationships = new(StringComparer.Ordinal)
     {
-        "styles", "stylesWithEffects", "settings", "webSettings", "fontTable", "theme", "numbering", "image", "hyperlink", "customXml"
-    };
-    static readonly HashSet<string> CommentMetadata = new(StringComparer.Ordinal)
-    {
-        "commentsExtended", "commentsIds", "commentsExtensible", "people"
+        "styles", "stylesWithEffects", "settings", "webSettings", "fontTable", "theme", "numbering", "image", "hyperlink", "customXml",
+        "commentsIds", "commentsExtensible", "people"
     };
     static readonly HashSet<string> NoteSeparators = new(StringComparer.Ordinal)
     {
@@ -32,6 +31,9 @@ public sealed partial class WordReader
 
     List<RelatedPart>? relatedParts;
 
+    /// <summary>The last segment of a relationship type, which names it across its schema versions.</summary>
+    static string RelationshipName(string type) => type[(type.LastIndexOf('/') + 1)..];
+
     List<RelatedPart> RelatedParts()
     {
         if (relatedParts is not null)
@@ -40,10 +42,20 @@ public sealed partial class WordReader
         foreach (var rel in rels)
         {
             string type = (string?)rel.Attribute("Type") ?? "";
-            string name = type[(type.LastIndexOf('/') + 1)..];
+            string name = RelationshipName(type);
             string id = (string?)rel.Attribute("Id") ?? "";
             if (BenignRelationships.Contains(name))
                 continue;
+            if (name == "commentsExtended")
+            {
+                // Read into the comments it describes (WordComments.cs); listed only when unreadable.
+                var extended = LoadRelated(name, id, type, rel);
+                if (extended.Root is not null)
+                    commentsExtended.Add(extended.Root);
+                else
+                    result.Add(extended with { Kind = "unsupported", Problem = "comment replies and resolved state not read: " + extended.Problem });
+                continue;
+            }
             string? kind = name switch
             {
                 "header" => "header",
@@ -55,10 +67,7 @@ public sealed partial class WordReader
             };
             if (kind is null)
             {
-                string reason = CommentMetadata.Contains(name)
-                    ? "comment reply/resolved/person metadata not interpreted; comments are listed flat"
-                    : "related part not interpreted by read";
-                result.Add(new("unsupported", id, type, TryResolve(rel), null, [], reason));
+                result.Add(new("unsupported", id, type, TryResolve(rel), null, [], "related part not interpreted by read"));
                 continue;
             }
             result.Add(LoadRelated(kind, id, type, rel));
@@ -91,15 +100,16 @@ public sealed partial class WordReader
         try
         {
             var root = Load(zip, part).Root;
-            string expected = kind switch
+            var expected = kind switch
             {
-                "header" => "hdr",
-                "footer" => "ftr",
-                "footnote" => "footnotes",
-                "endnote" => "endnotes",
-                _ => "comments"
+                "header" => W + "hdr",
+                "footer" => W + "ftr",
+                "footnote" => W + "footnotes",
+                "endnote" => W + "endnotes",
+                "commentsExtended" => W15 + "commentsEx",
+                _ => W + "comments"
             };
-            if (root?.Name != W + expected)
+            if (root?.Name != expected)
                 return new(kind, id, type, part, null, [], "part root is outside the supported transitional WordprocessingML subset");
             return new(kind, id, type, part, root, Relationships(zip, part), null);
         }
@@ -210,19 +220,26 @@ public sealed partial class WordReader
     {
         var parts = RelatedParts();
         bool Wanted(RelatedPart p) => kinds.Contains(p.Problem is null ? p.Kind : "unsupported");
-        yield return new
+        int comments = parts.Where(p => p.Kind == "comment" && p.Root is not null).Sum(p => Entries(p).Count());
+        var problems = parts.Where(p => p.Problem is not null).ToArray();
+        var summary = new Dictionary<string, object?>
         {
-            summary = true,
-            headers = parts.Count(p => p.Kind == "header" && p.Root is not null),
-            footers = parts.Count(p => p.Kind == "footer" && p.Root is not null),
-            footnotes = parts.Where(p => p.Kind == "footnote" && p.Root is not null).Sum(p => Entries(p).Count()),
-            endnotes = parts.Where(p => p.Kind == "endnote" && p.Root is not null).Sum(p => Entries(p).Count()),
-            comments = parts.Where(p => p.Kind == "comment" && p.Root is not null).Sum(p => Entries(p).Count()),
-            skippedNoteSeparators = parts.Where(p => p.Kind is "footnote" or "endnote" && p.Root is not null)
-                .Sum(p => p.Root!.Elements().Count(n => NoteSeparators.Contains((string?)n.Attribute(W + "type") ?? ""))),
-            unsupportedParts = parts.Count(p => p.Problem is not null),
-            kinds = PartKinds.Where(kinds.Contains).ToArray()
+            ["summary"] = true,
+            ["headers"] = parts.Count(p => p.Kind == "header" && p.Root is not null),
+            ["footers"] = parts.Count(p => p.Kind == "footer" && p.Root is not null),
+            ["footnotes"] = parts.Where(p => p.Kind == "footnote" && p.Root is not null).Sum(p => Entries(p).Count()),
+            ["endnotes"] = parts.Where(p => p.Kind == "endnote" && p.Root is not null).Sum(p => Entries(p).Count()),
+            ["comments"] = comments
         };
+        if (comments > 0 && kinds.Contains("comment")) summary["commentThreads"] = CommentThreads();
+        summary["skippedNoteSeparators"] = parts.Where(p => p.Kind is "footnote" or "endnote" && p.Root is not null)
+            .Sum(p => p.Root!.Elements().Count(n => NoteSeparators.Contains((string?)n.Attribute(W + "type") ?? "")));
+        summary["unsupportedParts"] = problems.Length;
+        // Named here because a read of one kind does not list them.
+        if (problems.Length > 0)
+            summary["unsupported"] = problems.Select(p => RelationshipName(p.RelationshipType)).Distinct(StringComparer.Ordinal).Take(MaxUnsupportedNames).ToArray();
+        summary["kinds"] = PartKinds.Where(kinds.Contains).ToArray();
+        yield return summary;
         var sections = SectionReferences();
         Dictionary<(string Kind, string Id), List<string>>? anchors = null;
         foreach (var part in parts.Where(Wanted))
@@ -260,19 +277,27 @@ public sealed partial class WordReader
                 var anchoredAt = anchors.GetValueOrDefault((part.Kind, id)) ?? [];
                 var blocks = PartBlocks(part, entry.Elements(), EntryPrefix(part, entry));
                 if (part.Kind == "comment")
-                    yield return new
+                {
+                    var state = CommentStates()[entry];
+                    var comment = new Dictionary<string, object?>
                     {
-                        kind = part.Kind,
-                        id,
-                        part = part.Part,
-                        locator = $"{part.Part}#comment/{id}",
-                        author = (string?)entry.Attribute(W + "author"),
-                        initials = (string?)entry.Attribute(W + "initials"),
-                        date = (string?)entry.Attribute(W + "date"),
-                        anchors = anchoredAt,
-                        anchorStatus = anchoredAt.Count > 0 ? "main-body blocks containing the comment range start/end or reference" : "no anchor found in main-body blocks",
-                        blocks
+                        ["kind"] = part.Kind,
+                        ["id"] = id,
+                        ["part"] = part.Part,
+                        ["locator"] = $"{part.Part}#comment/{id}",
+                        ["author"] = (string?)entry.Attribute(W + "author"),
+                        ["initials"] = (string?)entry.Attribute(W + "initials"),
+                        ["date"] = (string?)entry.Attribute(W + "date")
                     };
+                    // Only what the document states: a root has no parentId, an unknown state no resolved.
+                    if (state.ParentId is not null) comment["parentId"] = state.ParentId;
+                    if (state.ParentStatus is not null) comment["parentStatus"] = state.ParentStatus;
+                    if (state.Resolved is not null) comment["resolved"] = state.Resolved;
+                    comment["anchors"] = anchoredAt;
+                    comment["anchorStatus"] = anchoredAt.Count > 0 ? "main-body blocks containing the comment range start/end or reference" : "no anchor found in main-body blocks";
+                    comment["blocks"] = blocks;
+                    yield return comment;
+                }
                 else
                     yield return new
                     {
